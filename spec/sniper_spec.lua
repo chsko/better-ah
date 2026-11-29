@@ -568,4 +568,12 @@ describe("SnipeAPI", function()
     end
     assert.same({ name = "Snipe API", status = "pass", detail = "browse and buy are available" }, found)
   end)
+  it("checks an unticked target every WATCH_EVERY-th round while there is one (#270)", function()
+    local Sniper = helper.load("BetterAH/Core/Sniper.lua", helper.load("BetterAH/Core/Money.lua")).Sniper
+    local watched = {}
+    for n = 1, 12 do watched[#watched + 1] = Sniper.watchRound(n, 2) and n or nil end
+    assert.same({ 4, 8, 12 }, watched)
+    assert.is_false(Sniper.watchRound(4, 0), "none unticked: every round snipes")
+    assert.is_false(Sniper.watchRound(4, nil))
+  end)
 end)

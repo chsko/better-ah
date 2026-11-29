@@ -1998,6 +1998,7 @@ describe("Window", function()
         assert.equal(0, #env.bids, "a click or notch meant for the find before buys nothing")
         assert.is_true(s.cardFlash:IsShown(), "the card blinks for the new top find")
         env.GetTime = function() return 51.5 end
+        s.card.mouseOver = true -- checks went on: the pointer on the card reads the item again (#273)
         env.runTimers(1)
         assert.equal("Buy for 8s 0c", s.buyButton:GetText(), "the undercut is the next buy")
         local ids = {}
@@ -2056,8 +2057,10 @@ describe("Window", function()
         env.throttled = true
         w.disenchantView:render()
         env.throttled = false
+        s.card.mouseOver = true
         env.runTimers(1)
         assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "ready without the event: the clock notices")
+        s.card.mouseOver = false
         local placeBid = env.C_AuctionHouse.PlaceBid
         env.C_AuctionHouse.PlaceBid = function() end
         s.buyButton:Click()
@@ -2147,7 +2150,75 @@ describe("Window", function()
         env.listings[5001][4] = { buyoutAmount = 800, auctionID = 80, itemLink = "[Ridgeback Bracers]" }
         env.runTimers(2)
         assert.equal(2, #env.searches)
+        s.card.mouseOver = true
+        env.runTimers(1)
         assert.equal("Buy for 8s 0c", s.buyButton:GetText())
+      end)
+
+      it("reads a find's item again before buying it once a browse came after its lookup (#273)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "looked up after the last browse")
+        local searches = #env.searches
+        env.runTimers(1)
+        assert.is_true(#env.browses >= 2, "checks went on")
+        assert.equal(searches, #env.searches, "same cheapest: not looked up again")
+        assert.equal("Wait...", s.buyButton:GetText(), "a browse since: PlaceBid would get no answer")
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        assert.equal(0, #env.bids, "a notch buys nothing")
+        assert.equal(searches + 1, #env.searches, "but reads the item again")
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.equal(searches + 1, #env.searches, "one read at a time, and none once fresh")
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText())
+        s.buyButton:Click()
+        assert.equal(1, #env.bids)
+        assert.equal(77, env.bids[1].auctionID)
+      end)
+
+      it("buys a stale find with two wheel notches off the card: the first reads it, checks wait (#273)", function()
+        local env, _, _, s = snipeSetup()
+        env.GetTime = function() return 10 end
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        assert.equal("Wait...", s.buyButton:GetText())
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        local browses = #env.browses
+        env.runTimers(1)
+        assert.equal(browses, #env.browses, "no browse while the next buy is ready")
+        assert.equal("Sniping 1 target, paused: the next buy is ready", s.status:GetText())
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        assert.equal(1, #env.bids, "the second notch buys")
+        env.runTimers()
+        env.GetTime = function() return 20 end
+        env.runTimers(1)
+        assert.is_true(#env.browses > browses, "checks go on after")
+      end)
+
+      it("keeps a stale find a partial read doesn't reach (#273)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        env.listings[5001] = { item = true, level = 28,
+          { buyoutAmount = 500, auctionID = 81, itemLink = "[Ridgeback Bracers]" } } -- only the first page
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.is_nil(s.logText:GetText():find("already gone", 1, true))
+      end)
+
+      it("writes off a stale find whose auction is gone when its item is read again (#273)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        table.remove(env.listings[5001], 1) -- 77 sold to someone else
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.matches("Missed %[Ridgeback Bracers%]: already gone", s.logText:GetText())
+        assert.equal(0, #env.bids)
       end)
 
       it("finds greens when the auction house gives no item level in its keys", function()

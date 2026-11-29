@@ -375,6 +375,41 @@ describe("SnipeAPI", function()
     assert.is_nil(why)
   end)
 
+  it("knows whether an item was read since the last browse, any addon's (#273)", function()
+    local env = fake.new()
+    -- hooksecurefunc as the client does it: the original runs first, then the hook.
+    env.hooksecurefunc = function(t, name, fn)
+      local original = t[name]
+      t[name] = function(...)
+        local a, b = original(...)
+        fn(...)
+        return a, b
+      end
+    end
+    local ns = helper.load("BetterAH/Core/Money.lua")
+    helper.load("BetterAH/Game/PostingAPI.lua", ns)
+    helper.load("BetterAH/Game/SnipeAPI.lua", ns)
+    ns.PostingAPI.install(env, ns)
+    local api = ns.SnipeAPI.install(env, ns)
+    env.openAuctionHouse()
+    local key = { itemID = 5001, itemLevel = 28 }
+    env.listings[5001] = { item = true, level = 28, { buyoutAmount = 900, auctionID = 77 } }
+    assert.is_false(api:fresh(key), "never read")
+    api:auctions(key, function() end)
+    env.runTimers()
+    assert.is_true(api:fresh(key))
+    assert.is_false(api:fresh({ itemID = 5001, itemLevel = 30 }), "another item level is another item")
+    env.C_AuctionHouse.SendBrowseQuery({}) -- another addon's browse
+    env.runTimers()
+    assert.is_false(api:fresh(key))
+    api:auctions(key, function() end)
+    env.runTimers()
+    api:browse({}, function() end)
+    env.runTimers()
+    assert.is_false(api:fresh(key), "our own browse")
+    assert.equal(2, api.browses, "counted once, through the hook")
+  end)
+
   it("reads every page of a browse, up to a cap", function()
     local env, api = setup()
     env.openAuctionHouse()

@@ -27,6 +27,7 @@ SnipeView.NEAR_VISIBLE = 5
 -- A row whose listing is new or changed blinks: two fades in and out over FLASH seconds, up to
 -- FLASH_ALPHA (#201).
 SnipeView.FLASH, SnipeView.FLASH_PULSES, SnipeView.FLASH_ALPHA = 1.2, 2, 0.35
+SnipeView.CARD_FLASH = "card" -- the next-buy card's key among the blinks
 -- The session log's scroll area runs from under the title down to the settings box (#101); this is its
 -- height until the client has laid it out.
 SnipeView.LOG_HEIGHT = 250
@@ -129,6 +130,13 @@ function SnipeView:build(p, width)
   bg:SetAllPoints(card)
   bg:SetColorTexture(0.14, 0.10, 0.05, 0.9)
   self.card = card
+  -- Blinks once when a cheaper find takes the top spot from one still waiting (#267).
+  local cardFlash = card:CreateTexture(nil, "BORDER")
+  cardFlash:SetAllPoints(card)
+  cardFlash:SetColorTexture(1, 0.82, 0, 1)
+  cardFlash:SetAlpha(0)
+  cardFlash:Hide()
+  self.cardFlash = cardFlash
   local function text(font, x, y, w)
     local t = card:CreateFontString(nil, "OVERLAY", font)
     t:SetPoint("TOPLEFT", card, "TOPLEFT", x, y)
@@ -288,6 +296,15 @@ function SnipeView:drawFlashes()
   local now, live = self:fineTime(), false
   for key, started in pairs(self.flashes) do
     if now - started >= SnipeView.FLASH then self.flashes[key] = nil else live = true end
+  end
+  local cardStarted = self.flashes[SnipeView.CARD_FLASH]
+  if cardStarted then
+    local phase = (now - cardStarted) * SnipeView.FLASH_PULSES / SnipeView.FLASH
+    self.cardFlash:SetAlpha(SnipeView.FLASH_ALPHA * (1 - math.cos(2 * math.pi * phase)) / 2)
+    self.cardFlash:Show()
+  else
+    self.cardFlash:SetAlpha(0)
+    self.cardFlash:Hide()
   end
   for _, row in ipairs(self.nearRows) do
     local started = row.entry and self.flashes[ns.Sniper.nearKey(row.entry)]
@@ -558,6 +575,7 @@ function SnipeView:start()
   db.session = {}
   -- A new session's closest list starts at the top, with nothing to compare its first rows with.
   self.nearSigs, self.flashes, self.nearOffset, self.nearBaseline = nil, {}, 0, {}
+  self.shownFind, self.swappedAt = nil, nil
   self.session = ns.Sniper.Session.new(db.session, self:now())
   self.running, self.message, self.lastCheck, self.near, self.seen, self.why = true, nil, nil, {}, {}, {}
   self.requested = {}
@@ -584,17 +602,28 @@ function SnipeView:start()
   self:clock(self.run)
 end
 
+-- Whether the pointer is on the next-buy card (its Buy and Pass buttons included).
+function SnipeView:pointerOnCard()
+  local card = self.card
+  -- IsVisible, not IsShown: sniping goes on behind other views, and IsMouseOver tests only the rectangle.
+  return card ~= nil and card:IsVisible() and card.IsMouseOver ~= nil and card:IsMouseOver() and true or false
+end
+
 -- Why the next check waits (#96), or nil. Checks keep the auction house's one query pipe busy, and a buy
--- sent while it is busy gets no answer: so no checks while a find waits to be bought or passed, or a buy
--- waits for its answer. A full scan or a materials scan uses the same pipe, so checks wait for those too.
--- A find that can't be bought now (spend cap, gold) doesn't hold checks: nothing would ever free them.
+-- sent while it is busy gets no answer. Checks go on while a find waits, so a cheaper listing can still
+-- turn up (#267), but they stop while the pointer is on the next-buy card, so a click or a wheel notch
+-- there finds the pipe free; and while a buy waits for its answer. A full scan or a materials scan uses
+-- the same pipe, so checks wait for those too. A find that can't be bought now (spend cap, gold) doesn't
+-- hold checks: nothing would ever free them.
 function SnipeView:holdReason()
+  if self.buying then return "a buy waits for its answer" end
   local find = self.session and self.session:next()
-  if find and not self.buying then
+  if find and self:pointerOnCard() then
     local s, api = SnipeView.settings(self.addon), self:api()
-    if not self.session:canBuy(find.price, api and api:money(), s.cap, s.keep, self:now()) then find = nil end
+    if self.session:canBuy(find.price, api and api:money(), s.cap, s.keep, self:now()) then
+      return "your pointer is on the next buy"
+    end
   end
-  if self.buying or find then return "a find waits: buy it or pass" end
   local api = self.addon.auctionAPI
   if api and api.pending then return "a full scan is running" end
   if self.window.materialScan then return "the materials scan is running" end
@@ -610,7 +639,8 @@ function SnipeView:clock(run)
     self:renderStatus()
     -- The Buy button follows the auction house's readiness; a missed ready event mustn't leave it on
     -- "Wait..." (#101).
-    if self.drawnReady ~= nil and self.drawnReady ~= self:api():ready() then self:refresh() end
+    local ready = self:api():ready() and not self:justSwapped()
+    if self.drawnReady ~= nil and self.drawnReady ~= ready then self:refresh() end
     self:clock(run)
   end)
 end
@@ -710,6 +740,9 @@ function SnipeView:tick(run)
       return rest()
     end
     self.problem = nil
+    -- The pointer reached the card while the browse was out: no lookups now, so the buy finds the pipe
+    -- free sooner (#267). The items aren't marked looked up, so the next check looks them up.
+    local skipLookups = self:holdReason() ~= nil
     local worthOf, maxOf, whyOf, levelOf = {}, {}, {}, {}
     local function max(itemID)
       if maxOf[itemID] == nil then
@@ -735,7 +768,7 @@ function SnipeView:tick(run)
     local candidates = ns.Sniper.candidates(band, results, max,
       function(key, minPrice) return self.session:fresh(key, minPrice, self:now()) end, level)
     local left = #candidates
-    if left == 0 then
+    if left == 0 or skipLookups then
       self:refresh()
       return rest()
     end
@@ -766,6 +799,12 @@ function SnipeView:tick(run)
   end)
 end
 
+-- Whether the next buy changed under the pointer less than FLASH seconds ago (#267): Buy waits that long,
+-- so a click or a notch meant for the find before doesn't buy the new one unseen.
+function SnipeView:justSwapped()
+  return self.swappedAt ~= nil and self:fineTime() - self.swappedAt < SnipeView.FLASH
+end
+
 -- Buys the next find. Runs inside a click or a mouse wheel turn (a hardware event).
 function SnipeView:buyNext(source)
   -- No prune here (#206): nothing but the buy goes before PlaceBid (#130). Every redraw prunes, so the
@@ -775,6 +814,8 @@ function SnipeView:buyNext(source)
   -- Still answering the last buy or check: a buy now would be refused, so this notch does nothing. The
   -- Buy button says to wait, and comes back when the auction house is ready (#101).
   if not self:api():ready() then return end
+  -- A cheaper find just took the top spot: it hasn't been on the card long enough to be seen (#267).
+  if self:justSwapped() then return end
   local s = SnipeView.settings(self.addon)
   local api = self:api()
   local ok, why = self.session:canBuy(find.price, api:money(), s.cap, s.keep, self:now())
@@ -904,7 +945,7 @@ function SnipeView:renderNear()
       seen == 1 and "" or "s", #parts > 0 and (": " .. table.concat(parts, ", ") .. ".") or " listed.")
       or "Waiting for the first check.") or "")
     self.hint:SetText(#near == 0 and "Nothing close yet."
-      or #finds > 0 and "Turn the mouse wheel over this tab to buy the next find."
+      or #finds > 0 and "Point at Next buy, then click Buy or turn the mouse wheel."
       or "From the last check of each target.")
   else
     self.hint:SetText("Shows what is close to your max prices while sniping.")
@@ -1013,6 +1054,17 @@ function SnipeView:render()
 
   local finds = self.session and self.running and self.session.finds or {}
   local find = finds[1]
+  -- A new top find while the one shown before still waits: a cheaper listing turned up (#267).
+  local before = self.shownFind
+  if find and before and find.auctionID ~= before.auctionID then
+    for _, f in ipairs(finds) do
+      if f.auctionID == before.auctionID then
+        self.flashes[SnipeView.CARD_FLASH] = self:fineTime()
+        self.swappedAt = self:fineTime()
+        break
+      end
+    end
+  end
   self.shownFind = find
   if find then
     -- How many of this item wait to be bought at this price (bought and passed ones drop out).
@@ -1020,7 +1072,8 @@ function SnipeView:render()
     for _, f in ipairs(finds) do
       if f.itemID == find.itemID and f.price == find.price then count = count + (f.count or 1) end
     end
-    self.cardLabel:SetText(string.format("Next buy: %s  ·  %d at this price", find.target, count))
+    self.cardLabel:SetText(string.format("Next buy: %s  ·  %d at this price%s", find.target, count,
+      (self.held == nil and not self.buying) and "  ·  still looking for cheaper" or ""))
     self.cardName:SetText(find.name)
     self.cardLevel:SetText(find.level and find.level > 0 and ("item level " .. find.level) or "")
     self.cols[1].value:SetText(money(find.price))
@@ -1030,7 +1083,7 @@ function SnipeView:render()
     self.cols[3].value:SetText("+" .. money(find.profit))
     self.cols[3].note:SetText(find.worth and find.worth > 0 and
       string.format("%d%%", math.floor(find.profit * 100 / find.worth + 0.5)) or "")
-    local ready = self:api():ready()
+    local ready = self:api():ready() and not self:justSwapped()
     self.drawnReady = ready
     self.buyButton:SetText(self.buying and "Buying..." or not ready and "Wait..." or ("Buy for " .. money(find.price)))
     -- Pass waits for a buy in flight too, so it shows as off until the auction house answers.

@@ -1,10 +1,11 @@
 -- When to scan the auction house by itself (#30): pure rules, no WoW API.
 -- A scan runs when the auction house is open and the last full scan of the market is INTERVAL old (or
 -- there is none). A failed scan tries again after RETRIES[1], then RETRIES[2], and so on. Never within
--- THROTTLE of the last answered full scan of any addon (#114): the server answers one per 15 minutes per
--- account and ignores the rest, so asking sooner only ends in a timeout. Whether an unanswered request
--- restarts the server's 15 minutes isn't known, so after a failure of ours the retry also waits THROTTLE
--- from the last request (by anyone).
+-- THROTTLE of the last full scan request or answer of any addon (#114): the server answers one per 15
+-- minutes per account and ignores the rest, so asking sooner only ends in a timeout. A request whose
+-- answer never shows (the auction house closed, a /reload, a timeout) spends the 15 minutes too: in the
+-- debug log of #274 every request within 15 minutes of an interrupted one went unanswered. Both
+-- times are in saved variables, so the wait survives a reload; the failure count below does not.
 local _, ns = ...
 ns = ns or {}
 
@@ -20,11 +21,16 @@ AutoScan.FIRST_DELAY, AutoScan.BUSY_DELAY, AutoScan.TICK = 2, 10, 30
 -- Seconds until the next scan is due (0: now). lastScan: when the last full scan finished (nil: never).
 -- failures: scans failed in a row since the last good one, the last at failedAt.
 -- askedAt: when any addon last asked the server for a full scan; answeredAt: when the server last answered
--- one (nil: not known). With no answer known, the last request counts.
+-- one (nil: not known). The later of the two starts the server's 15 minutes.
 function AutoScan.wait(lastScan, now, failures, failedAt, askedAt, answeredAt)
-  local from = answeredAt or askedAt
-  if failures and failures > 0 and askedAt and (not from or askedAt > from) then from = askedAt end
-  return math.max(AutoScan.ownWait(lastScan, now, failures, failedAt), AutoScan.throttleWait(now, from))
+  return math.max(AutoScan.ownWait(lastScan, now, failures, failedAt), AutoScan.throttleWait(now,
+    AutoScan.windowFrom(askedAt, answeredAt)))
+end
+
+-- When the server's 15 minutes started: the later of the last request and the last answer, or nil.
+function AutoScan.windowFrom(askedAt, answeredAt)
+  if askedAt and answeredAt then return math.max(askedAt, answeredAt) end
+  return askedAt or answeredAt
 end
 
 function AutoScan.ownWait(lastScan, now, failures, failedAt)
@@ -36,10 +42,11 @@ function AutoScan.ownWait(lastScan, now, failures, failedAt)
   return math.max(0, lastScan + AutoScan.INTERVAL - now)
 end
 
--- Seconds until the server answers a full scan again.
-function AutoScan.throttleWait(now, askedAt)
-  if not askedAt then return 0 end
-  return math.max(0, askedAt + AutoScan.THROTTLE - now)
+-- Seconds until the server answers a full scan again. Never more than THROTTLE: a time from the future
+-- (a clock that jumped, a hand-edited saved variable) must not stop scans for longer.
+function AutoScan.throttleWait(now, from)
+  if not from then return 0 end
+  return math.min(AutoScan.THROTTLE, math.max(0, from + AutoScan.THROTTLE - now))
 end
 
 -- "in 11 min", "in a moment" (under a minute).
@@ -61,10 +68,16 @@ function AutoScan.status(s)
   if s.failures and s.failures > 0 then
     return string.format("Scan failed: %s. Trying again %s.", s.why or "no answer", wait)
   end
-  -- Held back by another addon's request, not by our own last scan: say so, or the wait looks wrong.
-  if s.askedBy == "other" and due > AutoScan.ownWait(s.lastScan, s.now) then
-    return string.format("%s Another addon ran a full scan %s. Next scan %s.", last, ns.Time.ago(s.askedAt, s.now),
-      wait)
+  -- Held back by a request, not by our own last scan: say so, or the wait looks wrong.
+  if s.askedAt and due > AutoScan.ownWait(s.lastScan, s.now) then
+    if s.askedBy == "other" then
+      return string.format("%s Another addon ran a full scan %s. Next scan %s.", last,
+        ns.Time.ago(s.askedAt, s.now), wait)
+    end
+    if s.askedBy == "us" and not (s.answeredAt and s.answeredAt >= s.askedAt) then
+      return string.format("%s Last request (%s) got no answer. Next scan %s.", last,
+        ns.Time.ago(s.askedAt, s.now), wait)
+    end
   end
   return last .. " Next scan " .. wait .. "."
 end

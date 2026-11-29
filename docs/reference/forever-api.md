@@ -106,7 +106,7 @@ PlaceBid got it blocked, so send first and redraw after (#120, #130); after each
 
 | What | Limit | Source |
 | --- | --- | --- |
-| `ReplicateItems` (full scan) | One per 15 minutes per Battle.net account, shared with every addon (ForeverForge, TSM) | game (#114) |
+| `ReplicateItems` (full scan) | One per 15 minutes per Battle.net account, shared with every addon (ForeverForge, TSM). A request whose answer is lost (the auction house closed, a `/reload`) still spends the 15 minutes; no call reports the throttle | game (#114, #274) |
 | `SendSearchQuery`, `SendSellSearchQuery` | 100 calls a minute; "should not be used to query the entire auction house" | dump docs |
 | Throttled message system | Check `IsThrottledMessageSystemReady()` before a query or buy; events `AUCTION_HOUSE_THROTTLED_MESSAGE_SENT`, `_QUEUED`, `_RESPONSE_RECEIVED`, `_DROPPED`, `AUCTION_HOUSE_THROTTLED_SYSTEM_READY` | dump |
 

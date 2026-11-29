@@ -62,9 +62,22 @@ function AuctionAPI:useStore(store)
 end
 
 -- When the last full scan was asked for (server time) and by whom ("us" or "other"), or nil; and when
--- the server last answered one, or nil.
+-- the server last answered one, or nil. A saved time from the future (a clock that jumped, a hand edit)
+-- is pulled back to now and saved, so the 15 minutes run from there instead of holding scans back (#274).
 function AuctionAPI:lastAsk()
-  return tonumber(self.store.askedAt), self.store.askedBy, tonumber(self.store.answeredAt)
+  local store, now = self.store, self:now()
+  for _, field in ipairs({ "askedAt", "answeredAt" }) do
+    local at = tonumber(store[field])
+    if at and now > 0 and at > now then store[field] = now end
+  end
+  return tonumber(store.askedAt), store.askedBy, tonumber(store.answeredAt)
+end
+
+-- True while the server's 15 minutes from the last request or answer (any addon's) still run.
+function AuctionAPI:windowOpen()
+  local askedAt, _, answeredAt = self:lastAsk()
+  local from = askedAt and answeredAt and math.max(askedAt, answeredAt) or askedAt or answeredAt
+  return from ~= nil and self:now() - from < AuctionAPI.THROTTLE
 end
 
 function AuctionAPI:noteAsk(by)
@@ -80,9 +93,11 @@ function AuctionAPI:hookReplicate()
 end
 
 -- Another addon asked for a full scan: onOtherScan() is told, so the next scan of ours moves. Whether the
--- server answers it shows when REPLICATE_ITEM_LIST_UPDATE comes (onOtherAnswer).
+-- server answers it shows when REPLICATE_ITEM_LIST_UPDATE comes (onOtherAnswer). A request inside the
+-- server's 15 minutes is ignored by the server and doesn't move them: an addon asking over and over must
+-- not hold our scans back for ever (#274). If the server answers it after all, onUnaskedAnswer notes that.
 function AuctionAPI:onReplicateCall()
-  if self.asking then return end
+  if self.asking or self:windowOpen() then return end
   self:noteAsk("other")
   if self.onOtherScan then pcall(self.onOtherScan) end
 end
@@ -225,7 +240,7 @@ function AuctionAPI:scan(onDone, opts)
     self.asking = true
     ok, err = pcall(C.ReplicateItems)
     self.asking = false
-    -- Noted even when no answer comes: the server may count the request, so the next one waits 15 minutes.
+    -- Noted even when no answer comes: a request whose answer is lost still spends the 15 minutes (#274).
     if ok then self:noteAsk("us") end
   end
   if not ok then

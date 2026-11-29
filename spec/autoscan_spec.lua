@@ -42,10 +42,37 @@ describe("AutoScan", function()
     assert.equal(15 * 60 - 10, AutoScan.wait(now - 3600, now, 1, now, now - 10), "a retry waits out the window")
     assert.equal(0, AutoScan.wait(now - 3600, now, 0, nil, now - 15 * 60))
     assert.equal(11 * 60, AutoScan.wait(now - 4 * 60, now, 0, nil, now - 5 * 60), "our own interval when longer")
-    assert.equal(10 * 60, AutoScan.wait(now - 3600, now, 0, nil, now - 60, now - 5 * 60),
-      "15 minutes from the last answer, not from an unanswered request")
+    assert.equal(14 * 60, AutoScan.wait(now - 3600, now, 0, nil, now - 60, now - 5 * 60),
+      "an unanswered request spends the window too (#274)")
+    assert.equal(10 * 60, AutoScan.wait(now - 3600, now, 0, nil, now - 6 * 60, now - 5 * 60),
+      "15 minutes from the answer when it came after the request")
     assert.equal(14 * 60, AutoScan.wait(now - 3600, now, 1, now - 60, now - 60, now - 5 * 60),
       "after our own failure, also 15 minutes from the last request")
+  end)
+
+  it("still waits after a reload or a closed auction house, when the failure count is gone (#274)", function()
+    -- The log of 2026-11-29: asked 194 s before a /reload, never answered; the last answer was hours ago.
+    assert.equal(15 * 60 - 194, AutoScan.wait(now - 4 * 3600, now, 0, nil, now - 194, now - 4 * 3600))
+    assert.equal(15 * 60 - 194, AutoScan.wait(now - 4 * 3600, now, nil, nil, now - 194, nil), "no answer known")
+    assert.equal(15 * 60 - 18, AutoScan.wait(now - 4 * 3600, now, 0, nil, now - 18, now - 4 * 3600),
+      "the auction house closed 18 s after the request")
+  end)
+
+  it("never waits longer than 15 minutes for a request time from the future", function()
+    assert.equal(15 * 60, AutoScan.wait(nil, now, 0, nil, now + 86400, nil))
+    assert.equal(15 * 60, AutoScan.wait(nil, now, 0, nil, now - 60, now + 3600))
+  end)
+
+  it("says when our own unanswered request holds the next scan back (#274)", function()
+    assert.equal("Scanned 4 h ago. Last request (3 min ago) got no answer. Next scan in 12 min.",
+      AutoScan.status({ open = true, lastScan = now - 4 * 3600, now = now, askedAt = now - 3 * 60, askedBy = "us",
+        answeredAt = now - 4 * 3600 }))
+    assert.equal("Not scanned yet. Last request (just now) got no answer. Next scan in 15 min.",
+      AutoScan.status({ open = true, now = now, askedAt = now, askedBy = "us" }))
+    assert.equal("Scanned 1 h ago. Next scan in 15 min.",
+      AutoScan.status({ open = true, lastScan = now - 3600, now = now, askedAt = now, askedBy = "us",
+        answeredAt = now }),
+      "answered in the same second")
   end)
 
   it("says when another addon's scan holds the next one back", function()

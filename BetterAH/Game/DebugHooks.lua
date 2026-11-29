@@ -257,8 +257,9 @@ function DebugHooks.install(env, addon)
   around(AuctionAPI, "onReplicateCall", function(original, self)
     if log() and not self.asking then
       local last = self:lastAsk()
-      add("scan", "another addon asked for a full scan (last request %s)",
-        last and (tostring(self:now() - last) .. "s ago") or "unknown")
+      add("scan", "another addon asked for a full scan (last request %s)%s",
+        last and (tostring(self:now() - last) .. "s ago") or "unknown",
+        self.windowOpen and self:windowOpen() and ", inside the 15 minutes: not counted" or "")
     end
     return original(self)
   end)

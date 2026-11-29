@@ -337,10 +337,36 @@ describe("AuctionAPI", function()
       assert.equal(0, told, "our own request isn't another addon's")
       env.runTimers()
       assert.equal(env.now, select(3, api:lastAsk()), "answered")
-      env.now = env.now + 60
+      env.now = env.now + 15 * 60
       env.C_AuctionHouse.ReplicateItems()
       assert.equal(1, told)
-      assert.same({ env.now, "other", env.now - 60 }, { api:lastAsk() })
+      assert.same({ env.now, "other", env.now - 15 * 60 }, { api:lastAsk() })
+    end)
+
+    it("doesn't let another addon's requests inside the 15 minutes move them (#274)", function()
+      local env, api = hooked()
+      local told = 0
+      api.onOtherScan = function() told = told + 1 end
+      api:useStore({ askedAt = env.now - 10 * 60, askedBy = "us" })
+      env.C_AuctionHouse.ReplicateItems()
+      assert.equal(0, told)
+      assert.same({ env.now - 10 * 60, "us" }, { api:lastAsk() })
+      assert.is_true(api:windowOpen())
+      env.now = env.now + 5 * 60
+      assert.is_false(api:windowOpen())
+      env.C_AuctionHouse.ReplicateItems()
+      assert.equal(1, told)
+      assert.same({ env.now, "other" }, { api:lastAsk() })
+    end)
+
+    it("pulls a saved time from the future back to now, so the wait runs down (#274)", function()
+      local env, api = setup()
+      local saved = { askedAt = env.now + 86400, askedBy = "us", answeredAt = env.now + 3600 }
+      api:useStore(saved)
+      assert.same({ env.now, "us", env.now }, { api:lastAsk() })
+      assert.same({ askedAt = env.now, askedBy = "us", answeredAt = env.now }, saved, "saved back")
+      env.now = env.now + 15 * 60
+      assert.is_false(api:windowOpen())
     end)
 
     it("offers another addon's answer when it comes, once, and keeps the event watched after our scan", function()
@@ -370,9 +396,11 @@ describe("AuctionAPI", function()
       local saved = { askedAt = env.now - 3600, askedBy = "other", answeredAt = env.now - 3600 }
       api:useStore(saved)
       assert.same({ askedAt = env.now, askedBy = "us", answeredAt = env.now - 3600 }, saved)
-      local newer = { askedAt = env.now + 5, askedBy = "other" }
+      local asked = env.now
+      env.now = env.now + 10
+      local newer = { askedAt = env.now - 5, askedBy = "other" }
       api:useStore(newer)
-      assert.same({ env.now + 5, "other", env.now - 3600 }, { api:lastAsk() })
+      assert.same({ asked + 5, "other", asked - 3600 }, { api:lastAsk() })
     end)
   end)
 end)

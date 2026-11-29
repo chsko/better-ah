@@ -690,6 +690,40 @@ describe("Window", function()
       assert.equal(calls + 1, env.replicateCalls, "ours, once the 15 minutes are up")
     end)
 
+    it("doesn't ask again after a reload while our own unanswered request holds the 15 minutes (#274)", function()
+      local env, w, ns = setup()
+      ns.autoScan = nil
+      -- Saved before the /reload: asked 194 s ago, the answer lost; the last answer hours old.
+      ns.auctionAPI:useStore({ askedAt = env.now - 194, askedBy = "us", answeredAt = env.now - 4 * 3600 })
+      ns.prices:recordScan("/1/Horde", env.now - 4 * 3600, { { item = "i:1", name = "Thing", count = 1, buyout = 1 } })
+      env.openAuctionHouse()
+      env.runTimers(5)
+      assert.equal(0, env.replicateCalls)
+      assert.equal("Scanned 4 h ago. Last request (3 min ago) got no answer. Next scan in 12 min.",
+        w.scanStateText:GetText())
+      env.runTimers(15 * 60 - 194 - 5 - 1)
+      assert.equal(0, env.replicateCalls, "not before the 15 minutes are up")
+      env.runTimers(2)
+      assert.equal(1, env.replicateCalls)
+    end)
+
+    it("doesn't ask again on reopening after the auction house closed mid-scan (#274)", function()
+      local env, w, ns = setup()
+      ns.autoScan = nil
+      ns.auctionAPI:useStore({ askedAt = env.now - 3600, askedBy = "us", answeredAt = env.now - 3600 })
+      ns.prices:recordScan("/1/Horde", env.now - 3600, { { item = "i:1", name = "Thing", count = 1, buyout = 1 } })
+      env.replicateSilent = true
+      env.openAuctionHouse()
+      env.runTimers(2)
+      assert.equal(1, env.replicateCalls)
+      env.CloseAuctionHouse()
+      env.runTimers(20)
+      env.openAuctionHouse()
+      env.runTimers(5)
+      assert.equal(1, env.replicateCalls, "the first request spent the 15 minutes")
+      assert.matches("got no answer. Next scan in 15 min.", w.scanStateText:GetText(), 1, true)
+    end)
+
     it("doesn't ask while another addon's unanswered request holds the 15 minutes (#114)", function()
       local env, w, ns = setup()
       ns.autoScan = nil

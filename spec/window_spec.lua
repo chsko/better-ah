@@ -1379,6 +1379,18 @@ describe("Window", function()
             "5s 20c profit: the sniper buys it", "From the full scan 6 min ago" }, tip.lines)
         end)
 
+        it("shows it for an unticked target too", function()
+          local env, w, ns = snipeSetup()
+          instant(env)
+          ns.prices:recordScan("/1/Horde", env.now, { { item = "i:5001", name = "Ridgeback Bracers", count = 1,
+            buyout = 900 } })
+          local v = w.disenchantView
+          v.tabButtons.targets:Click()
+          v.targetRows[1].check:Click()
+          assert.is_false(ns.disenchant.targets[1].enabled)
+          assert.equal("5s 20c", target(w, 1)[7])
+        end)
+
         it("is yellow under the target's profit and red at a loss", function()
           local env, w, ns = snipeSetup()
           instant(env)

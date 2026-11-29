@@ -1992,6 +1992,8 @@ describe("Window", function()
         env.browseResults[1].minPrice = 800
         env.GetTime = function() return 50 end
         env.runTimers(1)
+        s.card.mouseOver = true
+        w.disenchantView:render()
         assert.equal("Wait...", s.buyButton:GetText(), "a moment to see the new next buy")
         s.buyButton:Click()
         s.panel.scripts.OnMouseWheel(s.panel, -1)
@@ -2042,6 +2044,7 @@ describe("Window", function()
         s.startButton:Click()
         env.runTimers()
         env.throttled = true
+        s.card.mouseOver = true
         w.disenchantView:render()
         assert.equal("Wait...", s.buyButton:GetText(), "the auction house is still answering")
         assert.is_false(s.buyButton:IsEnabled())
@@ -2164,7 +2167,7 @@ describe("Window", function()
         env.runTimers(1)
         assert.is_true(#env.browses >= 2, "checks went on")
         assert.equal(searches, #env.searches, "same cheapest: not looked up again")
-        assert.equal("Wait...", s.buyButton:GetText(), "a browse since: PlaceBid would get no answer")
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "off the card Buy shows its price (#277)")
         s.panel.scripts.OnMouseWheel(s.panel, -1)
         assert.equal(0, #env.bids, "a notch buys nothing")
         assert.equal(searches + 1, #env.searches, "but reads the item again")
@@ -2177,13 +2180,72 @@ describe("Window", function()
         assert.equal(77, env.bids[1].auctionID)
       end)
 
+      it("shows Buy's price off the card, and Wait... on it until the buy is ready (#277)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(3)
+        env.throttled = true -- a check is out
+        s.card.scripts.OnUpdate(s.card)
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "off the card: not stuck on Wait...")
+        assert.is_true(s.buyButton:IsEnabled())
+        env.throttled = false
+        local searches = #env.searches
+        s.card.mouseOver = true
+        s.card.scripts.OnUpdate(s.card)
+        assert.equal("Wait...", s.buyButton:GetText(), "on the card: the item is read again first")
+        env.runTimers()
+        assert.equal(searches + 1, #env.searches, "read at once, not after the next check")
+        s.card.mouseOver = false
+        s.card.scripts.OnUpdate(s.card)
+        s.card.mouseOver = true
+        s.card.scripts.OnUpdate(s.card)
+        env.runTimers(1)
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText())
+        s.buyButton:Click()
+        assert.equal(1, #env.bids)
+      end)
+
+      it("shows Buy's price again when the pointer leaves the card (#277)", function()
+        local env, w, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.throttled = true
+        s.card.mouseOver = true
+        w.disenchantView:render()
+        assert.equal("Wait...", s.buyButton:GetText())
+        s.card.mouseOver = false
+        s.card.scripts.OnUpdate(s.card)
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText())
+        s.buyButton:SetText("drawn")
+        s.card.scripts.OnUpdate(s.card)
+        assert.equal("drawn", s.buyButton:GetText(), "no redraw while the pointer stays put")
+        s.startButton:Click()
+        s.card.mouseOver = true
+        s.card.scripts.OnUpdate(s.card)
+        assert.equal("Buy", s.buyButton:GetText(), "not sniping: nothing to buy")
+      end)
+
+      it("says why a find over the spend cap can't be bought, even while a check is out (#277)", function()
+        local env, w, ns, s = snipeSetup()
+        ns.disenchant.snipe = { cap = 500 }
+        s.startButton:Click()
+        env.runTimers()
+        env.throttled = true
+        s.card.mouseOver = true
+        w.disenchantView:render()
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText())
+        s.buyButton:Click()
+        assert.equal("Can't buy [Ridgeback Bracers]: over your spend cap for this session.", s.status:GetText())
+        assert.equal(0, #env.bids)
+      end)
+
       it("buys a stale find with two wheel notches off the card: the first reads it, checks wait (#273)", function()
         local env, _, _, s = snipeSetup()
         env.GetTime = function() return 10 end
         s.startButton:Click()
         env.runTimers()
         env.runTimers(1)
-        assert.equal("Wait...", s.buyButton:GetText())
         s.panel.scripts.OnMouseWheel(s.panel, -1)
         local browses = #env.browses
         env.runTimers(1)

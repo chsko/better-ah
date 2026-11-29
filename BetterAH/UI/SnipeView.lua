@@ -131,6 +131,19 @@ function SnipeView:build(p, width)
   bg:SetAllPoints(card)
   bg:SetColorTexture(0.14, 0.10, 0.05, 0.9)
   self.card = card
+  -- Redraws as soon as the pointer comes onto or leaves the card, so Buy turns to Wait... and back at once
+  -- (#277), and the next tick holds checks.
+  card:SetScript("OnUpdate", function()
+    local on = self:pointerOnCard()
+    if on ~= self.drawnPointer then
+      self.drawnPointer = on
+      if not self.running then return end
+      -- Onto the card with a stale find: its item is read again now, not at the next check's end.
+      local find = on and not self.buying and self.session:next()
+      if find and not self:freshFind(find) then self:freshen(find) end
+      self:refresh()
+    end
+  end)
   -- Blinks once when a cheaper find takes the top spot from one still waiting (#267).
   local cardFlash = card:CreateTexture(nil, "BORDER")
   cardFlash:SetAllPoints(card)
@@ -643,8 +656,7 @@ function SnipeView:clock(run)
     -- The Buy button follows the auction house's readiness; a missed ready event mustn't leave it on
     -- "Wait..." (#101).
     local find = self.shownFind
-    local ready = self:api():ready() and not self:justSwapped() and (not find or self:freshFind(find))
-    if self.drawnReady ~= nil and self.drawnReady ~= ready then self:refresh() end
+    if self.drawnReady ~= nil and find and self.drawnReady ~= self:buyShown(find) then self:refresh() end
     self:clock(run)
   end)
 end
@@ -849,6 +861,22 @@ function SnipeView:readyHeld()
   return find ~= nil and self.readyFor == find.auctionID and self:fineTime() - self.readyAt < SnipeView.READY_HOLD
 end
 
+-- Whether a click or notch buys the find now: the auction house is free, the find has been on the card a
+-- moment, and its item was read since the last browse.
+function SnipeView:buyable(find)
+  return self:api():ready() and not self:justSwapped() and self:freshFind(find)
+end
+
+-- Whether Buy shows as ready (#277). Off the card checks keep the auction house busy and the find usually
+-- needs a fresh read, but pointing at the card sorts both out within a moment: so Buy shows its price
+-- there, and "Wait..." only while the pointer is on the card and the buy isn't ready yet.
+-- A find that can't be bought (spend cap, gold) shows ready too: a click says why (#277).
+function SnipeView:buyShown(find)
+  if self:buyable(find) or not self:pointerOnCard() then return true end
+  local s, api = SnipeView.settings(self.addon), self:api()
+  return not self.session:canBuy(find.price, api:money(), s.cap, s.keep, self:now())
+end
+
 -- Whether the next buy changed under the pointer less than FLASH seconds ago (#267): Buy waits that long,
 -- so a click or a notch meant for the find before doesn't buy the new one unseen.
 function SnipeView:justSwapped()
@@ -861,13 +889,7 @@ function SnipeView:buyNext(source)
   -- card shows what this buys.
   local find = self.running and self.session and self.session:next()
   if not find or self.buying then return end
-  -- Still answering the last buy or check: a buy now would be refused, so this notch does nothing. The
-  -- Buy button says to wait, and comes back when the auction house is ready (#101).
-  if not self:api():ready() then return end
-  -- A cheaper find just took the top spot: it hasn't been on the card long enough to be seen (#267).
-  if self:justSwapped() then return end
-  -- A browse came after its lookup: PlaceBid would get no answer, so its item is read again first (#273).
-  if not self:freshFind(find) then return self:freshen(find) end
+  -- Over the spend cap or the gold to keep: say so, whatever the auction house is doing (#277).
   local s = SnipeView.settings(self.addon)
   local api = self:api()
   local ok, why = self.session:canBuy(find.price, api:money(), s.cap, s.keep, self:now())
@@ -875,6 +897,14 @@ function SnipeView:buyNext(source)
     self.message = "Can't buy " .. find.name .. ": " .. why .. "."
     return self:refresh()
   end
+  -- A browse came after its lookup: PlaceBid would get no answer, so its item is read again first (#273).
+  -- The read queues behind a check still out, so a notch off the card while busy still starts it (#277).
+  if not self:freshFind(find) then return self:freshen(find) end
+  -- Still answering the last buy or check: a buy now would be refused, so this notch does nothing. The
+  -- Buy button says to wait, and comes back when the auction house is ready (#101).
+  if not api:ready() then return end
+  -- A cheaper find just took the top spot: it hasn't been on the card long enough to be seen (#267).
+  if self:justSwapped() then return end
   -- PlaceBid goes first and the view is redrawn after it (#130), as Browse does since #120: with the redraw
   -- first (the Buy button greyed to "Buying..."), the game blocked PlaceBid from the click and the wheel
   -- in game, and Browse's purchase stopped being blocked once it sent first. The cause is believed, not
@@ -1135,7 +1165,7 @@ function SnipeView:render()
     self.cols[3].value:SetText("+" .. money(find.profit))
     self.cols[3].note:SetText(find.worth and find.worth > 0 and
       string.format("%d%%", math.floor(find.profit * 100 / find.worth + 0.5)) or "")
-    local ready = self:api():ready() and not self:justSwapped() and self:freshFind(find)
+    local ready = self:buyShown(find)
     self.drawnReady = ready
     self.buyButton:SetText(self.buying and "Buying..." or not ready and "Wait..." or ("Buy for " .. money(find.price)))
     -- Pass waits for a buy in flight too, so it shows as off until the auction house answers.

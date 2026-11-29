@@ -1484,7 +1484,8 @@ describe("Window", function()
         env.runTimers()
         assert.equal(1, #env.searches, "only the cheap bracer in the band is looked up")
         assert.equal("[Ridgeback Bracers]", s.cardName:GetText())
-        assert.equal("Next buy: Armor, req. 21-25  ·  1 at this price", s.cardLabel:GetText())
+        assert.equal("Next buy: Armor, req. 21-25  ·  1 at this price  ·  still looking for cheaper",
+          s.cardLabel:GetText())
         assert.equal("Buy for 9s 0c", s.buyButton:GetText())
         assert.equal("+5s 20c", s.cols[3].value:GetText())
         local function near(i)
@@ -1915,19 +1916,101 @@ describe("Window", function()
         assert.equal(1, ns.disenchant.session.bought)
       end)
 
-      it("pauses checks while a find waits and checks again once it is bought or passed", function()
+      it("keeps checking while a find waits, and pauses while the pointer is on the next buy (#267)", function()
         local env, _, _, s = snipeSetup()
         s.startButton:Click()
         env.runTimers()
         assert.equal(1, #env.browses)
-        env.runTimers(5)
-        assert.equal(1, #env.browses, "no checks while a find waits")
-        assert.equal("Sniping 1 target, paused: a find waits: buy it or pass", s.status:GetText())
-        s.passButton:Click()
-        s.passButton:Click()
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText())
         env.runTimers(1)
-        assert.equal(2, #env.browses, "checking again")
+        assert.equal(2, #env.browses, "checks go on while a find waits")
         assert.matches("checked just now", s.status:GetText())
+        assert.matches("still looking for cheaper$", s.cardLabel:GetText())
+        s.card.mouseOver = true
+        env.runTimers(1)
+        local paused = #env.browses
+        env.runTimers(5)
+        assert.equal(paused, #env.browses, "no checks while the pointer is on the card")
+        assert.equal("Sniping 1 target, paused: your pointer is on the next buy", s.status:GetText())
+        assert.is_nil(s.cardLabel:GetText():find("still looking", 1, true))
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "the buy is free to go")
+        s.card.mouseOver = false
+        env.runTimers(1)
+        assert.is_true(#env.browses > paused, "checking again once the pointer leaves")
+      end)
+
+      it("keeps checking behind another view, wherever the pointer is (#267)", function()
+        local env, w, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        s.card.mouseOver = true -- the card's rectangle, under whatever the other view shows there
+        w:select("prices")
+        local before = #env.browses
+        env.runTimers(2)
+        assert.is_true(#env.browses > before)
+      end)
+
+      it("looks nothing up once the pointer reaches the card during a browse (#267)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        local searches = #env.searches
+        env.listings[5002] = { item = true, level = 28,
+          { buyoutAmount = 700, auctionID = 90, itemLink = "[Ridgeback Boots]" } }
+        env.browseResults[2].minPrice = 700
+        local send = env.C_AuctionHouse.SendBrowseQuery
+        env.C_AuctionHouse.SendBrowseQuery = function(...)
+          s.card.mouseOver = true
+          return send(...)
+        end
+        env.runTimers(1)
+        assert.equal(searches, #env.searches, "the browse ends the check")
+        env.C_AuctionHouse.SendBrowseQuery = send
+        s.card.mouseOver = false
+        env.runTimers(1)
+        assert.is_true(#env.searches > searches, "looked up on the next check")
+      end)
+
+      it("pauses checks while a buy waits for its answer", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.C_AuctionHouse.PlaceBid = function() end
+        s.buyButton:Click()
+        local before = #env.browses
+        env.runTimers(3)
+        assert.equal(before, #env.browses)
+        assert.equal("Sniping 1 target, paused: a buy waits for its answer", s.status:GetText())
+      end)
+
+      it("puts a cheaper listing found while waiting on top and keeps the pricier one (#267)", function()
+        local env, w, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText())
+        table.insert(env.listings[5001], 1, { buyoutAmount = 800, auctionID = 80, itemLink = "[Ridgeback Bracers]" })
+        env.browseResults[1].minPrice = 800
+        env.GetTime = function() return 50 end
+        env.runTimers(1)
+        assert.equal("Wait...", s.buyButton:GetText(), "a moment to see the new next buy")
+        s.buyButton:Click()
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        assert.equal(0, #env.bids, "a click or notch meant for the find before buys nothing")
+        assert.is_true(s.cardFlash:IsShown(), "the card blinks for the new top find")
+        env.GetTime = function() return 51.5 end
+        env.runTimers(1)
+        assert.equal("Buy for 8s 0c", s.buyButton:GetText(), "the undercut is the next buy")
+        local ids = {}
+        for _, f in ipairs(s.session.finds) do ids[#ids + 1] = f.auctionID end
+        assert.same({ 80, 77, 78 }, ids, "the pricier finds stay queued")
+        env.GetTime = function() return 52 end
+        s:drawFlashes()
+        assert.is_false(s.cardFlash:IsShown(), "once")
+        s.buyButton:Click()
+        env.runTimers()
+        w.disenchantView:render()
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "bought: the next one doesn't blink")
+        assert.is_false(s.cardFlash:IsShown())
       end)
 
       it("keeps checking while the next find can't be bought", function()
@@ -1978,14 +2061,18 @@ describe("Window", function()
         local placeBid = env.C_AuctionHouse.PlaceBid
         env.C_AuctionHouse.PlaceBid = function() end
         s.buyButton:Click()
+        local searches = #env.searches
+        s.card.mouseOver = true -- no checks meanwhile: the miss alone is seen first
         env.runTimers(10)
         assert.matches("Missed %[Ridgeback Bracers%]: no answer", s.logText:GetText())
         assert.equal("Buy for 12s 0c", s.buyButton:GetText(), "the next find")
         assert.is_true(s.nearRows[1].bg:IsShown(), "the bracer is under the max and buyable again")
         env.C_AuctionHouse.PlaceBid = placeBid
-        s.passButton:Click()
+        s.card.mouseOver = false
         env.runTimers(1)
-        assert.equal(2, #env.searches, "its item is looked up again")
+        assert.is_true(#env.searches > searches, "its item is looked up again while the next find waits")
+        s.card.mouseOver = true
+        env.runTimers(2) -- past the moment a new next buy waits before it can be bought
         assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "still listed: found again")
       end)
 

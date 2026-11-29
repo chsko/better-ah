@@ -104,6 +104,16 @@ function Frame:ClearFocus()
 end
 function Frame:UnlockHighlight() self.highlighted = false end
 function Frame:IsShown() return self.shown end
+-- Like the client: a rectangle test only, true even while the frame or a parent is hidden.
+function Frame:IsMouseOver() return self.mouseOver == true end
+function Frame:IsVisible()
+  local f = self
+  while f do
+    if not f.shown then return false end
+    f = f.parent
+  end
+  return true
+end
 function Frame:Show()
   if self.shown then return end
   self.shown = true

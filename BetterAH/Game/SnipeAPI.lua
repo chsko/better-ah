@@ -45,9 +45,11 @@ function SnipeAPI:open()
 end
 
 -- Whether the auction house takes a query or a buy now: false while it is still answering the last one
--- (a check, or the last buy). onReady() is called when it is ready again (#101).
+-- (a check, or the last buy). onReady() is called when it is ready again (#101). A browse or item search of
+-- this addon's still out counts as busy too: checks go on while a find waits (#267), and a buy sent before
+-- their answer may get none (#96).
 function SnipeAPI:ready()
-  return self.posting:ready()
+  return self.browsing == nil and self.posting.active == nil and self.posting:ready()
 end
 
 local function after(self, fn)

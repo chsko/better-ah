@@ -339,7 +339,9 @@ function Session:missed(time, find, why, kind)
     return 0
   end
   drop(self, find.auctionID)
-  if kind == "refused" or kind == "gone" then self.taken[find.auctionID] = math.huge end
+  -- "delisted": a fresh read of its item no longer lists it (#273); the item's other finds were in that
+  -- read, so they stay.
+  if kind == "refused" or kind == "gone" or kind == "delisted" then self.taken[find.auctionID] = math.huge end
   local dropped = 0
   if kind == "unknown" or kind == "closed" then
     -- How many items the auction had at its lookup: a later lookup showing fewer means one may be ours.

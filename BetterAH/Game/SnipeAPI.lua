@@ -37,6 +37,20 @@ function SnipeAPI.new(env, postingAPI)
   self.events = env.CreateFrame("Frame")
   self.events:SetScript("OnEvent", function(_, event, ...) self:onEvent(event, ...) end)
   for _, e in ipairs(SnipeAPI.EVENTS) do pcall(self.events.RegisterEvent, self.events, e) end
+  -- Browses so far, and per item key the count when its auctions were last read (#273). Any addon's
+  -- browse counts, so SendBrowseQuery is hooked; hooksecurefunc runs after the call and leaves it untouched.
+  -- The other calls that fill the browse results count too.
+  self.browses, self.searched = 0, {}
+  local ah, hook = env.C_AuctionHouse, env.hooksecurefunc
+  if ah and type(hook) == "function" then
+    local fills = { "SendBrowseQuery", "RequestMoreBrowseResults", "SearchForFavorites", "SearchForItemKeys" }
+    for _, name in ipairs(fills) do
+      if type(ah[name]) == "function" then
+        local ok = pcall(hook, ah, name, function() self.browses = self.browses + 1 end)
+        if name == "SendBrowseQuery" then self.hooked = ok end
+      end
+    end
+  end
   return self
 end
 
@@ -104,6 +118,7 @@ end
 
 function SnipeAPI:sendBrowse(job)
   job.sent = true
+  if not self.hooked then self.browses = self.browses + 1 end
   local ok, err = pcall(self.env.C_AuctionHouse.SendBrowseQuery, job.query)
   if not ok then self:finishBrowse(job, nil, "browse failed: " .. tostring(err)) end
 end
@@ -115,9 +130,27 @@ function SnipeAPI:finishBrowse(job, results, why)
   if not ok and self.env.geterrorhandler then try(self.env.geterrorhandler(), err) end
 end
 
--- One item's auctions, as PostingAPI.readListings gives them (with auctionID and link).
-function SnipeAPI:auctions(itemKey, done)
-  self.posting:search({ item = "i:" .. itemKey.itemID, itemID = itemKey.itemID, itemKey = itemKey }, done)
+local function keyText(key)
+  return string.format("%s:%s:%s", tostring(key.itemID), tostring(key.itemLevel or 0), tostring(key.itemSuffix or 0))
+end
+
+-- One item's auctions, as PostingAPI.readListings gives them (with auctionID and link). first: ahead of the
+-- searches waiting in the queue. The browse count is taken when the search is asked for: a browse sent
+-- while it is out leaves the item stale (#273).
+function SnipeAPI:auctions(itemKey, done, first)
+  local at = self.browses
+  self.posting:search({ item = "i:" .. itemKey.itemID, itemID = itemKey.itemID, itemKey = itemKey },
+    function(listings, why)
+      if listings then self.searched[keyText(itemKey)] = at end
+      return done(listings, why)
+    end, first)
+end
+
+-- Whether an item's auctions were read since the last browse. On Forever a browse drops the client's item
+-- search results, and PlaceBid on an auction that isn't in them gets no answer (#273, from the debug log:
+-- every buy right after its lookup went through, every buy after a later browse got none).
+function SnipeAPI:fresh(itemKey)
+  return self.searched[keyText(itemKey)] == self.browses
 end
 
 -- Buys an auction at its buyout. Must run inside a click or a mouse wheel turn (source names which, for

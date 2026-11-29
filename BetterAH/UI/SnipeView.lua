@@ -28,6 +28,7 @@ SnipeView.NEAR_VISIBLE = 5
 -- FLASH_ALPHA (#201).
 SnipeView.FLASH, SnipeView.FLASH_PULSES, SnipeView.FLASH_ALPHA = 1.2, 2, 0.35
 SnipeView.CARD_FLASH = "card" -- the next-buy card's key among the blinks
+SnipeView.POINTER = "your pointer is on the next buy" -- the hold that lets a stale find be read again (#273)
 -- The session log's scroll area runs from under the title down to the settings box (#101); this is its
 -- height until the client has laid it out.
 SnipeView.LOG_HEIGHT = 250
@@ -575,7 +576,7 @@ function SnipeView:start()
   db.session = {}
   -- A new session's closest list starts at the top, with nothing to compare its first rows with.
   self.nearSigs, self.flashes, self.nearOffset, self.nearBaseline = nil, {}, 0, {}
-  self.shownFind, self.swappedAt = nil, nil
+  self.shownFind, self.swappedAt, self.freshening, self.readyFor = nil, nil, nil, nil
   self.session = ns.Sniper.Session.new(db.session, self:now())
   self.running, self.message, self.lastCheck, self.near, self.seen, self.why = true, nil, nil, {}, {}, {}
   self.requested = {}
@@ -617,11 +618,13 @@ end
 -- hold checks: nothing would ever free them.
 function SnipeView:holdReason()
   if self.buying then return "a buy waits for its answer" end
+  if self.freshening then return "reading the next buy's item again" end
+  if self:readyHeld() then return "the next buy is ready" end
   local find = self.session and self.session:next()
   if find and self:pointerOnCard() then
     local s, api = SnipeView.settings(self.addon), self:api()
     if self.session:canBuy(find.price, api and api:money(), s.cap, s.keep, self:now()) then
-      return "your pointer is on the next buy"
+      return SnipeView.POINTER
     end
   end
   local api = self.addon.auctionAPI
@@ -639,7 +642,8 @@ function SnipeView:clock(run)
     self:renderStatus()
     -- The Buy button follows the auction house's readiness; a missed ready event mustn't leave it on
     -- "Wait..." (#101).
-    local ready = self:api():ready() and not self:justSwapped()
+    local find = self.shownFind
+    local ready = self:api():ready() and not self:justSwapped() and (not find or self:freshFind(find))
     if self.drawnReady ~= nil and self.drawnReady ~= ready then self:refresh() end
     self:clock(run)
   end)
@@ -713,6 +717,9 @@ function SnipeView:tick(run)
     self:refresh()
   end
   if hold then
+    -- The pointer is on the card: a find a browse has made stale is read again now, so Buy is ready (#273).
+    local find = self.session:next()
+    if find and hold == SnipeView.POINTER and not self:freshFind(find) then self:freshen(find) end
     if self.env.C_Timer then self.env.C_Timer.After(SnipeView.REST, function() self:tick(run) end) end
     return
   end
@@ -799,6 +806,49 @@ function SnipeView:tick(run)
   end)
 end
 
+-- Whether a find can be bought as things stand: its item was read since the last browse (#273). An API
+-- that can't tell (an older fake) counts as fresh.
+function SnipeView:freshFind(find)
+  local api = self:api()
+  return not (api and api.fresh and find.itemKey) or api:fresh(find.itemKey)
+end
+
+SnipeView.READY_HOLD = 3 -- seconds checks wait after a read made the next buy ready (#273)
+
+-- Reads a stale find's item again (#273), one at a time and ahead of other searches, so the find can be
+-- bought. Checks wait meanwhile, and for READY_HOLD seconds after, so a browse doesn't make it stale again
+-- before the click or notch. An auction the read no longer lists (and that a full read would have shown:
+-- something at its price or dearer is listed) is written off; the item's other finds were in the read.
+function SnipeView:freshen(find)
+  if self.freshening or not self.running then return end
+  local run, session = self.run, self.session
+  self.freshening = find.auctionID
+  self:api():auctions(find.itemKey, function(listings)
+    self.freshening = nil
+    if self.run ~= run or self.session ~= session then return end
+    if listings then
+      session:sawListings(find.itemKey, listings)
+      local listed, past = false, false
+      for _, l in ipairs(listings) do
+        if l.auctionID == find.auctionID then listed = true end
+        if (l.unit or 0) >= find.price then past = true end
+      end
+      if not listed and past and session:next() == find then
+        session:missed(self:now(), find, "already gone (sold to someone else, or taken down)", "delisted")
+      elseif listed then
+        self.readyFor, self.readyAt = find.auctionID, self:fineTime()
+      end
+    end
+    self:refresh()
+  end, true)
+end
+
+-- Whether checks wait for the next buy a read just made ready (#273).
+function SnipeView:readyHeld()
+  local find = self.session and self.session:next()
+  return find ~= nil and self.readyFor == find.auctionID and self:fineTime() - self.readyAt < SnipeView.READY_HOLD
+end
+
 -- Whether the next buy changed under the pointer less than FLASH seconds ago (#267): Buy waits that long,
 -- so a click or a notch meant for the find before doesn't buy the new one unseen.
 function SnipeView:justSwapped()
@@ -816,6 +866,8 @@ function SnipeView:buyNext(source)
   if not self:api():ready() then return end
   -- A cheaper find just took the top spot: it hasn't been on the card long enough to be seen (#267).
   if self:justSwapped() then return end
+  -- A browse came after its lookup: PlaceBid would get no answer, so its item is read again first (#273).
+  if not self:freshFind(find) then return self:freshen(find) end
   local s = SnipeView.settings(self.addon)
   local api = self:api()
   local ok, why = self.session:canBuy(find.price, api:money(), s.cap, s.keep, self:now())
@@ -1083,7 +1135,7 @@ function SnipeView:render()
     self.cols[3].value:SetText("+" .. money(find.profit))
     self.cols[3].note:SetText(find.worth and find.worth > 0 and
       string.format("%d%%", math.floor(find.profit * 100 / find.worth + 0.5)) or "")
-    local ready = self:api():ready() and not self:justSwapped()
+    local ready = self:api():ready() and not self:justSwapped() and self:freshFind(find)
     self.drawnReady = ready
     self.buyButton:SetText(self.buying and "Buying..." or not ready and "Wait..." or ("Buy for " .. money(find.price)))
     -- Pass waits for a buy in flight too, so it shows as off until the auction house answers.

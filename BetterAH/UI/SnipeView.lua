@@ -469,6 +469,51 @@ function SnipeView:saveSetting(key, text)
   self.message = nil
 end
 
+-- Keeps what a check of a target saw, cheapest per item, for Profit now on Targets (#246). Kept after
+-- sniping stops: Targets uses it on this market while it is newer than the full scan and the target still
+-- asks the same query.
+function SnipeView:keepListed(target, results)
+  local listed = {}
+  for _, r in ipairs(results or {}) do
+    local id = r.itemKey and r.itemKey.itemID
+    if id and (r.minPrice or 0) > 0 then listed[#listed + 1] = { item = "i:" .. id, price = r.minPrice } end
+  end
+  self.listed[target] = { time = self:now(), market = self.window:market(),
+    signature = ns.Targets.signature(target), listings = listed }
+end
+
+-- The unticked targets sniping also checks now and then, for Profit now on Targets (#270): those with item
+-- types and a band row, as { target, row }.
+function SnipeView:watchable()
+  local out = {}
+  for _, t in ipairs(self.dview:targets():list()) do
+    local row = self.dview:rowFor(t.band)
+    if not t.enabled and row and next(ns.Targets.classes(t)) then out[#out + 1] = { target = t, row = row } end
+  end
+  return out
+end
+
+-- A watch round (#270): browses the next unticked target and keeps what it saw. No lookups, finds or buys,
+-- and the status line's last check and problem stay those of the sniped targets.
+function SnipeView:watchTick(run, list)
+  self.watchIndex = (self.watchIndex or 0) % #list + 1
+  local entry = list[self.watchIndex]
+  local query = ns.Sniper.browseQuery(entry.target, entry.row.band)
+  local function rest()
+    if self.run == run then self:refresh() end
+    if self.running and self.run == run and self.env.C_Timer then
+      self.env.C_Timer.After(SnipeView.REST, function() self:tick(run) end)
+    end
+  end
+  if not query then return rest() end
+  self:refresh()
+  self:api():browse(query, function(results)
+    if self.run ~= run then return end
+    if results then self:keepListed(entry.target, results) end
+    return rest()
+  end)
+end
+
 -- The ticked targets that can run: with item types and a known band.
 function SnipeView:runnable()
   local out = {}
@@ -516,6 +561,7 @@ function SnipeView:start()
   self.session = ns.Sniper.Session.new(db.session, self:now())
   self.running, self.message, self.lastCheck, self.near, self.seen, self.why = true, nil, nil, {}, {}, {}
   self.requested = {}
+  self.ticks, self.watchIndex = 0, 0
   self.run = {} -- this run's identity: late answers from an earlier run are dropped
   self.held = nil
   -- Any call of this addon the game blocks while sniping goes in the session log (#96).
@@ -640,6 +686,9 @@ function SnipeView:tick(run)
     if self.env.C_Timer then self.env.C_Timer.After(SnipeView.REST, function() self:tick(run) end) end
     return
   end
+  self.ticks = (self.ticks or 0) + 1
+  local watch = self:watchable()
+  if ns.Sniper.watchRound(self.ticks, #watch) then return self:watchTick(run, watch) end
   self.round = self.round % #list + 1
   local entry = list[self.round]
   local band = entry.row.band
@@ -679,16 +728,7 @@ function SnipeView:tick(run)
     local name = ns.DisenchantView.targetName(entry.target, entry.row)
     self.seen[entry.target] = #results
     self.why[entry.target] = ns.Sniper.why(band, results, max, level)
-    -- What this check saw, cheapest per item, for Profit now on Targets (#246). Kept after sniping stops:
-    -- Targets uses it on this market while it is newer than the full scan and the target still asks the
-    -- same query.
-    local listed = {}
-    for _, r in ipairs(results) do
-      local id = r.itemKey and r.itemKey.itemID
-      if id and (r.minPrice or 0) > 0 then listed[#listed + 1] = { item = "i:" .. id, price = r.minPrice } end
-    end
-    self.listed[entry.target] = { time = self:now(), market = self.window:market(),
-      signature = ns.Targets.signature(entry.target), listings = listed }
+    self:keepListed(entry.target, results)
     local near = ns.Sniper.near(band, results, max, level)
     for _, e in ipairs(near) do e.target = name end
     self.near[entry.target] = near

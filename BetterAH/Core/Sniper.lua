@@ -29,6 +29,14 @@ local CLASS_FILTERS = {
 }
 Sniper.CLASS_FILTERS = CLASS_FILTERS
 
+Sniper.WATCH_EVERY = 4 -- every 4th round checks an unticked target instead, for Profit now (#270)
+
+-- Whether sniping's round n (counted from 1) checks an unticked target: every WATCH_EVERY-th round while
+-- there are any (watching: how many).
+function Sniper.watchRound(n, watching)
+  return (watching or 0) > 0 and n % Sniper.WATCH_EVERY == 0
+end
+
 -- The browse query for a target: its greens, of its types, by required level (what the auction house
 -- filters on), cheapest first. band: { min, max, required = { min, max } } from Disenchant.greenBands.
 -- Returns nil for a target with no item types.

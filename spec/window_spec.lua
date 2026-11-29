@@ -1645,6 +1645,37 @@ describe("Window", function()
         assert.equal(0, s.nearOffset, "the wheel over the tab buys; it doesn't scroll the list")
       end)
 
+      it("checks unticked targets every few rounds, without buying for them (#270)", function()
+        local env, w, ns, s = snipeSetup()
+        local v = w.disenchantView
+        v.tabButtons.targets:Click()
+        v.newButton:Click() -- unticked; a profit of 1 copper would make the bracers a buy if it were sniped
+        ns.disenchant.targets[2].profit = { kind = "gold", amount = 1 }
+        v.newButton:Click() -- a second unticked one: watch rounds take them in turn
+        env.browseResults[1].minPrice = 1300 -- over the ticked target's max: no find pauses the checks
+        env.browseResults[2].minPrice = 1400
+        v.tabButtons.snipe:Click()
+        s.startButton:Click()
+        env.runTimers(ns.Sniper.WATCH_EVERY * 2)
+        assert.is_true(#env.browses >= ns.Sniper.WATCH_EVERY, "rounds ran")
+        assert.is_not_nil(s.listed[ns.disenchant.targets[2]], "the unticked target was checked")
+        assert.is_not_nil(s.listed[ns.disenchant.targets[3]], "and the other one in turn")
+        assert.equal(0, #env.searches, "and nothing was looked up or bought for them")
+        assert.is_nil(s.shownFind)
+        assert.is_nil(s.seen[ns.disenchant.targets[2]], "the sniping status only counts ticked targets")
+      end)
+
+      it("checks only ticked targets when none is unticked (#270)", function()
+        local env, _, ns, s = snipeSetup()
+        env.browseResults[1].minPrice = 1300
+        s.startButton:Click()
+        env.runTimers(ns.Sniper.WATCH_EVERY * 2)
+        assert.is_true(#env.browses >= ns.Sniper.WATCH_EVERY)
+        for _, b in ipairs(env.browses) do assert.equal(21, b.minLevel) end
+        assert.is_true(s.ticks >= ns.Sniper.WATCH_EVERY, "rounds ran")
+        assert.equal(0, s.watchIndex, "with no watch rounds")
+      end)
+
       it("doesn't blink the rows each target brings in on its first check (#201)", function()
         local env, w, _, s = snipeSetup()
         local v = w.disenchantView

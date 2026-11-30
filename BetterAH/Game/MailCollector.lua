@@ -19,7 +19,8 @@ MailCollector.REFRESH_WAIT = 15 -- seconds to wait for the inbox after asking fo
 MailCollector.COUNTDOWN_MAX = 90 -- seconds of countdown before asking for the refresh anyway
 MailCollector.SHOWN = 50 -- the most mails the game shows at once
 
--- hooks: onStep(run) after each take, onDone(run) once it ends. run: { running, money, kinds, done, bagsFull,
+-- hooks: onStep(run) after each take, onDone(run) once it ends. run: { running, money, kinds, done, bagsFull (no
+-- item takes), keptFree (the slots kept free, when they and not full bags stopped the item takes),
 -- itemsLeft (attachments still in mail Collect takes), waiting (seconds until the next refresh, while waiting
 -- for one), more (mails the game hasn't sent yet), reason ("done", "stopped", "closed", "cancelled", "stuck",
 -- "blocked": the mails shown hold nothing to take, so no refresh brings in the rest; "norefresh": the game
@@ -37,10 +38,11 @@ function MailCollector:rows()
   return Mailbox.rows(self.api:readInbox(), self.api.subjects)
 end
 
--- ticks: the player's Collect ticks (kind id -> true/false).
-function MailCollector:start(ticks)
+-- ticks: the player's Collect ticks (kind id -> true/false). keepFree: bag slots to leave free (#288), 0 if nil.
+function MailCollector:start(ticks, keepFree)
   if self:running() then return end
   self.ticks = ticks or {}
+  self.keepFree = keepFree or 0
   self.run = { running = true, money = 0, kinds = {}, done = 0, failed = {}, skipMoney = {}, stuck = 0,
     refused = 0, batchGone = 0 }
   -- Mail waiting beyond what is shown, with room for it: worth one refresh even before anything is taken.
@@ -200,7 +202,11 @@ function MailCollector:step()
   if run.stuck >= MailCollector.STUCK then return self:stop("stuck") end
   local free = self.api:freeSlots()
   if run.refused >= MailCollector.REFUSED then run.refusedFull = true end -- for the rest of the run
-  run.bagsFull = (free ~= nil and free <= 0) or run.refusedFull or false
+  local full = (free ~= nil and free <= 0) or run.refusedFull or false
+  -- At the slots kept free, item takes stop just as with full bags; keptFree says that was the reason.
+  run.keptFree = not full and self.keepFree > 0 and ns.MailCollect.itemRoom(free, self.keepFree) == 0
+    and self.keepFree or nil
+  run.bagsFull = full or run.keptFree ~= nil
   local t = ns.MailCollect.nextTake(rows, self.ticks, run)
   if not t then -- the last take was settled above
     run.more = self.api:moreWaiting()

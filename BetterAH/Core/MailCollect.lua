@@ -64,6 +64,26 @@ function MailCollect.nextTake(rows, ticks, state)
   return nil
 end
 
+-- Bag slots Collect and Take all leave free (#288): they stop taking items once taking one more would leave
+-- fewer free. Gold still comes. 0 (the default) takes items until the bags are full, as before.
+-- Saved per account as BetterAHDB.mail.keepFree.
+MailCollect.KEEP_FREE, MailCollect.KEEP_FREE_MAX = 0, 20
+
+-- settings: BetterAHDB.mail. A missing or broken number reads as the default; one out of range as the nearest
+-- allowed.
+function MailCollect.keepFree(settings)
+  local n = type(settings) == "table" and settings.keepFree
+  if type(n) ~= "number" or n ~= n then return MailCollect.KEEP_FREE end
+  return math.max(0, math.min(MailCollect.KEEP_FREE_MAX, math.floor(n)))
+end
+
+-- How many more items Collect may take now: the free slots above the ones kept free. nil when the game can't
+-- say how many slots are free.
+function MailCollect.itemRoom(free, keepFree)
+  if free == nil then return nil end
+  return math.max(0, free - (keepFree or 0))
+end
+
 -- Names gold the game kept, so the run doesn't ask for it again as the mail moves up the inbox.
 function MailCollect.moneyKey(mail)
   return string.format("%s|%s|%d", tostring(mail.sender), tostring(mail.subject), mail.money or 0)

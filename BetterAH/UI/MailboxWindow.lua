@@ -241,6 +241,13 @@ MailboxWindow.COLLECTING_HINT = "Taking one mail every 0.15 s. You can keep play
 MailboxWindow.KIND_LABELS = { other = "Other player mail", letter = "Letters with text" }
 MailboxWindow.BAGS_FULL = "Bags full. Gold keeps coming; %s stay in the mail until you free up bag space."
 MailboxWindow.ITEMS_LEFT = "%s stay in the mail; open it to take them."
+-- The bag slots kept free (#288).
+MailboxWindow.KEPT_FREE = "%s kept free. Gold keeps coming; %s stay in the mail. " ..
+  "Lower the number or free up bag space to take them."
+MailboxWindow.KEPT_FREE_OPEN = "%s kept free. %s in this mail."
+MailboxWindow.KEEP_FREE_TIP = "Collect and Take all stop taking items once your bags are down to this many " ..
+  "free slots. Gold still comes. 0 takes items until the bags are full."
+MailboxWindow.NO_ROOM = "No room: %s kept free"
 MailboxWindow.NEXT_BATCH = "Next mails in %s. The game allows one inbox refresh a minute. " ..
   "Collect carries on by itself while the mailbox stays open."
 MailboxWindow.REFRESHING = "Fetching the next mails..."
@@ -256,6 +263,15 @@ function MailboxWindow.clock(seconds)
 end
 -- The hint above takes two lines, so the kinds start below it.
 local KIND_ROW, KIND_TOP = 20, -62
+
+function MailboxWindow.slots(n)
+  return n == 1 and "1 bag slot" or (n .. " bag slots")
+end
+
+-- "2 items stay" / "1 item stays".
+local function stay(n)
+  return MailboxWindow.items(n) .. (n == 1 and " stays" or " stay")
+end
 
 function MailboxWindow:buildCollect(parent)
   local env, inner = self.env, DETAIL - 24
@@ -288,8 +304,31 @@ function MailboxWindow:buildCollect(parent)
     row.holds = text("GameFontHighlightSmall", y, 186, 70, "RIGHT")
     self.kindRows[i] = row
   end
-  self.collectExpiring = text("GameFontHighlightSmall", KIND_TOP - #ns.Mailbox.KINDS * KIND_ROW - 6)
-  self.collectTakes = text("GameFontHighlight", KIND_TOP - #ns.Mailbox.KINDS * KIND_ROW - 28)
+  local below = KIND_TOP - #ns.Mailbox.KINDS * KIND_ROW
+  self.collectExpiring = text("GameFontHighlightSmall", below - 6)
+  -- Leave [N] bag slots free (#288).
+  -- Room below the expiring line, which can take two lines.
+  self.keepFreeLabel = text("GameFontHighlightSmall", below - 38, 12, 40)
+  self.keepFreeLabel:SetText("Leave")
+  local box = env.CreateFrame("EditBox", nil, c, "InputBoxTemplate")
+  box:SetSize(28, 20)
+  box:SetPoint("TOPLEFT", c, "TOPLEFT", 52, below - 33)
+  box:SetAutoFocus(false)
+  box:SetNumeric(true)
+  if box.SetMaxLetters then box:SetMaxLetters(2) end
+  box:SetScript("OnEnterPressed", function(b) self:setKeepFree(b:GetText()) b:ClearFocus() end)
+  box:SetScript("OnEditFocusLost", function(b) self:setKeepFree(b:GetText()) end)
+  box:SetScript("OnEscapePressed", function(b)
+    b:SetText(tostring(self:keepFree())) -- Escape keeps the saved number
+    b:ClearFocus()
+  end)
+  if ns.Window and ns.Window.tooltip then
+    ns.Window.tooltip(env, box, "Bag slots to keep free", MailboxWindow.KEEP_FREE_TIP)
+  end
+  self.keepFreeBox = box
+  self.keepFreeAfter = text("GameFontHighlightSmall", below - 38, 88, 160)
+  self.keepFreeAfter:SetText("bag slots free")
+  self.collectTakes = text("GameFontHighlight", below - 62)
   self.collectProgress = text("GameFontHighlight", KIND_TOP)
   self.collectBags = text("GameFontHighlightSmall", KIND_TOP - 24)
   if self.collectBags.SetSpacing then self.collectBags:SetSpacing(3) end
@@ -319,6 +358,30 @@ function MailboxWindow:setTick(kind, on)
   self:render()
 end
 
+-- Bag slots Collect and Take all keep free, saved per account in BetterAHDB.mail.keepFree.
+function MailboxWindow:keepFree()
+  return ns.MailCollect.keepFree(self.addon.mailSettings)
+end
+
+-- A number typed without Enter still counts once Collect or Take all is clicked (a click doesn't take focus).
+function MailboxWindow:commitKeepFree()
+  local box = self.keepFreeBox
+  if box and box.HasFocus and box:HasFocus() then
+    self:setKeepFree(box:GetText())
+    box:ClearFocus()
+  end
+end
+
+-- What the player typed: blank is 0, more than allowed the most allowed.
+function MailboxWindow:setKeepFree(textValue)
+  local settings = self.addon.mailSettings
+  if type(settings) == "table" then
+    settings.keepFree = ns.MailCollect.keepFree({ keepFree = tonumber(textValue) or 0 })
+  end
+  if self.keepFreeBox then self.keepFreeBox:SetText(tostring(self:keepFree())) end
+  self:render()
+end
+
 function MailboxWindow:sending()
   return self.sender ~= nil and self.sender:running()
 end
@@ -330,7 +393,8 @@ function MailboxWindow:clickCollect()
     c:stop("stopped")
   elseif not self:sending() then -- Send all and Collect would share the game's MAIL_FAILED
     self.selected = nil
-    c:start(self:ticks())
+    self:commitKeepFree()
+    c:start(self:ticks(), self:keepFree())
   end
   self:render()
 end
@@ -344,7 +408,9 @@ function MailboxWindow:collected(run)
   if run.reason == "norefresh" then line = line .. " " .. MailboxWindow.NO_REFRESH end
   if run.itemsLeft and run.itemsLeft > 0 then
     local left = MailboxWindow.items(run.itemsLeft)
-    if run.bagsFull then
+    if run.keptFree then
+      line = line .. " " .. string.format(MailboxWindow.KEPT_FREE, MailboxWindow.slots(run.keptFree), left)
+    elseif run.bagsFull then
       line = line .. " " .. string.format(MailboxWindow.BAGS_FULL, left)
     else
       line = line .. " " .. string.format(MailboxWindow.ITEMS_LEFT, left)
@@ -393,11 +459,26 @@ function MailboxWindow:renderCollect(totals)
   self.collectExpiring:SetText(totals.expiring > 0 and string.format(
     "|cffff9a3c%d expire in under %d days.|r Expired auction mail loses its items.", totals.expiring,
     ns.Mailbox.EXPIRING_DAYS) or "")
+  local keep = self:keepFree()
+  local room = Collect.itemRoom(self.api:freeSlots(), keep)
+  for _, f in ipairs({ self.keepFreeLabel, self.keepFreeBox, self.keepFreeAfter }) do
+    f:SetShown(not collecting)
+  end
+  if not (self.keepFreeBox.HasFocus and self.keepFreeBox:HasFocus()) then self.keepFreeBox:SetText(tostring(keep)) end
   self.collectTakes:SetShown(not collecting)
   local takes = {}
   if preview.gold > 0 then takes[#takes + 1] = money(preview.gold) end
-  if preview.items > 0 then takes[#takes + 1] = MailboxWindow.items(preview.items) end
-  self.collectTakes:SetText(#takes > 0 and ("Collect takes " .. table.concat(takes, " and ")) or "")
+  -- Fewer items fit above the slots kept free: say how many of them.
+  local fits = keep > 0 and room ~= nil and preview.items > room
+  if preview.items > 0 and not (fits and room == 0) then
+    takes[#takes + 1] = fits and string.format("%d of %s", room, MailboxWindow.items(preview.items))
+      or MailboxWindow.items(preview.items)
+  end
+  local line = #takes > 0 and ("Collect takes " .. table.concat(takes, " and ")) or ""
+  if fits and room == 0 then
+    line = line .. (#takes > 0 and "; no room for " or "No room for ") .. MailboxWindow.items(preview.items)
+  end
+  self.collectTakes:SetText(line)
   self.collectProgress:SetShown(collecting and true or false)
   self.collectBags:SetShown(collecting and true or false)
   if collecting then
@@ -405,7 +486,12 @@ function MailboxWindow:renderCollect(totals)
     self.collectProgress:SetText(done .. (run.money > 0 and ("  ·  |cff8fd0ff+" .. money(run.money) .. "|r") or ""))
     local left = run.bagsFull and Collect.itemsLeft(self.rows, ticks) or 0
     local notes = {}
-    if run.bagsFull then notes[#notes + 1] = string.format(MailboxWindow.BAGS_FULL, MailboxWindow.items(left)) end
+    if run.keptFree then
+      notes[#notes + 1] = string.format(MailboxWindow.KEPT_FREE, MailboxWindow.slots(run.keptFree),
+        MailboxWindow.items(left))
+    elseif run.bagsFull then
+      notes[#notes + 1] = string.format(MailboxWindow.BAGS_FULL, MailboxWindow.items(left))
+    end
     if run.waiting then
       notes[#notes + 1] = string.format(MailboxWindow.NEXT_BATCH, MailboxWindow.clock(run.waiting))
     elseif run.awaitInbox then
@@ -418,13 +504,17 @@ function MailboxWindow:renderCollect(totals)
     local n = preview.mails
     -- Nothing to take here, but mail waits beyond what is shown and there is room for it.
     local fetch = n == 0 and self.api:moreWaiting() > 0 and (self.api.shown or 0) < ns.MailCollector.SHOWN
+    -- Mails that hold only items, with no room for them above the slots kept free: nothing Collect can take.
+    local blocked = n > 0 and preview.gold == 0 and keep > 0 and room == 0
     if fetch then
       self.collectButton:SetText(MailboxWindow.FETCH)
+    elseif blocked then
+      self.collectButton:SetText(string.format(MailboxWindow.NO_ROOM, MailboxWindow.slots(keep)))
     else
       self.collectButton:SetText(n == 0 and "Nothing to collect" or (n == 1 and "Collect 1 mail" or
         ("Collect " .. n .. " mails")))
     end
-    self.collectButton:SetEnabled((n > 0 or fetch) and self.collector ~= nil and not self:sending())
+    self.collectButton:SetEnabled((n > 0 or fetch) and not blocked and self.collector ~= nil and not self:sending())
   end
   self.lastRunText:SetText(self.lastRun and ("Last run: " .. self.lastRun) or "")
 end
@@ -453,11 +543,88 @@ function MailboxWindow:readLetter()
   self.openLetter = self.selected and self.api:letter(self.selected.index) or nil
 end
 
+-- Take all keeps the bag slots kept free (#288): when every item fits, the game's own Take all; else the gold
+-- and then one item at a time (paced like Collect) while there is room, and a chat line saying what stays.
 function MailboxWindow:takeOpen()
   local mail = self.selected
-  if not mail then return end
+  if not mail or self.taking then return end
   if (mail.cod or 0) > 0 then return self:askCOD() end
-  self.api:takeAll(mail)
+  self:commitKeepFree()
+  local keep = self:keepFree()
+  local room = ns.MailCollect.itemRoom(self.api:freeSlots(), keep)
+  if keep == 0 or room == nil or room >= (mail.items or 0) then return self.api:takeAll(mail) end
+  -- Send all and Collect would share the game's MAIL_FAILED with these takes.
+  if self:sending() or (self.collector and self.collector:running()) then return end
+  self.taking = { mail = mail, keep = keep, steps = 0, unchanged = 0 }
+  self:takeOpenStep()
+end
+
+MailboxWindow.TAKE_STEPS = 40 -- takes and waits before a Take all gives up
+MailboxWindow.TAKE_UNCHANGED = 5 -- item takes in a row that change nothing before a Take all gives up
+MailboxWindow.TAKE_STOPPED = "Take all stopped: the game didn't hand over the next item. %s in this mail."
+
+function MailboxWindow:say(line)
+  local chat = self.env.DEFAULT_CHAT_FRAME
+  if chat and chat.AddMessage then chat:AddMessage("|cfff2c94cBetter AH|r " .. line) end
+end
+
+function MailboxWindow:takeOpenStep()
+  local t = self.taking
+  if not t then return end
+  t.steps = t.steps + 1
+  if not self.api.open then
+    self.taking = nil
+    return
+  end
+  -- Read the inbox again rather than wait for the game's update, like Collect does.
+  if not self.api:commandPending() then self:setMails(self.api:readInbox()) end
+  local mail = self.selected
+  -- The mail went, or another mail is open now: stop.
+  if not (mail and mail.sender == t.mail.sender and mail.subject == t.mail.subject) then
+    self.taking = nil
+    return
+  end
+  if t.steps > MailboxWindow.TAKE_STEPS then
+    self.taking = nil
+    if (mail.items or 0) > 0 then self:say(string.format(MailboxWindow.TAKE_STOPPED, stay(mail.items))) end
+    return
+  end
+  local function later()
+    local timer = self.env.C_Timer
+    if not timer then self.taking = nil return end
+    timer.After(ns.MailCollector and ns.MailCollector.DELAY or 0.15, function()
+      if self.taking == t then self:takeOpenStep() end
+    end)
+  end
+  if self.api:commandPending() then return later() end
+  if (mail.money or 0) > 0 and not t.tookMoney then
+    t.tookMoney = true
+    self.api:takeMoney(mail.index)
+    return later()
+  end
+  local slots, items = mail.slots or {}, mail.items or 0
+  -- Item takes that keep changing nothing (the game refuses the item): stop and say so.
+  if t.lastItems and items >= t.lastItems then
+    t.unchanged = t.unchanged + 1
+    if t.unchanged >= MailboxWindow.TAKE_UNCHANGED then
+      self.taking = nil
+      self:say(string.format(MailboxWindow.TAKE_STOPPED, stay(items)))
+      return
+    end
+  else
+    t.unchanged = 0
+  end
+  local room = ns.MailCollect.itemRoom(self.api:freeSlots(), t.keep) or 0
+  if room > 0 and #slots > 0 and items > 0 then
+    t.lastItems = items
+    self.api:takeSlot(mail.index, slots[#slots].slot)
+    return later()
+  end
+  self.taking = nil
+  local left = mail.items or 0
+  if left > 0 then
+    self:say(string.format(MailboxWindow.KEPT_FREE_OPEN, MailboxWindow.slots(t.keep), stay(left)))
+  end
 end
 
 function MailboxWindow:clickAttachment(slot)
@@ -546,7 +713,7 @@ function MailboxWindow:open(mails)
   self:build()
   self.offset = 0
   self.tab = "inbox"
-  self.selected, self.mailCount = nil, nil
+  self.selected, self.mailCount, self.taking = nil, nil, nil
   if self.sendPanel then self.sendPanel:reset() end
   self:setMails(mails)
   self.frame:Show()
@@ -705,7 +872,8 @@ function MailboxWindow:onEvent(event, ...)
       if self.sender then self.sender:onError(message) end
       if self.sendPanel then self.sendPanel:onError(message) end
     end,
-    onBags = function() if self.tab == "send" then self:render() end end,
+    -- The Collect panel's button and note depend on the free bag slots too (#288).
+    onBags = function() if self.tab == "send" or not self.selected then self:render() end end,
     onCancelled = function() if c then c:stop("cancelled") end end,
   }, ...)
 end

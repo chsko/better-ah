@@ -13,25 +13,11 @@ describe("Sniper", function()
     return { types = set, band = 26, profit = { kind = "percent", amount = 10 }, enabled = true }
   end
 
-  it("knows the most a target pays for any of its greens (#279)", function()
+  it("knows the most a target pays per class (#285)", function()
     local row = { armor = { net = 10000 }, weapon = { net = 30000 } }
-    assert.equal(9000, Sniper.topMax(target({ "cloth" }), row))
-    assert.equal(27000, Sniper.topMax(target({ "cloth", "onehand" }), row), "the dearer class")
-    assert.is_nil(Sniper.topMax(target({ "cloth" }), { weapon = { net = 30000 } }), "no armor worth known")
-  end)
-
-  it("stops reading browse pages once they are past the most a target pays (#279)", function()
-    local function results(...)
-      local out = {}
-      for i, p in ipairs({ ... }) do out[i] = { itemKey = { itemID = i }, minPrice = p } end
-      return out
-    end
-    assert.is_false(Sniper.enough(results(100, 200, 300), 500), "all under the max: the next page may be too")
-    assert.is_true(Sniper.enough(results(100, 200, 600), 500), "the dearest read is over the max")
-    assert.is_false(Sniper.enough(results(100, 600, 200), 500), "out of price order: read on")
-    assert.is_true(Sniper.enough(results(100, 0, 600), 500), "a result with no buyout doesn't count")
-    assert.is_false(Sniper.enough({}, 500), "nothing read yet")
-    assert.is_true(Sniper.enough(results(100), nil), "no worth known: nothing could be bought")
+    assert.same({ armor = 9000 }, Sniper.classMax(target({ "cloth" }), row))
+    assert.same({ armor = 9000, weapon = 27000 }, Sniper.classMax(target({ "cloth", "onehand" }), row))
+    assert.same({}, Sniper.classMax(target({ "cloth" }), { weapon = { net = 30000 } }), "no armor worth known")
   end)
 
   it("reads on until each class's cheapest in the band is read, for Profit now (#279)", function()
@@ -43,14 +29,57 @@ describe("Sniper", function()
       { itemKey = { itemID = 1, itemLevel = 27 }, minPrice = 200 },
       { itemKey = { itemID = 4, itemLevel = 27 }, minPrice = 900 }, -- not one of its types
     }
-    local stop = Sniper.stopper(t, band, 500, classOf)
+    local stop, state = Sniper.stopper(t, band, { classMax = { armor = 500, weapon = 500 }, classOf = classOf })
     assert.is_false(stop(results), "past the max, but no weapon in the band read yet")
+    assert.equal("no weapon in the band yet", state.why)
     results[#results + 1] = { itemKey = { itemID = 2, itemLevel = 28 }, minPrice = 950 }
     assert.is_true(stop(results), "both classes' cheapest read, and past the max")
-    local armorOnly = Sniper.stopper(target({ "cloth" }), band, 500, classOf)
+    local armorOnly = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 500 }, classOf = classOf })
     assert.is_true(armorOnly({ results[1], results[2], results[3] }))
-    armorOnly = Sniper.stopper(target({ "cloth" }), band, 500, classOf)
+    armorOnly = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 500 }, classOf = classOf })
     assert.is_false(armorOnly({ results[1], results[3] }), "nothing of its own in the band yet")
+  end)
+
+  it("stops once a check has its lookups, though most results are under the max (#285)", function()
+    local function classOf() return "armor" end
+    local function maxOf() return 5000 end
+    local results = {}
+    for i = 1, 6 do results[i] = { itemKey = { itemID = i, itemLevel = 27 }, minPrice = 100 * i } end
+    local looked = { [1] = true }
+    local stop, state = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 5000 }, classOf = classOf,
+      maxOf = maxOf, skip = function(key) return looked[key.itemID] end })
+    assert.is_false(stop({ results[1], results[2], results[3], results[4] }), "one was looked up lately")
+    assert.equal("3 armor to look up, still under its max", state.why)
+    assert.is_true(stop(results))
+    assert.equal("5 armor to look up", state.why)
+    stop, state = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 5000 }, classOf = classOf,
+      maxOf = maxOf })
+    assert.is_false(stop({ results[2], results[1], results[3], results[4], results[5] }))
+    assert.equal("out of price order at result 2 (100 after 200)", state.why)
+  end)
+
+  it("reads on for a weapon that could be more profitable than the armor read so far (#285)", function()
+    local classes = { [1] = "armor", [2] = "armor", [3] = "armor", [4] = "armor", [5] = "weapon", [6] = "weapon" }
+    local function classOf(id) return classes[id] end
+    local function maxOf(id) return classes[id] == "weapon" and 20000 or 1000 end
+    local results = {}
+    for i = 1, 5 do results[i] = { itemKey = { itemID = i, itemLevel = 27 }, minPrice = 100 * i } end
+    local stop, state = Sniper.stopper(target({ "cloth", "onehand" }), band, { classOf = classOf, maxOf = maxOf,
+      classMax = { armor = 1000, weapon = 20000 } })
+    assert.is_false(stop(results), "4 armor, but only one weapon and under its max")
+    assert.equal("1 weapon to look up, still under its max", state.why)
+    results[6] = { itemKey = { itemID = 6, itemLevel = 27 }, minPrice = 25000 }
+    assert.is_true(stop(results), "past the weapon max")
+    assert.equal("1 weapon to look up, 4 armor to look up", state.why)
+  end)
+
+  it("looks up the most profitable first, not the cheapest (#285)", function()
+    local maxes = { [1] = 1000, [2] = 20000 }
+    local out = Sniper.candidates(band, {
+      { itemKey = { itemID = 1, itemLevel = 27 }, minPrice = 500 },
+      { itemKey = { itemID = 2, itemLevel = 27 }, minPrice = 5000 },
+    }, function(id) return maxes[id] end)
+    assert.equal(2, out[1].itemKey.itemID, "15,000 under its max beats 500 under")
   end)
 
   it("browses a target's greens by type and required level, cheapest first", function()

@@ -54,37 +54,6 @@ function Sniper.browseQuery(target, band)
     filters = { Sniper.UNCOMMON_FILTER }, itemClassFilters = filters, sorts = Sniper.PRICE_SORT }
 end
 
--- The most a target pays for any of its greens (#279): the highest max price over its item types' classes,
--- from the band row's worth per class (row.armor.net, row.weapon.net). nil when no worth is known.
-function Sniper.topMax(target, row)
-  local top
-  for id, on in pairs(target.types or {}) do
-    local t = on and ns.Targets.BY_ID[id]
-    local worth = t and row and row[t.class] and row[t.class].net
-    local max = worth and ns.Targets.maxPrice(target, worth)
-    if max and (not top or max > top) then top = max end
-  end
-  return top
-end
-
--- Whether a browse's results read so far hold every result a check needs (#279): the auction house sends
--- them cheapest first, so once the dearest read is above top (Sniper.topMax) the pages still to come are
--- dearer still. Only trusted while the results really are in price order (results with no buyout left
--- out); out of order, every page is read as before. With no top (nothing has a worth) nothing on any page
--- can be bought, so the first page is enough.
-function Sniper.enough(results, top)
-  if not top then return true end
-  local last
-  for _, r in ipairs(results or {}) do
-    local price = r.minPrice
-    if price and price > 0 then
-      if last and price < last then return false end
-      last = price
-    end
-  end
-  return last ~= nil and last > top
-end
-
 -- A browse result's item level: from the item's own details (fallback(itemID)) when they are loaded,
 -- else from its item key. Classic-style auction houses work in required level, and the key's level
 -- can be 0 there, or not the item level the bands are cut by.
@@ -96,37 +65,86 @@ local function levelOf(key, fallback)
   return nil
 end
 
--- When a check of a target may stop reading browse pages (#279), as a function of the results read so far
--- for SnipeAPI:browse. Two things must be read: every listing the target could buy (Sniper.enough: all at
--- or under top), and for each of its classes (armor, weapon) the cheapest listing in its band, the one
--- Profit now shows when nothing is a buy (Targets.best: within a class, the cheapest has the most profit).
--- classOf(itemID) gives the class of one of the target's types, or nil (another type, or not loaded yet).
--- A class with nothing in the band reads every page, as before.
-function Sniper.stopper(target, band, top, classOf, levelFallback)
-  local wanted, found, read = ns.Targets.classes(target), {}, 0
-  return function(results)
+-- The most a target pays per class (#285): { armor = max, weapon = max } for the classes of its types that
+-- have a worth on the band row.
+function Sniper.classMax(target, row)
+  local out = {}
+  for class in pairs(ns.Targets.classes(target)) do
+    local worth = row and row[class] and row[class].net
+    if worth then out[class] = ns.Targets.maxPrice(target, worth) end
+  end
+  return out
+end
+
+-- When a check of a target may stop reading browse pages (#279, #285), as a function of the results read so
+-- far for SnipeAPI:browse, and a state table that says why (state.why, for the debug log). The auction house
+-- sends results cheapest first, and within a class (armor, weapon: one worth each) cheaper means more
+-- profit. So once these are read for each of the target's classes, nothing on the pages still to come
+-- could change the check:
+--   * the cheapest listing in its band: the one Profit now shows when nothing is a buy (Targets.best);
+--   * and either LOOKUPS_PER_ROUND candidates of that class (what a check looks up: the most profitable
+--     under their max, leaving out what skip leaves out), or a price past the class's max.
+-- In game a band held 2,000+ greens and most of them were under the max, so stopping only past the max
+-- still read every page (#285). Results out of price order read every page, as before.
+-- opts: classMax (Sniper.classMax), classOf(itemID) (the class of one of the target's types, or nil),
+-- maxOf(itemID) (the most to pay, or nil), skip(itemKey, minPrice) (optional), levelFallback(itemID)
+-- (optional).
+function Sniper.stopper(target, band, opts)
+  local wanted, found, count, read, last = ns.Targets.classes(target), {}, {}, 0, nil
+  local classMax = opts.classMax or {}
+  local state = { why = "nothing read" }
+  local ordered = true
+  local function check(results)
     for i = read + 1, #(results or {}) do
       local r = results[i]
-      local key = r.itemKey
-      local level = levelOf(key, levelFallback)
-      if key and (r.minPrice or 0) > 0 and level and level >= band.min and level <= band.max then
-        local class = classOf(key.itemID)
-        if class then found[class] = true end
+      local key, price = r.itemKey, r.minPrice or 0
+      if price > 0 then
+        if last and price < last and ordered then
+          ordered = false
+          state.why = string.format("out of price order at result %d (%d after %d)", i, price, last)
+        end
+        last = price
+      end
+      local level = levelOf(key, opts.levelFallback)
+      if key and price > 0 and level and level >= band.min and level <= band.max then
+        local class = opts.classOf(key.itemID)
+        if class then
+          found[class] = true
+          local max = opts.maxOf and opts.maxOf(key.itemID)
+          if max and max > 0 and price <= max and not (opts.skip and opts.skip(key, price)) then
+            count[class] = (count[class] or 0) + 1
+          end
+        end
       end
     end
     read = #(results or {})
+    if not ordered then return false end
+    local parts = {}
     for class in pairs(wanted) do
-      if not found[class] then return false end
+      if not found[class] then
+        state.why = "no " .. class .. " in the band yet"
+        return false
+      end
+      local n, max = count[class] or 0, classMax[class]
+      if n < Sniper.LOOKUPS_PER_ROUND and max and max > 0 and not (last and last > max) then
+        state.why = string.format("%d %s to look up, still under its max", n, class)
+        return false
+      end
+      parts[#parts + 1] = string.format("%d %s to look up", n, class)
     end
-    return Sniper.enough(results, top)
+    table.sort(parts)
+    state.why = table.concat(parts, ", ")
+    return true
   end
+  return check, state
 end
 
 -- Browse results worth a closer look: in the target's item level band (required level only roughly
 -- follows it), with a cheapest price at or under the most to pay. maxOf(itemID) gives that most (nil:
 -- not worth anything known). skip(itemKey, minPrice), optional, leaves out results looked up lately
 -- with nothing cheaper since. levelFallback(itemID), optional, gives the item level when the key has
--- none. Cheapest first, at most LOOKUPS_PER_ROUND.
+-- none. Most profit first (#285): by how far under its max (cheapest first within a class), at most
+-- LOOKUPS_PER_ROUND.
 function Sniper.candidates(band, results, maxOf, skip, levelFallback)
   local out = {}
   for _, r in ipairs(results or {}) do
@@ -138,7 +156,11 @@ function Sniper.candidates(band, results, maxOf, skip, levelFallback)
       out[#out + 1] = { itemKey = key, minPrice = r.minPrice, max = max, level = level }
     end
   end
-  table.sort(out, function(a, b) return a.minPrice < b.minPrice end)
+  table.sort(out, function(a, b)
+    local da, db = a.max - a.minPrice, b.max - b.minPrice
+    if da ~= db then return da > db end
+    return a.minPrice < b.minPrice
+  end)
   while #out > Sniper.LOOKUPS_PER_ROUND do table.remove(out) end
   return out
 end

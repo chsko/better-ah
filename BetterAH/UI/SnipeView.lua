@@ -17,6 +17,11 @@ SnipeView.HOLD_POLL = 0.25
 -- Seconds checks wait after a click or notch that couldn't buy because a check was out (#279): the next one
 -- finds the auction house free. Checks no longer rest between rounds, so without this it seldom would.
 SnipeView.BUY_INTENT = 2
+-- While you buy (pointer on the card, a notch just now, a find just read again), checks stop so each notch
+-- finds the auction house free. A more profitable find must still take the top spot at once (#285), so while
+-- the pointer rests on the card one check still goes PEEK_EVERY seconds after the last one ended: a new find
+-- with more profit goes on top of the card.
+SnipeView.PEEK_EVERY = 5
 SnipeView.HISTORY = 20 -- finished sessions kept
 -- The "closest to your max prices" list: columns as { label, x, width, justify } on a row NEAR_BAR_ROOM
 -- narrower than the panel, which leaves room for its scroll bar inside the panel (#201).
@@ -36,6 +41,11 @@ SnipeView.NEAR_VISIBLE = 5
 SnipeView.FLASH, SnipeView.FLASH_PULSES, SnipeView.FLASH_ALPHA = 1.2, 2, 0.35
 SnipeView.CARD_FLASH = "card" -- the next-buy card's key among the blinks
 SnipeView.POINTER = "your pointer is on the next buy" -- the hold that lets a stale find be read again (#273)
+SnipeView.READY = "the next buy is ready"
+SnipeView.BUYING = "you're buying"
+-- The holds that come from buying (#285): a check that went while the pointer rested on the card (a peek)
+-- still looks up what it found when one of these starts during its browse.
+SnipeView.SOFT = { [SnipeView.POINTER] = true, [SnipeView.READY] = true, [SnipeView.BUYING] = true }
 -- The session log's scroll area runs from under the title down to the settings box (#101); this is its
 -- height until the client has laid it out.
 SnipeView.LOG_HEIGHT = 250
@@ -538,18 +548,23 @@ function SnipeView:watchTick(run, list)
   local entry = list[self.watchIndex]
   local query = ns.Sniper.browseQuery(entry.target, entry.row.band)
   local function rest()
-    if self.run == run then self:refresh() end
+    if self.run == run then
+      self.checkedAt = self:fineTime()
+      self:refresh()
+    end
     if self.running and self.run == run and self.env.C_Timer then
       self.env.C_Timer.After(SnipeView.REST, function() self:tick(run) end)
     end
   end
   if not query then return rest() end
   self:refresh()
-  self:api():browse(query, function(results)
+  local stop, why = self:stopper(entry)
+  self:api():browse(query, function(results, _, pages)
     if self.run ~= run then return end
+    SnipeView.logStop(entry, why, results, pages)
     if results then self:keepListed(entry.target, results) end
     return rest()
-  end, self:stopper(entry))
+  end, stop)
 end
 
 -- The ticked targets that can run: with item types and a known band.
@@ -600,7 +615,7 @@ function SnipeView:start()
   self.session = ns.Sniper.Session.new(db.session, self:now())
   self.running, self.message, self.lastCheck, self.near, self.seen, self.why = true, nil, nil, {}, {}, {}
   self.requested = {}
-  self.ticks, self.watchIndex = 0, 0
+  self.ticks, self.watchIndex, self.checkedAt = 0, 0, nil
   self.run = {} -- this run's identity: late answers from an earlier run are dropped
   self.held = nil
   -- Any call of this addon the game blocks while sniping goes in the session log (#96).
@@ -639,10 +654,10 @@ end
 function SnipeView:holdReason()
   if self.buying then return "a buy waits for its answer" end
   if self.freshening then return "reading the next buy's item again" end
-  if self:readyHeld() then return "the next buy is ready" end
+  if self:readyHeld() then return SnipeView.READY end
   if self.wantBuyAt and self:fineTime() - self.wantBuyAt < SnipeView.BUY_INTENT and self.session
     and self.session:next() then
-    return "you're buying"
+    return SnipeView.BUYING
   end
   local find = self.session and self.session:next()
   if find and self:pointerOnCard() then
@@ -735,6 +750,12 @@ function SnipeView:tick(run)
   if #list == 0 then return self:stop("No ticked targets left to snipe.") end
   self:prune()
   local hold = self:holdReason()
+  -- A check now and then while you buy, so a more profitable find can take the top spot (#285).
+  -- Only while the pointer just rests on the card: never into the moment a read made the next buy ready, or
+  -- right after a notch. Counted from the end of the last check, so checks can't run back to back.
+  local peek = hold == SnipeView.POINTER and (self.checkedAt == nil
+    or self:fineTime() - self.checkedAt >= SnipeView.PEEK_EVERY)
+  if peek then hold = nil end
   if hold ~= self.held then
     self.held = hold
     self:refresh()
@@ -746,23 +767,30 @@ function SnipeView:tick(run)
     if self.env.C_Timer then self.env.C_Timer.After(SnipeView.HOLD_POLL, function() self:tick(run) end) end
     return
   end
+  self.checkedAt = self:fineTime()
   self.ticks = (self.ticks or 0) + 1
   local watch = self:watchable()
-  if ns.Sniper.watchRound(self.ticks, #watch) then return self:watchTick(run, watch) end
+  if not peek and ns.Sniper.watchRound(self.ticks, #watch) then return self:watchTick(run, watch) end
   self.round = self.round % #list + 1
   local entry = list[self.round]
   local band = entry.row.band
   local query = ns.Sniper.browseQuery(entry.target, band)
   local api = self:api()
   local function rest()
-    if self.run == run then self:refresh() end
+    if self.run == run then
+      self.checkedAt = self:fineTime()
+      self:refresh()
+    end
     if self.running and self.run == run and self.env.C_Timer then
       self.env.C_Timer.After(SnipeView.REST, function() self:tick(run) end)
     end
   end
   self:refresh()
-  api:browse(query, function(results, why)
+  local stop, stopWhy = self:stopper(entry,
+    function(key, minPrice) return self.session:fresh(key, minPrice, self:now()) end)
+  api:browse(query, function(results, why, pages)
     if self.run ~= run then return end
+    SnipeView.logStop(entry, stopWhy, results, pages)
     self.lastCheck = self:now()
     if not results then
       self.problem = why
@@ -772,7 +800,8 @@ function SnipeView:tick(run)
     self.problem = nil
     -- The pointer reached the card while the browse was out: no lookups now, so the buy finds the pipe
     -- free sooner (#267). The items aren't marked looked up, so the next check looks them up.
-    local skipLookups = self:holdReason() ~= nil
+    local nowHeld = self:holdReason()
+    local skipLookups = nowHeld ~= nil and not (peek and SnipeView.SOFT[nowHeld])
     local worthOf, maxOf, whyOf, levelOf = {}, {}, {}, {}
     local function max(itemID)
       if maxOf[itemID] == nil then
@@ -826,12 +855,21 @@ function SnipeView:tick(run)
         if left == 0 then rest() end
       end)
     end
-  end, self:stopper(entry))
+  end, stop)
+end
+
+-- Says in the debug log why a check stopped reading pages where it did (#285).
+-- The browse can also end on its own (all pages read, MAX_PAGES, a search the player waits on, a page that
+-- never came), so pages read are logged with the rule's last word.
+function SnipeView.logStop(entry, state, results, pages)
+  if not (results and ns.DebugHooks and ns.DebugHooks.add) then return end
+  pcall(ns.DebugHooks.add, "snipe", "check of target %s read %d results in %s pages; stop rule: %s",
+    tostring(entry.target.band), #results, tostring(pages or "?"), tostring(state and state.why))
 end
 
 -- When a check of a target (entry from runnable or watchable) has read enough browse pages (#279): see
 -- Sniper.stopper.
-function SnipeView:stopper(entry)
+function SnipeView:stopper(entry, skip)
   local t, auctionAPI = entry.target, self.addon.auctionAPI
   local function classOf(itemID)
     local info = auctionAPI and (auctionAPI:itemInfo("i:" .. itemID) or auctionAPI:itemType("i:" .. itemID))
@@ -842,7 +880,8 @@ function SnipeView:stopper(entry)
     local info = auctionAPI and auctionAPI:itemInfo("i:" .. itemID)
     return info and info.level or nil
   end
-  return ns.Sniper.stopper(t, entry.row.band, ns.Sniper.topMax(t, entry.row), classOf, level)
+  return ns.Sniper.stopper(t, entry.row.band, { classMax = ns.Sniper.classMax(t, entry.row), classOf = classOf,
+    maxOf = function(itemID) return (self:maxFor(entry, itemID)) end, skip = skip, levelFallback = level })
 end
 
 -- Whether a find can be bought as things stand: its item was read since the last browse (#273). An API

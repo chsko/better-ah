@@ -242,8 +242,8 @@ function PostingAPI:kick()
   if job.deferred and self:ready() then self:prepare(job) end
 end
 
+-- held(out), set by the Snipe API: true while a browse of this addon waits or is out, so no search starts on
 -- top of it or jumps ahead of it (#279). The browse starts the queue again when it ends.
--- (#279). The browse starts the queue again when it ends.
 function PostingAPI:nextSearch()
   if self.active or not self.open then return end
   if self.held and self.held() then return end

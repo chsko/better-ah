@@ -59,22 +59,23 @@ describe("Sniper", function()
     stop, state = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 5000 }, classOf = classOf,
       maxOf = maxOf })
     assert.is_false(stop({ results[2], results[1], results[3], results[2], results[4] }))
-    assert.equal("out of price order at result 4 (200 after 300)", state.why)
+    assert.equal("2 armor to look up, still under its max", state.why)
   end)
 
   it("reads favorites first in a browse as their own sorted block (#287)", function()
     local function classOf() return "armor" end
     local function maxOf() return 5000 end
     local results = {
-      { itemKey = { itemID = 9, itemLevel = 27 }, minPrice = 900 }, -- favorites, cheapest first
+      { itemKey = { itemID = 7, itemLevel = 27 }, minPrice = 4000 }, -- favorites, in no price order (#293)
+      { itemKey = { itemID = 9, itemLevel = 27 }, minPrice = 900 },
       { itemKey = { itemID = 8, itemLevel = 27 }, minPrice = 15999 },
     }
     for i = 1, 4 do results[#results + 1] = { itemKey = { itemID = i, itemLevel = 27 }, minPrice = 100 * i } end
     local stop, state = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 5000 }, classOf = classOf,
       maxOf = maxOf })
     assert.is_true(stop(results))
-    assert.equal("4 armor to look up (2 favorites first)", state.why)
-    local few = { results[1], results[2], results[3], results[4], results[5] }
+    assert.equal("4 armor to look up (3 favorites first)", state.why)
+    local few = { results[1], results[2], results[3], results[4], results[5], results[6] }
     stop, state = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 5000 }, classOf = classOf,
       maxOf = maxOf })
     assert.is_false(stop(few), "favorites don't count toward the lookups: cheaper ones may be on the next page")
@@ -84,8 +85,8 @@ describe("Sniper", function()
     late[#late + 1] = { itemKey = { itemID = 1, itemLevel = 27 }, minPrice = 1 }
     stop, state = Sniper.stopper(target({ "cloth" }), band, { classMax = { armor = 5000 }, classOf = classOf,
       maxOf = maxOf })
-    assert.is_false(stop(late), "a drop past the first page is not the favorites block")
-    assert.equal("out of price order at result 501 (1 after 500)", state.why)
+    assert.is_false(stop(late), "a drop past the favorites block reads every page")
+    assert.equal("out of price order at result 101 (1 after 100)", state.why)
   end)
 
   it("reads on for a weapon that could be more profitable than the armor read so far (#285)", function()

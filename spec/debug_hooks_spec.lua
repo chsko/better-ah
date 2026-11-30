@@ -37,6 +37,29 @@ describe("DebugHooks (#99)", function()
     end)
   end
 
+  for _, on in ipairs({ false, true }) do
+    it("hands a browse's page-stop rule through with the log " .. (on and "on" or "off") .. " (#281)", function()
+      local env, api, ns = setup(on)
+      env.openAuctionHouse()
+      env.browseResults = { { itemKey = { itemID = 1 }, minPrice = 5 } }
+      env.browsePages = { { { itemKey = { itemID = 2 }, minPrice = 6 } },
+        { { itemKey = { itemID = 3 }, minPrice = 7 } } }
+      local got
+      api:browse({}, function(r) got = r end, function() return true end)
+      env.runTimers()
+      assert.equal(1, #got, "the rule stopped the paging after the first page")
+      assert.equal(0, env.moreBrowses or 0)
+      if on then
+        assert.matches("%[browse%] .* %-> 1 results, 1 page", table.concat(ns.debugLog.saved.lines, "\n"))
+        env.browsePages = { { { itemKey = { itemID = 2 }, minPrice = 6 } } }
+        api:browse({}, function(r) got = r end, function() return false end)
+        env.runTimers()
+        assert.equal(2, #got)
+        assert.matches("%-> 2 results, 2 pages", table.concat(ns.debugLog.saved.lines, "\n"))
+      end
+    end)
+  end
+
   it("logs how many of a search's units are yours and the cheapest that isn't (#132)", function()
     local env, _, ns = setup(true)
     env.openAuctionHouse()

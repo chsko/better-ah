@@ -76,8 +76,9 @@ function Sniper.classMax(target, row)
   return out
 end
 
--- How far into a browse the favorites-first block may end (one page, #287).
-Sniper.FAVORITES_WITHIN = 500
+-- How far into a browse the favorites-first block may end (#287, #293). In game the block held 3-5
+-- results, and not in price order among themselves.
+Sniper.FAVORITES_WITHIN = 100
 
 -- When a check of a target may stop reading browse pages (#279, #285), as a function of the results read so
 -- far for SnipeAPI:browse, and a state table that says why (state.why, for the debug log). The auction house
@@ -88,9 +89,10 @@ Sniper.FAVORITES_WITHIN = 500
 --   * and either LOOKUPS_PER_ROUND candidates of that class (what a check looks up: the most profitable
 --     under their max, leaving out what skip leaves out), or a price past the class's max.
 -- In game a band held 2,000+ greens and most of them were under the max, so stopping only past the max
--- still read every page (#285). Favorited items come first in a browse, sorted on their own, so the
--- order may start over once within the first page (#287: in game every check had 1-3 of them up front,
--- which made the rule give up and read all 5-6 pages). Any other drop in price reads every page.
+-- still read every page (#285). Favorited items come first in a browse, in no price order (#287, #293: in
+-- game every check had 3-5 of them up front, which made the rule give up and read all 5-6 pages). So any
+-- drop in price within the first FAVORITES_WITHIN results starts the sorted run over, and only that run
+-- counts; a drop after it reads every page (as do more favorites than that).
 -- opts: classMax (Sniper.classMax), classOf(itemID) (the class of one of the target's types, or nil),
 -- maxOf(itemID) (the most to pay, or nil), skip(itemKey, minPrice) (optional), levelFallback(itemID)
 -- (optional).
@@ -105,8 +107,8 @@ function Sniper.stopper(target, band, opts)
       local key, price = r.itemKey, r.minPrice or 0
       if price > 0 then
         if last and price < last and ordered then
-          if not restarted and i <= Sniper.FAVORITES_WITHIN then
-            -- The favorites are dearer than what follows: only the sorted run counts from here.
+          if i <= Sniper.FAVORITES_WITHIN then
+            -- Still in the favorites block (in any order): only the sorted run after it counts.
             restarted, found, count = i, {}, {}
           else
             ordered = false

@@ -559,7 +559,7 @@ function MailboxWindow:takeOpen()
   self:takeOpenStep()
 end
 
-MailboxWindow.TAKE_STEPS = 40 -- takes and waits before a Take all gives up
+MailboxWindow.TAKE_STEPS = 40 -- takes (not waits) before a Take all gives up
 MailboxWindow.TAKE_UNCHANGED = 5 -- item takes in a row that change nothing before a Take all gives up
 MailboxWindow.TAKE_STOPPED = "Take all stopped: the game didn't hand over the next item. %s in this mail."
 
@@ -571,13 +571,13 @@ end
 function MailboxWindow:takeOpenStep()
   local t = self.taking
   if not t then return end
-  t.steps = t.steps + 1
   if not self.api.open then
     self.taking = nil
     return
   end
-  -- Read the inbox again rather than wait for the game's update, like Collect does.
-  if not self.api:commandPending() then self:setMails(self.api:readInbox()) end
+  -- Read the inbox again once the game has shown the last take (inbox and bags), like Collect does (#291).
+  local busy = self.api:commandPending() or (self.api.settled and not self.api:settled())
+  if not busy then self:setMails(self.api:readInbox()) end
   local mail = self.selected
   -- The mail went, or another mail is open now: stop.
   if not (mail and mail.sender == t.mail.sender and mail.subject == t.mail.subject) then
@@ -596,7 +596,9 @@ function MailboxWindow:takeOpenStep()
       if self.taking == t then self:takeOpenStep() end
     end)
   end
-  if self.api:commandPending() then return later() end
+  -- Waiting for the game doesn't count: only takes do.
+  if busy then return later() end
+  t.steps = t.steps + 1
   if (mail.money or 0) > 0 and not t.tookMoney then
     t.tookMoney = true
     self.api:takeMoney(mail.index)

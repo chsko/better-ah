@@ -10,6 +10,15 @@ ns = ns or {}
 local MailCollector = {}
 MailCollector.__index = MailCollector
 
+-- The debug log (#99): what a run did, so a run that stops early can be read back (#291).
+local function logging()
+  return ns.debugLog ~= nil and ns.debugLog:isOn() and ns.DebugHooks ~= nil
+end
+
+local function log(text, ...)
+  if logging() then ns.DebugHooks.add("mail", text, ...) end
+end
+
 MailCollector.DELAY = 0.15 -- OPEN_ALL_MAIL_MIN_DELAY in Blizzard's MailFrame.lua
 MailCollector.STUCK = 5 -- takes in a row that change nothing and get no answer before the run gives up
 MailCollector.REFUSED = 3 -- refused items in a row that count as full bags
@@ -48,6 +57,8 @@ function MailCollector:start(ticks, keepFree)
   -- Mail waiting beyond what is shown, with room for it: worth one refresh even before anything is taken.
   if self.api:moreWaiting() > 0 and (self.api.shown or 0) < MailCollector.SHOWN then self.run.batchGone = 1 end
   self.api:setOpeningAll(true)
+  if logging() then log("Collect start: keep %d free, bags %s free, %s shown, %d more", self.keepFree,
+    tostring(self.api:freeSlots()), tostring(self.api.shown), self.api:moreWaiting()) end
   self:step()
 end
 
@@ -83,6 +94,9 @@ function MailCollector:finish()
     run.itemsLeft = ns.MailCollect.itemsLeft(rows, self.ticks)
   end
   run.summary = ns.MailCollect.summary(run)
+  log("Collect end (%s): %s items left, bags %s free%s. %s", tostring(run.reason), tostring(run.itemsLeft),
+    tostring(self.api.open and self.api:freeSlots()), run.keptFree and " (kept free)" or
+    (run.bagsFull and " (full)" or ""), run.summary)
   if self.hooks.onDone then self.hooks.onDone(run) end
 end
 
@@ -92,6 +106,7 @@ function MailCollector:failed(itemID)
   local run = self.run
   if not (run and run.running) then return end
   if itemID then run.failed[itemID] = true end
+  log("MAIL_FAILED item %s, refused %d in a row", tostring(itemID), run.refused + 1)
   run.answered = true
   run.refused = run.refused + 1
 end
@@ -189,7 +204,9 @@ function MailCollector:step()
   local run = self.run
   if not (run and run.running) then return end
   if not self.api.open then return self:stop("closed") end
-  if self.api:commandPending() then return self:later() end
+  -- Wait until the game has shown the last take in the inbox and the bags, so the rows and the free slots
+  -- read below are not the old ones (#291).
+  if self.api:commandPending() or (self.api.settled and not self.api:settled()) then return self:later() end
   if run.awaitInbox then
     -- Asked for a refresh: the next mails come with MAIL_INBOX_UPDATE (inboxUpdated).
     if not run.refreshTimedOut then return self:later() end
@@ -219,6 +236,8 @@ function MailCollector:step()
   local m = t.row.mail
   run.last = { index = t.row.index, kind = t.row.kind, count = #rows, money = m.money or 0, items = m.items or 0,
     take = t.take, sender = m.sender, subject = m.subject }
+  log("take %s from mail %d%s (%s), bags %s free, stuck %d", t.take, t.row.index,
+    t.slot and (" slot " .. t.slot) or "", tostring(m.subject), tostring(free), run.stuck)
   if t.take == "money" then
     self.api:takeMoney(t.row.index)
   else

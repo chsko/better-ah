@@ -1983,7 +1983,7 @@ describe("Window", function()
         s.card.mouseOver = true
         env.runTimers(1)
         local paused = #env.browses
-        env.runTimers(5)
+        env.runTimers(3)
         assert.equal(paused, #env.browses, "no checks while the pointer is on the card")
         assert.equal("Sniping 1 target, paused: your pointer is on the next buy", s.status:GetText())
         assert.is_nil(s.cardLabel:GetText():find("still looking", 1, true))
@@ -1991,6 +1991,23 @@ describe("Window", function()
         s.card.mouseOver = false
         env.runTimers(1)
         assert.is_true(#env.browses > paused, "checking again once the pointer leaves")
+      end)
+
+      it("still checks every few seconds while you buy, and a more profitable find goes on top (#285)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        s.card.mouseOver = true
+        env.runTimers(1)
+        local paused = #env.browses
+        env.listings[5001][#env.listings[5001] + 1] = { buyoutAmount = 100, auctionID = 90 }
+        for _, r in ipairs(env.browseResults) do
+          if r.itemKey.itemID == 5001 then r.minPrice = 100 end
+        end
+        env.runTimers(s.PEEK_EVERY + 1)
+        assert.is_true(#env.browses > paused, "a check went while the pointer stayed on the card")
+        env.runTimers(1)
+        assert.equal("Buy for 1s 0c", s.buyButton:GetText(), "the more profitable find is next, read and ready")
       end)
 
       it("keeps checking behind another view, wherever the pointer is (#267)", function()
@@ -2123,7 +2140,11 @@ describe("Window", function()
         s.buyButton:Click()
         local searches = #env.searches
         s.card.mouseOver = true -- no checks meanwhile: the miss alone is seen first
-        env.runTimers(10)
+        local class = getmetatable(s).__index
+        local peekEvery = class.PEEK_EVERY
+        finally(function() class.PEEK_EVERY = peekEvery end)
+        class.PEEK_EVERY = 100 -- (no check while you buy either, #285)
+        env.runTimers(4)
         assert.matches("Missed %[Ridgeback Bracers%]: no answer", s.logText:GetText())
         assert.equal("Buy for 12s 0c", s.buyButton:GetText(), "the next find")
         assert.is_true(s.nearRows[1].bg:IsShown(), "the bracer is under the max and buyable again")

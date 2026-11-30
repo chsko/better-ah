@@ -1486,7 +1486,7 @@ describe("Window", function()
           env.runTimers()
           v.snipe.listed[ns.disenchant.targets[1]].market = "/1/Alliance"
           v.tabButtons.targets:Click()
-          assert.equal("-", target(w, 1)[6], "no full scan here, and the check was elsewhere")
+          assert.equal("-", target(w, 1)[5], "no full scan here, and the check was elsewhere")
         end)
 
         it("only waits on item details of the target's own types", function()

@@ -76,6 +76,9 @@ function Sniper.classMax(target, row)
   return out
 end
 
+-- How far into a browse the favorites-first block may end (one page, #287).
+Sniper.FAVORITES_WITHIN = 500
+
 -- When a check of a target may stop reading browse pages (#279, #285), as a function of the results read so
 -- far for SnipeAPI:browse, and a state table that says why (state.why, for the debug log). The auction house
 -- sends results cheapest first, and within a class (armor, weapon: one worth each) cheaper means more
@@ -85,7 +88,9 @@ end
 --   * and either LOOKUPS_PER_ROUND candidates of that class (what a check looks up: the most profitable
 --     under their max, leaving out what skip leaves out), or a price past the class's max.
 -- In game a band held 2,000+ greens and most of them were under the max, so stopping only past the max
--- still read every page (#285). Results out of price order read every page, as before.
+-- still read every page (#285). Favorited items come first in a browse, sorted on their own, so the
+-- order may start over once within the first page (#287: in game every check had 1-3 of them up front,
+-- which made the rule give up and read all 5-6 pages). Any other drop in price reads every page.
 -- opts: classMax (Sniper.classMax), classOf(itemID) (the class of one of the target's types, or nil),
 -- maxOf(itemID) (the most to pay, or nil), skip(itemKey, minPrice) (optional), levelFallback(itemID)
 -- (optional).
@@ -93,15 +98,20 @@ function Sniper.stopper(target, band, opts)
   local wanted, found, count, read, last = ns.Targets.classes(target), {}, {}, 0, nil
   local classMax = opts.classMax or {}
   local state = { why = "nothing read" }
-  local ordered = true
+  local ordered, restarted = true, nil
   local function check(results)
     for i = read + 1, #(results or {}) do
       local r = results[i]
       local key, price = r.itemKey, r.minPrice or 0
       if price > 0 then
         if last and price < last and ordered then
-          ordered = false
-          state.why = string.format("out of price order at result %d (%d after %d)", i, price, last)
+          if not restarted and i <= Sniper.FAVORITES_WITHIN then
+            -- The favorites are dearer than what follows: only the sorted run counts from here.
+            restarted, found, count = i, {}, {}
+          else
+            ordered = false
+            state.why = string.format("out of price order at result %d (%d after %d)", i, price, last)
+          end
         end
         last = price
       end
@@ -134,6 +144,9 @@ function Sniper.stopper(target, band, opts)
     end
     table.sort(parts)
     state.why = table.concat(parts, ", ")
+    if restarted then
+      state.why = string.format("%s (%d favorite%s first)", state.why, restarted - 1, restarted == 2 and "" or "s")
+    end
     return true
   end
   return check, state

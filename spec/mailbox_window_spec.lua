@@ -120,6 +120,7 @@ local function setup(opts)
       return
     end
     call("item", i, slot)
+    if env.free then env.free = env.free - 1 end
     m.cod = 0
     if m.attachments then m.attachments[slot] = nil end
     m.items = math.max(0, (m.items or 0) - 1)
@@ -489,8 +490,10 @@ describe("Mailbox window", function()
 end)
 
 describe("Mailbox window: an open mail", function()
-  local function open(mails, row)
-    local env, ns, w = setup({ mails = mails or MAILS })
+  local function open(mails, row, opts)
+    opts = opts or {}
+    local env, ns, w = setup({ mails = mails or MAILS, settings = opts.settings })
+    env.free = opts.free
     env.openMailbox()
     w.listRows[row or 3].button:Click()
     return env, ns, w
@@ -527,6 +530,46 @@ describe("Mailbox window: an open mail", function()
     w.takeButton:Click()
     assert.are.same({ { "loot", 1 } }, env.mailCalls)
     assert.are.equal(0, env.mails[1].money)
+  end)
+
+  it("keeps the bag slots the player keeps free on Take all: the gold and only the items that fit", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", money = 15000, items = 3,
+      attachments = { { "Linen Cloth", 20 }, { "Wool Cloth", 5 }, { "Silk Cloth", 10 } } } }, 1,
+      { settings = { keepFree = 2 }, free = 3 })
+    w.takeButton:Click()
+    for _ = 1, 10 do env.runTimers(1) end
+    assert.are.same({ { "money", 1 }, { "item", 1, 3 } }, env.mailCalls)
+    assert.are.equal(2, env.free)
+    assert.truthy(env.chat[#env.chat]:find("2 bag slots kept free. 2 items stay in this mail.", 1, true))
+  end)
+
+  it("takes only the gold on Take all when the bags are already at the slots kept free", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", money = 15000, items = 1,
+      attachments = { { "Linen Cloth", 20 } } } }, 1, { settings = { keepFree = 1 }, free = 1 })
+    w.takeButton:Click()
+    for _ = 1, 10 do env.runTimers(1) end
+    assert.are.same({ { "money", 1 } }, env.mailCalls)
+    assert.truthy(env.chat[#env.chat]:find("1 bag slot kept free. 1 item stays in this mail.", 1, true))
+  end)
+
+  it("stops a kept-free Take all, and says so, when the game keeps refusing an item", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", items = 3,
+      attachments = { { "Linen Cloth", 20 }, { "Wool Cloth", 5 }, { "Silk Cloth", 10 } } } }, 1,
+      { settings = { keepFree = 1 }, free = 3 })
+    env.TakeInboxItem = function(i, slot) env.mailCalls[#env.mailCalls + 1] = { "refused", i, slot } end
+    w.takeButton:Click()
+    for _ = 1, 20 do env.runTimers(1) end
+    assert.are.equal(5, #env.mailCalls)
+    assert.are.same({ "refused", 1, 3 }, env.mailCalls[5])
+    assert.is_nil(w.taking)
+    assert.truthy(env.chat[#env.chat]:find("didn't hand over the next item. 3 items stay", 1, true))
+  end)
+
+  it("uses the game's own Take all when every item fits above the slots kept free", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", money = 15000, items = 2,
+      attachments = { { "Linen Cloth", 20 }, { "Wool Cloth", 5 } } } }, 1, { settings = { keepFree = 2 }, free = 4 })
+    w.takeButton:Click()
+    assert.are.same({ { "loot", 1 } }, env.mailCalls)
   end)
 
   it("takes one item when its icon is clicked", function()
@@ -773,6 +816,65 @@ describe("Mailbox window: Collect", function()
     runAll(env, w)
     assert.are.same({ { "money", 1 }, { "money", 4 } }, env.mailCalls)
     assert.truthy(w.lastRunText:GetText():find("3 items stay in the mail", 1, true))
+  end)
+
+  it("stops taking items at the bag slots kept free, keeps taking gold, and says why", function()
+    local env, _, w = collect({ free = 3, settings = { keepFree = 2 } })
+    w.collectButton:Click()
+    runAll(env, w)
+    assert.are.same({ { "money", 1 }, { "item", 1, 2 }, { "money", 4 } }, env.mailCalls)
+    local text = w.lastRunText:GetText()
+    assert.truthy(text:find("2 bag slots kept free. Gold keeps coming; 2 items stay in the mail", 1, true), text)
+    assert.falsy(text:find("Bags full", 1, true))
+  end)
+
+  it("has a box for the bag slots to keep free, remembered per account", function()
+    local env, ns, w = collect({ free = 3 })
+    assert.are.equal("0", w.keepFreeBox:GetText())
+    w.keepFreeBox:SetText("2")
+    w.keepFreeBox:GetScript("OnEnterPressed")(w.keepFreeBox)
+    assert.are.equal(2, ns.mailSettings.keepFree)
+    assert.are.equal("Collect takes 1g 35s 15c and 1 of 3 items", w.collectTakes:GetText())
+    w.keepFreeBox:SetText("")
+    w.keepFreeBox:GetScript("OnEditFocusLost")(w.keepFreeBox)
+    assert.are.equal(0, ns.mailSettings.keepFree, "an empty box keeps none free")
+    assert.are.equal("0", w.keepFreeBox:GetText())
+    w.keepFreeBox:SetText("99")
+    w.keepFreeBox:GetScript("OnEnterPressed")(w.keepFreeBox)
+    assert.are.equal(20, ns.mailSettings.keepFree)
+    assert.are.equal("20", w.keepFreeBox:GetText())
+    env.free = nil
+  end)
+
+  it("uses a number typed without Enter once Collect is clicked", function()
+    local env, ns, w = collect({ free = 3 })
+    w.keepFreeBox:SetFocus()
+    w.keepFreeBox:SetText("2")
+    w.collectButton:Click()
+    assert.are.equal(2, ns.mailSettings.keepFree)
+    assert.is_false(w.keepFreeBox:HasFocus())
+    runAll(env, w)
+    assert.are.same({ { "money", 1 }, { "item", 1, 2 }, { "money", 4 } }, env.mailCalls)
+  end)
+
+  it("keeps the typed number on Escape only if it was saved", function()
+    local _, ns, w = collect({ settings = { keepFree = 1 } })
+    w.keepFreeBox:SetFocus()
+    w.keepFreeBox:SetText("7")
+    w.keepFreeBox:GetScript("OnEscapePressed")(w.keepFreeBox)
+    assert.are.equal(1, ns.mailSettings.keepFree)
+    assert.are.equal("1", w.keepFreeBox:GetText())
+  end)
+
+  it("says there is no room when the mails hold only items and the bags are at the slots kept free", function()
+    local env, _, w = collect({ free = 2, settings = { keepFree = 2 }, mails = {
+      { sender = AH, subject = "Auction expired: Runecloth", items = 1, attachments = { { "Runecloth", 20 } } } } })
+    assert.are.equal("No room: 2 bag slots kept free", w.collectButton:GetText())
+    assert.is_false(w.collectButton:IsEnabled())
+    assert.are.equal("No room for 1 item", w.collectTakes:GetText())
+    env.free = 3
+    env.fire("BAG_UPDATE_DELAYED")
+    assert.are.equal("Collect 1 mail", w.collectButton:GetText(), "a freed bag slot lets Collect take it")
   end)
 
   it("skips an item the game refused, and carries on with the rest", function()

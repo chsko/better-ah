@@ -12,11 +12,19 @@ ns = ns or {}
 local SnipeAPI = {}
 SnipeAPI.__index = SnipeAPI
 
-SnipeAPI.TIMEOUT = 10
+-- How long to wait for an answer (#279). Measured on Forever (ForeverForge's notes, and our own debug log):
+-- a browse page is answered in well under a second and a buy in about 0.8 s, and the client lets the next
+-- message out about 0.73 s after the last. A wait of 10 s held every check that long for an answer that was
+-- never coming. TIMEOUT is for a buy (a late confirmation still counts), WAIT_TIMEOUT for a browse still
+-- waiting its turn to be sent, PAGE_TIMEOUT for one sent browse page.
+SnipeAPI.TIMEOUT = 4
+SnipeAPI.WAIT_TIMEOUT = 10
+SnipeAPI.PAGE_TIMEOUT = 3
 -- Enum.AuctionHouseError.ItemNotFound, the code AUCTION_HOUSE_SHOW_ERROR carries when the auction is gone.
 SnipeAPI.ITEM_NOT_FOUND = Enum and Enum.AuctionHouseError and Enum.AuctionHouseError.ItemNotFound or 4
--- The auction house answers a browse a page at a time (500 results here). A check reads the first page
--- and up to this many more, so cheap listings past the first page are seen too.
+-- The auction house answers a browse a page at a time (500 results here), cheapest first. A check reads
+-- the first page and more only while the caller says it needs them (enough, see browse), up to this many.
+-- A target's band holds 2,000 to 3,000 greens, and reading every page took 4 to 5 s a check (#279).
 SnipeAPI.MAX_PAGES = 10
 SnipeAPI.EVENTS = {
   "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "AUCTION_HOUSE_BROWSE_FAILURE",
@@ -41,6 +49,19 @@ function SnipeAPI.new(env, postingAPI)
   -- browse counts, so SendBrowseQuery is hooked; hooksecurefunc runs after the call and leaves it untouched.
   -- The other calls that fill the browse results count too.
   self.browses, self.searched = 0, {}
+  -- One query out at a time (#279): the auction house answers one at a time, and a search sent on top of a
+  -- browse cost the browse its answer. Item searches wait while a browse is out, a browse waits for the
+  -- search that is out, and each side starts the other's waiting query when it is done.
+  if postingAPI then
+    -- out: only a browse already sent counts (for a search about to be sent, PostingAPI:send). A browse
+    -- still waiting its turn holds back the queue, but waits for the search that is already active.
+    postingAPI.held = function(out)
+      local job = self.browsing
+      if out then return job ~= nil and job.sent == true end
+      return job ~= nil
+    end
+    postingAPI.onIdle = function() self:resume() end
+  end
   local ah, hook = env.C_AuctionHouse, env.hooksecurefunc
   if ah and type(hook) == "function" then
     local fills = { "SendBrowseQuery", "RequestMoreBrowseResults", "SearchForFavorites", "SearchForItemKeys" }
@@ -71,53 +92,84 @@ local function after(self, fn)
   if timer and timer.After then timer.After(SnipeAPI.TIMEOUT, fn) end
 end
 
+-- Whether this addon may send a query now: the auction house is open, the client's throttle is open, and
+-- no item search is out or about to go. A search waiting for its item's details (an unsure entry) isn't:
+-- it waits until the browse is done before it is sent (PostingAPI:send).
+function SnipeAPI:pipeFree()
+  local active = self.posting.active
+  return self:open() and (active == nil or (active.waitingInfo and not active.sent)) and self.posting:ready()
+end
+
+-- Sends a waiting browse, or its next page, once the pipe is free (an item search just finished).
+function SnipeAPI:resume()
+  local job = self.browsing
+  if not (job and self:pipeFree()) then return end
+  if not job.sent then
+    self:sendBrowse(job)
+  elseif job.wantMore then
+    self:requestMore(job)
+  end
+end
+
 -- Sends a browse query (from Sniper.browseQuery). done(results) with the client's browse results, or
--- done(nil, why). One browse at a time.
-function SnipeAPI:browse(query, done)
+-- done(nil, why). One browse at a time. enough(results), optional: true once the results read so far hold
+-- all the caller needs, so no more pages are asked for (#279).
+function SnipeAPI:browse(query, done, enough)
   local ah = self.env.C_AuctionHouse
   if not self:open() then return done(nil, "the auction house is closed") end
   if self.browsing then return done(nil, "a browse is already running") end
   if not (ah and ah.SendBrowseQuery and ah.GetBrowseResults) then
     return done(nil, "C_AuctionHouse.SendBrowseQuery is missing")
   end
-  local job = { query = query, done = done, pages = 0 }
+  local job = { query = query, done = done, pages = 0, enough = enough }
   self.browsing = job
-  self:waitFor(job)
-  if self.posting:ready() then self:sendBrowse(job) end
+  self:waitFor(job, SnipeAPI.WAIT_TIMEOUT)
+  if self:pipeFree() then self:sendBrowse(job) end
 end
 
--- Each page gets its own TIMEOUT. A page that never comes ends the browse with the pages read so far.
-function SnipeAPI:waitFor(job)
+-- A browse waiting its turn gets WAIT_TIMEOUT; each page sent gets PAGE_TIMEOUT. A page that never comes
+-- ends the browse with the pages read so far.
+function SnipeAPI:waitFor(job, seconds)
   local stamp = {}
   job.stamp = stamp
-  after(self, function()
+  local timer = self.env.C_Timer
+  if not (timer and timer.After) then return end
+  timer.After(seconds, function()
     if self.browsing ~= job or job.stamp ~= stamp then return end
     if job.results then return self:finishBrowse(job, job.results) end
     self:finishBrowse(job, nil, "no answer from the auction house")
   end)
 end
 
--- After a page: ask for the next one while the auction house has more, up to MAX_PAGES.
+-- After a page: ask for the next one while the auction house has more and the caller needs more, up to
+-- MAX_PAGES. A search the player waits on (a find read again before its buy) also ends a check's paging, so
+-- it goes next, and so does a search held back by this browse (PostingAPI:send), which would otherwise
+-- wait on the paging while the paging waits on it (#279).
 function SnipeAPI:more(job)
   local ah = self.env.C_AuctionHouse
   local full = try(ah.HasFullBrowseResults)
-  if full ~= false or type(ah.RequestMoreBrowseResults) ~= "function" or job.pages >= SnipeAPI.MAX_PAGES then
+  local enough = job.enough and try(job.enough, job.results)
+  if full ~= false or type(ah.RequestMoreBrowseResults) ~= "function" or job.pages >= SnipeAPI.MAX_PAGES
+    or enough or (job.enough and self.posting.urgent and self.posting:urgent())
+    or (self.posting.active and self.posting.active.deferred) then
     return self:finishBrowse(job, job.results)
   end
   job.wantMore = true
-  self:waitFor(job)
-  if self.posting:ready() then self:requestMore(job) end
+  self:waitFor(job, SnipeAPI.WAIT_TIMEOUT)
+  if self:pipeFree() then self:requestMore(job) end
 end
 
 function SnipeAPI:requestMore(job)
   job.wantMore, job.paging = false, true
   job.pages = job.pages + 1
+  self:waitFor(job, SnipeAPI.PAGE_TIMEOUT)
   local ok = pcall(self.env.C_AuctionHouse.RequestMoreBrowseResults)
   if not ok then self:finishBrowse(job, job.results) end
 end
 
 function SnipeAPI:sendBrowse(job)
   job.sent = true
+  self:waitFor(job, SnipeAPI.PAGE_TIMEOUT)
   if not self.hooked then self.browses = self.browses + 1 end
   local ok, err = pcall(self.env.C_AuctionHouse.SendBrowseQuery, job.query)
   if not ok then self:finishBrowse(job, nil, "browse failed: " .. tostring(err)) end
@@ -126,6 +178,8 @@ end
 function SnipeAPI:finishBrowse(job, results, why)
   if self.browsing ~= job then return end
   self.browsing = nil
+  -- The item searches that waited for this browse go now.
+  if self.posting.kick then self.posting:kick() else self.posting:nextSearch() end
   local ok, err = pcall(job.done, results, why)
   if not ok and self.env.geterrorhandler then try(self.env.geterrorhandler(), err) end
 end
@@ -244,12 +298,7 @@ function SnipeAPI:onEvent(event, arg, arg2)
       local fine, err = pcall(self.onReady)
       if not fine and self.env.geterrorhandler then try(self.env.geterrorhandler(), err) end
     end
-    local job = self.browsing
-    if job and not job.sent then
-      self:sendBrowse(job)
-    elseif job and job.wantMore then
-      self:requestMore(job)
-    end
+    self:resume()
   elseif event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
     -- The client dropped a query, maybe this browse: send it again once, when the system is ready.
     local job = self.browsing
@@ -258,10 +307,10 @@ function SnipeAPI:onEvent(event, arg, arg2)
       job.paging, job.reasked = false, true
       job.pages = job.pages - 1
       job.wantMore = true
-      if self.posting:ready() then self:requestMore(job) end
+      if self:pipeFree() then self:requestMore(job) end
     elseif job and job.sent and not job.results and not job.resent then
       job.sent, job.resent = false, true
-      if self.posting:ready() then self:sendBrowse(job) end
+      if self:pipeFree() then self:sendBrowse(job) end
     end
   elseif event == "AUCTION_HOUSE_PURCHASE_COMPLETED" then
     local job = self.buying

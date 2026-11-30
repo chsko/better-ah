@@ -13,6 +13,46 @@ describe("Sniper", function()
     return { types = set, band = 26, profit = { kind = "percent", amount = 10 }, enabled = true }
   end
 
+  it("knows the most a target pays for any of its greens (#279)", function()
+    local row = { armor = { net = 10000 }, weapon = { net = 30000 } }
+    assert.equal(9000, Sniper.topMax(target({ "cloth" }), row))
+    assert.equal(27000, Sniper.topMax(target({ "cloth", "onehand" }), row), "the dearer class")
+    assert.is_nil(Sniper.topMax(target({ "cloth" }), { weapon = { net = 30000 } }), "no armor worth known")
+  end)
+
+  it("stops reading browse pages once they are past the most a target pays (#279)", function()
+    local function results(...)
+      local out = {}
+      for i, p in ipairs({ ... }) do out[i] = { itemKey = { itemID = i }, minPrice = p } end
+      return out
+    end
+    assert.is_false(Sniper.enough(results(100, 200, 300), 500), "all under the max: the next page may be too")
+    assert.is_true(Sniper.enough(results(100, 200, 600), 500), "the dearest read is over the max")
+    assert.is_false(Sniper.enough(results(100, 600, 200), 500), "out of price order: read on")
+    assert.is_true(Sniper.enough(results(100, 0, 600), 500), "a result with no buyout doesn't count")
+    assert.is_false(Sniper.enough({}, 500), "nothing read yet")
+    assert.is_true(Sniper.enough(results(100), nil), "no worth known: nothing could be bought")
+  end)
+
+  it("reads on until each class's cheapest in the band is read, for Profit now (#279)", function()
+    local t = target({ "cloth", "onehand" })
+    local classes = { [1] = "armor", [2] = "weapon", [3] = "armor" }
+    local function classOf(id) return classes[id] end
+    local results = {
+      { itemKey = { itemID = 3, itemLevel = 20 }, minPrice = 100 }, -- out of the band
+      { itemKey = { itemID = 1, itemLevel = 27 }, minPrice = 200 },
+      { itemKey = { itemID = 4, itemLevel = 27 }, minPrice = 900 }, -- not one of its types
+    }
+    local stop = Sniper.stopper(t, band, 500, classOf)
+    assert.is_false(stop(results), "past the max, but no weapon in the band read yet")
+    results[#results + 1] = { itemKey = { itemID = 2, itemLevel = 28 }, minPrice = 950 }
+    assert.is_true(stop(results), "both classes' cheapest read, and past the max")
+    local armorOnly = Sniper.stopper(target({ "cloth" }), band, 500, classOf)
+    assert.is_true(armorOnly({ results[1], results[2], results[3] }))
+    armorOnly = Sniper.stopper(target({ "cloth" }), band, 500, classOf)
+    assert.is_false(armorOnly({ results[1], results[3] }), "nothing of its own in the band yet")
+  end)
+
   it("browses a target's greens by type and required level, cheapest first", function()
     local q = Sniper.browseQuery(target({ "cloth", "ranged" }), band)
     assert.equal(21, q.minLevel)
@@ -426,6 +466,146 @@ describe("SnipeAPI", function()
     api:browse({}, function(r) got = r end)
     env.runTimers()
     assert.equal(1 + api.MAX_PAGES, #got, "no more than MAX_PAGES extra pages")
+  end)
+
+  it("reads no more pages once the caller has enough (#279)", function()
+    local env, api = setup()
+    env.openAuctionHouse()
+    env.browseResults = { { itemKey = { itemID = 1 }, minPrice = 5 } }
+    env.browsePages = { { { itemKey = { itemID = 2 }, minPrice = 60 } },
+      { { itemKey = { itemID = 3 }, minPrice = 70 } } }
+    local got
+    api:browse({}, function(r) got = r end, function(r) return r[#r].minPrice > 50 end)
+    env.runTimers()
+    assert.equal(2, #got, "the first page, and the one that went past 50")
+    assert.equal(1, env.moreBrowses)
+  end)
+
+  it("sends no item search on top of a browse, and the browse none on top of a search (#279)", function()
+    local env, api, ns = setup()
+    env.openAuctionHouse()
+    env.browseSilent = true
+    local browsed
+    api:browse({}, function(r) browsed = r end)
+    assert.equal(1, #env.browses)
+    local listed
+    env.listings[5001] = { item = true, { buyoutAmount = 900, auctionID = 77 } }
+    api:auctions({ itemID = 5001 }, function(l) listed = l end, true)
+    assert.equal(0, #env.searches, "waits for the browse's answer")
+    env.browseSilent = false
+    env.browseResults = { { itemKey = { itemID = 1 }, minPrice = 5 } }
+    env.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert.equal(1, #browsed)
+    assert.equal(1, #env.searches, "goes once the browse is answered")
+    env.searchSilent = true
+    env.runTimers()
+    assert.equal(1, #listed)
+    -- A search out: a new browse waits for it.
+    api:auctions({ itemID = 5001 }, function() end)
+    assert.equal(2, #env.searches)
+    api:browse({}, function() end)
+    assert.equal(1, #env.browses, "waits for the search's answer")
+    env.searchSilent = false
+    env.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 5001, itemLevel = 0, itemSuffix = 0 })
+    assert.is_nil(ns.postingAPI.active)
+    assert.equal(2, #env.browses, "goes once the search is answered")
+  end)
+
+  it("stops paging for a search the player waits on, which goes next (#279)", function()
+    local env, api = setup()
+    env.openAuctionHouse()
+    env.browseResults = { { itemKey = { itemID = 1 }, minPrice = 5 } }
+    env.browsePages = { { { itemKey = { itemID = 2 }, minPrice = 6 } } }
+    env.listings[5001] = { item = true, { buyoutAmount = 900, auctionID = 77 } }
+    local got
+    api:browse({}, function(r) got = r end, function() return false end)
+    api:auctions({ itemID = 5001 }, function() end, true)
+    env.runTimers()
+    assert.equal(1, #got, "the first page only")
+    assert.equal(0, env.moreBrowses or 0)
+    assert.equal(1, #env.searches)
+  end)
+
+  it("gives a sent browse page a few seconds, not ten (#279)", function()
+    local env, api = setup()
+    env.openAuctionHouse()
+    env.browseSilent = true
+    local why
+    api:browse({}, function(_, w) why = w end)
+    assert.is_true(api.PAGE_TIMEOUT <= 3)
+    env.runTimers(api.PAGE_TIMEOUT)
+    assert.equal("no answer from the auction house", why)
+  end)
+
+  it("doesn't send a browse that waited for a search once the auction house closed (#279)", function()
+    local env, api = setup()
+    env.openAuctionHouse()
+    env.searchSilent = true
+    api:auctions({ itemID = 5001 }, function() end)
+    local why
+    api:browse({}, function(_, w) why = w end)
+    assert.equal(0, #env.browses)
+    env.fire("AUCTION_HOUSE_CLOSED")
+    assert.equal(0, #env.browses)
+    assert.equal("the auction house closed", why)
+  end)
+
+  it("lets a browse go while a search waits for its item's details, and sends the search after (#279)", function()
+    local env, api, ns = setup()
+    env.openAuctionHouse()
+    env.uncached[6001] = true
+    env.listings[6001] = { { unitPrice = 10, quantity = 5 } }
+    ns.postingAPI:search(ns.PostingAPI.commodityEntry(env, 6001), function() end)
+    assert.is_true(ns.postingAPI.active.waitingInfo)
+    env.browseSilent = true
+    api:browse({}, function() end)
+    assert.equal(1, #env.browses, "the browse isn't held up by the details")
+    env.uncached[6001] = nil
+    env.fire("ITEM_KEY_ITEM_INFO_RECEIVED", 6001)
+    assert.equal(0, #env.searches, "the search waits for the browse")
+    env.browseSilent = false
+    env.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert.equal(1, #env.searches, "then goes")
+  end)
+
+  it("doesn't let the next browse jump a search it held back (#279)", function()
+    local env, api, ns = setup()
+    env.openAuctionHouse()
+    env.uncached[6001] = true
+    env.listings[6001] = { { unitPrice = 10, quantity = 5 } }
+    ns.postingAPI:search(ns.PostingAPI.commodityEntry(env, 6001), function() end)
+    env.browseSilent = true
+    api:browse({}, function() end)
+    env.uncached[6001] = nil
+    env.fire("ITEM_KEY_ITEM_INFO_RECEIVED", 6001)
+    env.throttled = true -- the lock is still shut when the browse is answered
+    env.browseSilent = false
+    env.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    env.browseSilent = true
+    api:browse({}, function() end) -- the next check, queued before the lock opens
+    env.throttled = false
+    env.fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+    assert.equal(1, #env.searches, "the held-back search goes first")
+    assert.equal(1, #env.browses, "the next browse waits for it")
+  end)
+
+  it("ends a browse's paging for a search it held back (#279)", function()
+    local env, api, ns = setup()
+    env.openAuctionHouse()
+    env.uncached[6001] = true
+    env.listings[6001] = { { unitPrice = 10, quantity = 5 } }
+    ns.postingAPI:search(ns.PostingAPI.commodityEntry(env, 6001), function() end)
+    env.browseSilent = true
+    local got
+    api:browse({}, function(r) got = r end)
+    env.uncached[6001] = nil
+    env.fire("ITEM_KEY_ITEM_INFO_RECEIVED", 6001)
+    env.browseSilent = false
+    env.browseResults = { { itemKey = { itemID = 1 }, minPrice = 5 } }
+    env.browsePages = { { { itemKey = { itemID = 2 }, minPrice = 6 } } }
+    env.fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    assert.equal(1, #got, "no more pages")
+    assert.equal(1, #env.searches, "the search goes")
   end)
 
   it("asks again for a page the client dropped", function()

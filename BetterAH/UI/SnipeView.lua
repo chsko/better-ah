@@ -9,7 +9,14 @@ ns = ns or {}
 local SnipeView = {}
 SnipeView.__index = SnipeView
 
-SnipeView.REST = 0.5 -- seconds between browses; the auction house's own throttle paces the queries
+-- Seconds between one check's end and the next: a couple of frames (#279), down from 0.5. The auction
+-- house's own throttle paces the queries, and a longer rest only left it idle. HOLD_POLL: how often a held
+-- check looks again.
+SnipeView.REST = 0.05
+SnipeView.HOLD_POLL = 0.25
+-- Seconds checks wait after a click or notch that couldn't buy because a check was out (#279): the next one
+-- finds the auction house free. Checks no longer rest between rounds, so without this it seldom would.
+SnipeView.BUY_INTENT = 2
 SnipeView.HISTORY = 20 -- finished sessions kept
 -- The "closest to your max prices" list: columns as { label, x, width, justify } on a row NEAR_BAR_ROOM
 -- narrower than the panel, which leaves room for its scroll bar inside the panel (#201).
@@ -542,7 +549,7 @@ function SnipeView:watchTick(run, list)
     if self.run ~= run then return end
     if results then self:keepListed(entry.target, results) end
     return rest()
-  end)
+  end, self:stopper(entry))
 end
 
 -- The ticked targets that can run: with item types and a known band.
@@ -589,7 +596,7 @@ function SnipeView:start()
   db.session = {}
   -- A new session's closest list starts at the top, with nothing to compare its first rows with.
   self.nearSigs, self.flashes, self.nearOffset, self.nearBaseline = nil, {}, 0, {}
-  self.shownFind, self.swappedAt, self.freshening, self.readyFor = nil, nil, nil, nil
+  self.shownFind, self.swappedAt, self.freshening, self.readyFor, self.wantBuyAt = nil, nil, nil, nil, nil
   self.session = ns.Sniper.Session.new(db.session, self:now())
   self.running, self.message, self.lastCheck, self.near, self.seen, self.why = true, nil, nil, {}, {}, {}
   self.requested = {}
@@ -633,6 +640,10 @@ function SnipeView:holdReason()
   if self.buying then return "a buy waits for its answer" end
   if self.freshening then return "reading the next buy's item again" end
   if self:readyHeld() then return "the next buy is ready" end
+  if self.wantBuyAt and self:fineTime() - self.wantBuyAt < SnipeView.BUY_INTENT and self.session
+    and self.session:next() then
+    return "you're buying"
+  end
   local find = self.session and self.session:next()
   if find and self:pointerOnCard() then
     local s, api = SnipeView.settings(self.addon), self:api()
@@ -732,7 +743,7 @@ function SnipeView:tick(run)
     -- The pointer is on the card: a find a browse has made stale is read again now, so Buy is ready (#273).
     local find = self.session:next()
     if find and hold == SnipeView.POINTER and not self:freshFind(find) then self:freshen(find) end
-    if self.env.C_Timer then self.env.C_Timer.After(SnipeView.REST, function() self:tick(run) end) end
+    if self.env.C_Timer then self.env.C_Timer.After(SnipeView.HOLD_POLL, function() self:tick(run) end) end
     return
   end
   self.ticks = (self.ticks or 0) + 1
@@ -815,7 +826,23 @@ function SnipeView:tick(run)
         if left == 0 then rest() end
       end)
     end
-  end)
+  end, self:stopper(entry))
+end
+
+-- When a check of a target (entry from runnable or watchable) has read enough browse pages (#279): see
+-- Sniper.stopper.
+function SnipeView:stopper(entry)
+  local t, auctionAPI = entry.target, self.addon.auctionAPI
+  local function classOf(itemID)
+    local info = auctionAPI and (auctionAPI:itemInfo("i:" .. itemID) or auctionAPI:itemType("i:" .. itemID))
+    local typeID = info and ns.Targets.typeOf(info)
+    return typeID and t.types[typeID] and ns.Targets.BY_ID[typeID].class or nil
+  end
+  local function level(itemID)
+    local info = auctionAPI and auctionAPI:itemInfo("i:" .. itemID)
+    return info and info.level or nil
+  end
+  return ns.Sniper.stopper(t, entry.row.band, ns.Sniper.topMax(t, entry.row), classOf, level)
 end
 
 -- Whether a find can be bought as things stand: its item was read since the last browse (#273). An API
@@ -902,7 +929,10 @@ function SnipeView:buyNext(source)
   if not self:freshFind(find) then return self:freshen(find) end
   -- Still answering the last buy or check: a buy now would be refused, so this notch does nothing. The
   -- Buy button says to wait, and comes back when the auction house is ready (#101).
-  if not api:ready() then return end
+  if not api:ready() then
+    self.wantBuyAt = self:fineTime()
+    return
+  end
   -- A cheaper find just took the top spot: it hasn't been on the card long enough to be seen (#267).
   if self:justSwapped() then return end
   -- PlaceBid goes first and the view is redrawn after it (#130), as Browse does since #120: with the redraw

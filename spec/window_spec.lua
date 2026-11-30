@@ -1564,6 +1564,25 @@ describe("Window", function()
         assert.equal("Nothing under your max prices yet", s.cardName:GetText(), "bought auctions don't come back")
       end)
 
+      it("holds checks a moment after a notch the busy auction house couldn't take (#279)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        local browses = #env.browses
+        env.throttled = true -- still answering the last query
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        assert.equal(0, #env.bids, "the auction house is busy: no buy")
+        env.throttled = false
+        env.fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
+        env.runTimers(1)
+        assert.equal(browses, #env.browses, "no new check right after the notch")
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        env.runTimers()
+        assert.same({ auctionID = 77, amount = 900 }, env.bids[1], "the next notch buys")
+        env.runTimers(3)
+        assert.is_true(#env.browses > browses, "checks go on")
+      end)
+
       it("sends PlaceBid before redrawing, from the button and the wheel (#130)", function()
         local env, _, _, s = snipeSetup()
         s.startButton:Click()

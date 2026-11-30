@@ -193,7 +193,7 @@ end
 -- goes ahead of the background ones (bag prices, materials), after any other such search.
 function PostingAPI:search(entry, done, first)
   if not self.open then return done(nil, "the auction house is closed") end
-  local job = { entry = entry, done = done }
+  local job = { entry = entry, done = done, first = first and true or nil }
   -- The newest search the player waits on goes to the very front: an older one
   -- is for an item they have already left, so its answer is thrown away anyway.
   table.insert(self.queue, first and 1 or #self.queue + 1, job)
@@ -228,8 +228,25 @@ function PostingAPI.commodityEntry(env, itemID, name)
   return { item = "i:" .. itemID, itemID = itemID, name = name, commodity = true, unsure = true, itemKey = itemKey }
 end
 
+-- Whether a search the player waits on is queued (#279): the sniper stops reading browse pages for it.
+function PostingAPI:urgent()
+  local job = self.queue[1]
+  return job ~= nil and job.first == true
+end
+
+-- Starts the search that waited for a browse (#279): the next in the queue, or the active one held back
+-- by PostingAPI:send.
+function PostingAPI:kick()
+  local job = self.active
+  if not job then return self:nextSearch() end
+  if job.deferred and self:ready() then self:prepare(job) end
+end
+
+-- top of it or jumps ahead of it (#279). The browse starts the queue again when it ends.
+-- (#279). The browse starts the queue again when it ends.
 function PostingAPI:nextSearch()
   if self.active or not self.open then return end
+  if self.held and self.held() then return end
   local job = table.remove(self.queue, 1)
   if not job then return end
   self.active = job
@@ -267,6 +284,13 @@ function PostingAPI:prepare(job)
 end
 
 function PostingAPI:send(job)
+  -- A browse went out while this search waited for its item's details: it goes once the browse is done
+  -- (kick, #279).
+  if self.held and self.held(true) then
+    job.deferred = true
+    return
+  end
+  job.deferred = nil
   job.sent = true
   local ok, err = pcall(self.env.C_AuctionHouse.SendSearchQuery, job.entry.itemKey, PRICE_SORT, true)
   if not ok then self:finishSearch(job, nil, "search failed: " .. tostring(err)) end
@@ -275,8 +299,13 @@ end
 function PostingAPI:finishSearch(job, listings, complete)
   if self.active ~= job then return end
   self.active = nil
-  -- The next search starts first, so an error in done can't stall the queue.
+  -- The next search starts first, so an error in done can't stall the queue. With none, a browse waiting
+  -- for this search goes (onIdle, set by the Snipe API, #279).
   self:nextSearch()
+  if not self.active and self.onIdle then
+    local fine, failure = pcall(self.onIdle)
+    if not fine and self.env.geterrorhandler then try(self.env.geterrorhandler(), failure) end
+  end
   local ok, err = pcall(job.done, listings, complete)
   if not ok and self.env.geterrorhandler then try(self.env.geterrorhandler(), err) end
 end

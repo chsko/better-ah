@@ -180,7 +180,10 @@ function SnipeAPI:finishBrowse(job, results, why)
   self.browsing = nil
   -- The item searches that waited for this browse go now.
   if self.posting.kick then self.posting:kick() else self.posting:nextSearch() end
-  local ok, err = pcall(job.done, results, why)
+  -- pages: how many pages were read (for the debug log, #281). job.pages counts the requests for more, and a
+  -- page asked for that never came (paging) wasn't read.
+  local pages = results and (job.pages + 1 - (job.paging and 1 or 0)) or nil
+  local ok, err = pcall(job.done, results, why, pages)
   if not ok and self.env.geterrorhandler then try(self.env.geterrorhandler(), err) end
 end
 

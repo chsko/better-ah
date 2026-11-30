@@ -142,14 +142,17 @@ function DebugHooks.install(env, addon)
   end)
 
   -- Browse queries: snipe checks and the Browse view's searches.
-  around(SnipeAPI, "browse", function(original, self, query, done)
-    if not log() then return original(self, query, done) end
+  -- Every further argument goes through as it came: the check's page-stop rule (#279) was dropped here, so
+  -- checks read every page in game (#281).
+  around(SnipeAPI, "browse", function(original, self, query, done, ...)
+    if not log() then return original(self, query, done, ...) end
     local started = seconds(self.env)
-    return original(self, query, function(results, why)
-      add("browse", "%s -> %s%s", ns.DebugLog.describe(query, 3),
-        results and (count(results) .. " results") or ("none: " .. tostring(why)), slow(self.env, started))
-      return done(results, why)
-    end)
+    return original(self, query, function(results, why, pages, ...)
+      add("browse", "%s -> %s%s%s", ns.DebugLog.describe(query, 3),
+        results and (count(results) .. " results") or ("none: " .. tostring(why)),
+        pages and string.format(", %d page%s", pages, pages == 1 and "" or "s") or "", slow(self.env, started))
+      return done(results, why, pages, ...)
+    end, ...)
   end)
   around(SnipeAPI, "buy", function(original, self, auctionID, price, done, source)
     if not log() then return original(self, auctionID, price, done, source) end

@@ -76,6 +76,29 @@ function Sniper.classMax(target, row)
   return out
 end
 
+-- The sorted runs of a browse's results, for the debug log (#295): "a-b lo..hi" per run of rising prices
+-- (results with no price are left out), the first `limit` of them, then how many more.
+function Sniper.runs(results, limit)
+  local runs, cur, last = {}, nil, nil
+  for i, r in ipairs(results or {}) do
+    local price = r.minPrice or 0
+    if price > 0 then
+      if not cur or price < last then
+        cur = { from = i, to = i, lo = price, hi = price }
+        runs[#runs + 1] = cur
+      end
+      cur.to, cur.hi, last = i, price, price
+    end
+  end
+  local parts = {}
+  for i = 1, math.min(#runs, limit or #runs) do
+    local run = runs[i]
+    parts[#parts + 1] = string.format("%d-%d %s..%s", run.from, run.to, tostring(run.lo), tostring(run.hi))
+  end
+  if #runs > #parts then parts[#parts + 1] = string.format("+%d more", #runs - #parts) end
+  return table.concat(parts, ", ")
+end
+
 -- How far into a browse the favorites-first block may end (#287, #293). In game the block held 3-5
 -- results, and not in price order among themselves.
 Sniper.FAVORITES_WITHIN = 100

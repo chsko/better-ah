@@ -62,6 +62,14 @@ describe("Sniper", function()
     assert.equal("2 armor to look up, still under its max", state.why)
   end)
 
+  it("describes a browse's sorted runs for the log (#295)", function()
+    local function r(p) return { itemKey = { itemID = 1 }, minPrice = p } end
+    assert.equal("1-2 900..15999, 3-5 100..300, 7-7 50..50",
+      Sniper.runs({ r(900), r(15999), r(100), r(200), r(300), r(0), r(50) }))
+    assert.equal("1-1 3..3, 2-2 2..2, +1 more", Sniper.runs({ r(3), r(2), r(1) }, 2))
+    assert.equal("", Sniper.runs({}))
+  end)
+
   it("reads favorites first in a browse as their own sorted block (#287)", function()
     local function classOf() return "armor" end
     local function maxOf() return 5000 end

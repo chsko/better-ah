@@ -861,10 +861,15 @@ end
 -- Says in the debug log why a check stopped reading pages where it did (#285).
 -- The browse can also end on its own (all pages read, MAX_PAGES, a search the player waits on, a page that
 -- never came), so pages read are logged with the rule's last word.
+SnipeView.LOG_RUNS = 12 -- sorted runs of a browse shown in the log (#295)
+
 function SnipeView.logStop(entry, state, results, pages)
   if not (results and ns.DebugHooks and ns.DebugHooks.add) then return end
-  pcall(ns.DebugHooks.add, "snipe", "check of target %s read %d results in %s pages; stop rule: %s",
-    tostring(entry.target.band), #results, tostring(pages or "?"), tostring(state and state.why))
+  if ns.debugLog and not ns.debugLog:isOn() then return end
+  local ok, runs = pcall(ns.Sniper.runs, results, SnipeView.LOG_RUNS)
+  pcall(ns.DebugHooks.add, "snipe", "check of target %s read %d results in %s pages; stop rule: %s; runs: %s",
+    tostring(entry.target.band), #results, tostring(pages or "?"), tostring(state and state.why),
+    ok and runs or "?")
 end
 
 -- When a check of a target (entry from runnable or watchable) has read enough browse pages (#279): see

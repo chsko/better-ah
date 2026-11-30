@@ -130,6 +130,7 @@ function MailAPI:takeAll(mail)
   local env, i = self.env, mail.index
   if (mail.cod or 0) > 0 then return false end -- paying needs the player's yes (payCOD)
   if type(env.AutoLootMailItem) == "function" then
+    self:sentTake(true)
     try(env.AutoLootMailItem, i)
     return true
   end
@@ -148,6 +149,7 @@ end
 
 function MailAPI:takeItem(mail, slot)
   if (mail.cod or 0) > 0 then return false end
+  self:sentTake(true)
   try(self.env.TakeInboxItem, mail.index, slot)
   return true
 end
@@ -157,11 +159,13 @@ end
 function MailAPI:payCOD(mail, slot)
   if not self:isSame(mail.index, mail) then return false end
   if slot and try(self.env.GetInboxItem, mail.index, slot) then
+    self:sentTake(true)
     try(self.env.TakeInboxItem, mail.index, slot)
     return true
   end
   for s = 1, MailAPI.ATTACHMENTS do
     if try(self.env.GetInboxItem, mail.index, s) then
+      self:sentTake(true)
       try(self.env.TakeInboxItem, mail.index, s)
       return true
     end
@@ -325,12 +329,45 @@ function MailAPI:hookBagClicks(fn)
   end)
 end
 
+-- After a take, the game answers in steps: IsCommandPending clears, then MAIL_INBOX_UPDATE shows the mail
+-- changed, then BAG_UPDATE_DELAYED shows the item in the bags (#291). Reading the inbox or the free bag slots
+-- before those come reads the old numbers, so the next take waits for them (settled), at most SETTLE_WAIT
+-- seconds each: a refused take changes nothing and sends neither.
+MailAPI.SETTLE_WAIT = 2
+
+function MailAPI:now()
+  return try(self.env.GetTime)
+end
+
+function MailAPI:sentTake(item)
+  local now = self:now() or false
+  self.waitInbox = now
+  if item then self.waitBags = now end
+end
+
+local function waiting(since, now)
+  if since == nil then return false end
+  -- Without a clock there is nothing to time the wait by: don't wait.
+  if not (since and now) then return false end
+  return now - since < MailAPI.SETTLE_WAIT
+end
+
+-- Has the game shown the last take in the inbox and, for an item, in the bags?
+function MailAPI:settled()
+  local now = self:now()
+  if not waiting(self.waitInbox, now) then self.waitInbox = nil end
+  if not waiting(self.waitBags, now) then self.waitBags = nil end
+  return self.waitInbox == nil and self.waitBags == nil
+end
+
 -- Collect's single takes (Game/MailCollector.lua): it never plans COD mail.
 function MailAPI:takeMoney(index)
+  self:sentTake(false)
   try(self.env.TakeInboxMoney, index)
 end
 
 function MailAPI:takeSlot(index, slot)
+  self:sentTake(true)
   try(self.env.TakeInboxItem, index, slot)
 end
 
@@ -427,8 +464,11 @@ function MailAPI:onEvent(event, handlers, ...)
       error(err, 0)
     end
   elseif event == "MAIL_INBOX_UPDATE" then
+    self.waitInbox = nil
     if self.open and handlers.onInbox then handlers.onInbox(self:readInbox()) end
   elseif event == "MAIL_FAILED" then
+    -- A refused take is answered: nothing more will show in the inbox or the bags.
+    self.waitInbox, self.waitBags = nil, nil
     if self.open and handlers.onFailed then handlers.onFailed(...) end
   elseif event == "MAIL_SEND_INFO_UPDATE" then
     if self.open and handlers.onSendInfo then handlers.onSendInfo() end
@@ -438,6 +478,7 @@ function MailAPI:onEvent(event, handlers, ...)
     local _, message = ...
     if self.open and handlers.onError then handlers.onError(message) end
   elseif event == "BAG_UPDATE_DELAYED" then
+    self.waitBags = nil
     if self.open and handlers.onBags then handlers.onBags() end
   elseif event == "MAIL_OPEN_ALL_CANCELED" then
     if self.open and handlers.onCancelled then handlers.onCancelled() end

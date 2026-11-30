@@ -120,12 +120,25 @@ local function setup(opts)
       return
     end
     call("item", i, slot)
-    if env.free then env.free = env.free - 1 end
+    -- The bags change with BAG_UPDATE_DELAYED; with env.lagBags it comes later, at env.bagsCatchUp().
+    if env.free then
+      if env.lagBags then
+        env.bagsBehind = (env.bagsBehind or 0) + 1
+      else
+        env.free = env.free - 1
+        env.fire("BAG_UPDATE_DELAYED")
+      end
+    end
     m.cod = 0
     if m.attachments then m.attachments[slot] = nil end
     m.items = math.max(0, (m.items or 0) - 1)
     if m.items == 0 then m.itemName = nil end
     afterTake(i)
+  end
+  env.bagsCatchUp = function()
+    env.free = env.free - (env.bagsBehind or 0)
+    env.bagsBehind = 0
+    env.fire("BAG_UPDATE_DELAYED")
   end
   env.pending = false
   env.openingAll = {}
@@ -565,6 +578,23 @@ describe("Mailbox window: an open mail", function()
     assert.truthy(env.chat[#env.chat]:find("didn't hand over the next item. 3 items stay", 1, true))
   end)
 
+  it("waits for the bags on Take all too, so it never takes past the slots kept free", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", items = 4, attachments = {
+      { "Linen Cloth", 20 }, { "Wool Cloth", 5 }, { "Silk Cloth", 10 }, { "Mageweave Cloth", 10 } } } }, 1,
+      { settings = { keepFree = 2 }, free = 4 })
+    env.GetTime = function() return env.now end
+    env.lagBags = true
+    w.takeButton:Click()
+    env.runTimers(1)
+    assert.are.equal(1, #env.mailCalls, "the bags still say 4 free: wait for them")
+    env.bagsCatchUp()
+    env.runTimers(1)
+    env.bagsCatchUp()
+    for _ = 1, 10 do env.runTimers(1) end
+    assert.are.same({ { "item", 1, 4 }, { "item", 1, 3 } }, env.mailCalls)
+    assert.are.equal(2, env.free)
+  end)
+
   it("uses the game's own Take all when every item fits above the slots kept free", function()
     local env, _, w = open({ { sender = "Gorvash", subject = "Mats", money = 15000, items = 2,
       attachments = { { "Linen Cloth", 20 }, { "Wool Cloth", 5 } } } }, 1, { settings = { keepFree = 2 }, free = 4 })
@@ -826,6 +856,56 @@ describe("Mailbox window: Collect", function()
     local text = w.lastRunText:GetText()
     assert.truthy(text:find("2 bag slots kept free. Gold keeps coming; 2 items stay in the mail", 1, true), text)
     assert.falsy(text:find("Bags full", 1, true))
+  end)
+
+  it("waits for the bags to show an item before taking the next, so it never takes past the slots kept free",
+    function()
+      local env, _, w = collect({ free = 4, settings = { keepFree = 2 }, mails = {
+        { sender = AH, subject = "Auction expired: Runecloth", items = 4,
+          attachments = { { "Runecloth", 20 }, { "Runecloth", 20 }, { "Runecloth", 20 }, { "Runecloth", 20 } } } } })
+      env.GetTime = function() return env.now end
+      env.lagBags = true
+      w.collectButton:Click()
+      env.runTimers(1)
+      assert.are.equal(1, #env.mailCalls, "the bags still say 4 free: wait for them")
+      env.bagsCatchUp()
+      env.runTimers(1)
+      assert.are.equal(2, #env.mailCalls)
+      env.bagsCatchUp()
+      runAll(env, w)
+      assert.are.equal(2, #env.mailCalls)
+      assert.are.equal(2, env.free)
+      assert.truthy(w.lastRunText:GetText():find("2 bag slots kept free", 1, true))
+    end)
+
+  it("waits for the inbox to show a take instead of giving up when the game is slow", function()
+    local env, _, w = collect()
+    env.GetTime = function() return env.now end
+    local queued = {}
+    local take = env.TakeInboxMoney
+    env.TakeInboxMoney = function(i)
+      env.mailCalls[#env.mailCalls + 1] = { "money", i }
+      queued[#queued + 1] = function() env.mailCalls[#env.mailCalls] = nil take(i) end
+    end
+    w.collectButton:Click()
+    env.runTimers(1)
+    assert.is_true(w.collector:running())
+    assert.are.equal(1, #env.mailCalls, "no second ask while the first is on its way")
+    env.TakeInboxMoney = take
+    table.remove(queued, 1)()
+    runAll(env, w)
+    assert.are.equal("done", w.collector.run.reason)
+    assert.truthy(w.lastRunText:GetText():find("Collected 1g 35s: 1 sold", 1, true))
+  end)
+
+  it("doesn't wait out a refused item: the refusal is the game's answer", function()
+    local env, _, w = collect()
+    env.GetTime = function() return env.now end
+    w.collectButton:Click()
+    w.collector.api:sentTake(true)
+    assert.is_false(w.collector.api:settled())
+    env.fire("MAIL_FAILED", 99)
+    assert.is_true(w.collector.api:settled())
   end)
 
   it("has a box for the bag slots to keep free, remembered per account", function()

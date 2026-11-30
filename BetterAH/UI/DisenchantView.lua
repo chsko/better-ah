@@ -14,11 +14,12 @@ DisenchantView.__index = DisenchantView
 DisenchantView.TABS = { { "values", "Values" }, { "targets", "Targets" }, { "snipe", "Snipe" },
   { "results", "Results" } }
 -- Laid out to fit beside the scroll bar (518 px): the names keep their room, the money columns give it up.
--- The target name already says its item types ("Armor, req. 21-25"), so the list has no column for them.
--- Cheapest and Profit now are the target's best listing right now (#246).
+-- The target name already says its item types ("Armor, ilvl 26-30"), so the list has no column for them.
+-- Cheapest and Profit now are the target's best listing right now (#246). Target profit, the profit the
+-- target asks for, sits right beside Profit now so the two compare at a glance (#283).
 DisenchantView.TARGET_COLUMNS = {
-  { "", 4, 18 }, { "Target", 26, 140, "LEFT" }, { "Worth", 168, 66 }, { "Profit", 236, 50 },
-  { "Max price", 288, 70 }, { "Cheapest", 360, 70 }, { "Profit now", 432, 82 },
+  { "", 4, 18 }, { "Target", 26, 140, "LEFT" }, { "Worth", 168, 64 }, { "Max price", 234, 68 },
+  { "Cheapest", 304, 68 }, { "Target profit", 374, 68 }, { "Profit now", 444, 70 },
 }
 -- Profit now's colour and row tint per Targets.best status: green the sniper buys it, yellow some profit
 -- but less than the target asks, red a loss.
@@ -27,9 +28,10 @@ DisenchantView.NOW_TINT = 0.12
 DisenchantView.INFO_RETRIES = 10 -- re-draws, a second apart, while item details for Profit now load
 local TAB_HEIGHT = 28 -- the tab row above each tab's own panel
 
+-- Bands are item level, which is all a green's disenchant depends on; the band detail names the usual
+-- required level (#283).
 DisenchantView.COLUMNS = {
-  { "Item level", 4, 90 }, { "Required level", 100, 80, "LEFT" }, { "Armor", 185, 115 }, { "Weapon", 305, 115 },
-  { "Oldest price", 425, 110 },
+  { "Item level", 4, 90 }, { "Armor", 100, 155 }, { "Weapon", 260, 155 }, { "Oldest price", 420, 115 },
 }
 
 -- The view's settings, saved in BetterAHDB.disenchant. The Arcane Salvager is on unless turned off.
@@ -168,11 +170,20 @@ function DisenchantView.targetWorth(target, row)
   return worth, missing == true
 end
 
--- A target's name: its types and the band's usual required level, like "Armor, req. 21-25".
+-- A target's name: its types and its item level band, like "Armor, ilvl 26-30" (#283). The band is item
+-- level; the usual required level is in the row's tooltip and the band drop-down.
 function DisenchantView.targetName(target, row)
   local band = row and row.band
   if not band then return ns.Targets.typesText(target) end
-  return ns.Targets.typesText(target) .. ", req. " .. range(band.required.min, band.required.max, band.max)
+  return ns.Targets.typesText(target) .. ", ilvl " .. range(band.min, band.max)
+end
+
+-- Target profit's cell (#283): the profit the target asks of one green, in gold so it compares with Profit
+-- now. A percent profit without a worth to take it of stays a percent.
+function DisenchantView.targetProfitText(target, worth)
+  local p = target.profit or {}
+  if p.kind == "percent" and not worth then return ns.Targets.profitText(target) end
+  return ns.Money.format(ns.Targets.profitOf(target, worth or 0))
 end
 
 -- The saved snapshots of material prices (ValueHistory), per market.
@@ -289,8 +300,8 @@ function DisenchantView:buildValues(p, width)
   note:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -32 - (#ns.Disenchant.greenBands() + 1) * 18 - 8)
   note:SetWidth(width - 8)
   note:SetJustifyH("LEFT")
-  note:SetText("One green's value disenchanted, after the 5% cut. Required level is usually 5 below item "
-    .. "level. * A material has no price yet.")
+  note:SetText("One green's value disenchanted, after the 5% cut, by item level. * A material has no "
+    .. "price yet.")
   self.note = note
 end
 
@@ -599,7 +610,7 @@ function DisenchantView:buildEditors()
       return t and t.band
     end,
     set = function(min) self:setBand(min) end, empty = "-", title = "Level band",
-    tip = "The required level and item level of the greens this target snipes." })
+    tip = "The item level of the greens this target snipes, and the required level they usually have." })
   self.bandDrop:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -139)
 
   label("Profit you want", -168)
@@ -739,12 +750,12 @@ function DisenchantView:setType(id, on)
   self:render()
 end
 
--- The level band drop-down's entries: { band.min, "Req. 21-25, ilvl 21-25" } per green band.
+-- The level band drop-down's entries: { band.min, "ilvl 26-30 (req. 21-25)" } per green band.
 function DisenchantView.bandOptions()
   local out = {}
   for _, band in ipairs(ns.Disenchant.greenBands()) do
-    out[#out + 1] = { band.min, string.format("Req. %s, ilvl %s",
-      range(band.required.min, band.required.max, band.max), range(band.min, band.max)) }
+    out[#out + 1] = { band.min, string.format("ilvl %s (req. %s)", range(band.min, band.max),
+      range(band.required.min, band.required.max, band.max)) }
   end
   return out
 end
@@ -897,10 +908,9 @@ function DisenchantView:renderValues(key, opts)
     local row = self.list[r]
     if row then
       cells[1]:SetText(range(row.band.min, row.band.max))
-      cells[2]:SetText(range(row.band.required.min, row.band.required.max, row.band.max))
-      cells[3]:SetText(DisenchantView.cellText(row.armor))
-      cells[4]:SetText(DisenchantView.cellText(row.weapon))
-      cells[5]:SetText(DisenchantView.ageText(row, self.today))
+      cells[2]:SetText(DisenchantView.cellText(row.armor))
+      cells[3]:SetText(DisenchantView.cellText(row.weapon))
+      cells[4]:SetText(DisenchantView.ageText(row, self.today))
       cells.button:Show()
       if row.band.min == self.selected then chosen = row end
     else
@@ -934,6 +944,14 @@ end
 function DisenchantView.nowText(now)
   if now.best then return DisenchantView.signedMoney(now.best.profit) end
   return now.loading and "..." or "-"
+end
+
+-- The tooltip's line for Target profit (#283): "Target profit: 19s (20% of worth)", or "Target profit: 30s".
+function DisenchantView.targetProfitLine(target, worth)
+  local text = "Target profit: " .. DisenchantView.targetProfitText(target, worth)
+  local p = target.profit or {}
+  if p.kind == "percent" and worth then text = text .. " (" .. tostring(p.amount or 0) .. "% of worth)" end
+  return text
 end
 
 -- The editor's line for the best listing right now.
@@ -1086,13 +1104,19 @@ function DisenchantView:showNowTip(owner, index)
     if b.status == "buy" then
       verdict = string.format("%s profit: the sniper buys it", money(b.profit))
     elseif b.status == "short" then
-      verdict = string.format("%s profit, under your %s", money(b.profit), ns.Targets.profitText(t))
+      verdict = string.format("%s profit, under your target profit", money(b.profit))
     else
       verdict = string.format("%s: costs more than it's worth", DisenchantView.signedMoney(b.profit))
     end
     tip:AddLine(verdict, c[1], c[2], c[3])
   else
     tip:AddLine(now.loading and "Loading item details..." or "Nothing listed that this target takes.", 1, 1, 1)
+  end
+  tip:AddLine(DisenchantView.targetProfitLine(t, DisenchantView.targetWorth(t, row)), 1, 1, 1)
+  if row and row.band then
+    local band = row.band
+    tip:AddLine(string.format("Item level %s, usually required level %s", range(band.min, band.max),
+      range(band.required.min, band.required.max, band.max)), 0.62, 0.62, 0.62)
   end
   local clock = self.addon.auctionAPI and self.addon.auctionAPI:now()
   if now.source == "check" then
@@ -1123,9 +1147,9 @@ function DisenchantView:renderTargets()
       local now = self:targetNow(t, row)
       cells[2]:SetText(DisenchantView.targetName(t, row))
       cells[3]:SetText(worth and (money(worth) .. (missing and " *" or "")) or "-")
-      cells[4]:SetText(ns.Targets.profitText(t))
-      cells[5]:SetText(max and money(max) or "-")
-      cells[6]:SetText(now.best and money(now.best.price) or "-")
+      cells[4]:SetText(max and money(max) or "-")
+      cells[5]:SetText(now.best and money(now.best.price) or "-")
+      cells[6]:SetText(DisenchantView.targetProfitText(t, worth))
       cells[7]:SetText(DisenchantView.nowText(now))
       local color = now.best and DisenchantView.NOW_COLORS[now.best.status]
       if color then cells[7]:SetTextColor(color[1], color[2], color[3]) else cells[7]:SetTextColor(0.62, 0.62, 0.62) end

@@ -7,7 +7,8 @@ local Browse = {}
 
 -- Cheapest first (Enum.AuctionHouseSortOrder.Price), so a search cut off at the page limit still shows
 -- the cheapest items. The view sorts the rows again by whatever column the player picks.
-Browse.PRICE_SORT = { { sortOrder = 0, reverseSort = false } }
+-- Price, then Name: with Price alone Forever answered in no price order (#297).
+Browse.PRICE_SORT = { { sortOrder = 0, reverseSort = false }, { sortOrder = 1, reverseSort = false } }
 
 -- The highest level a level box takes; Forever's cap is 60, but the client's own boxes allow more.
 Browse.MAX_LEVEL = 999

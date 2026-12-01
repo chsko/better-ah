@@ -8,7 +8,8 @@ ns = ns or {}
 local Sniper = {}
 
 Sniper.UNCOMMON_FILTER = 8 -- Enum.AuctionHouseFilter.UncommonQuality
-Sniper.PRICE_SORT = { { sortOrder = 0, reverseSort = false } } -- Enum.AuctionHouseSortOrder.Price
+-- Price, then Name (Enum.AuctionHouseSortOrder 0, 1): with Price alone Forever answered in no price order (#297).
+Sniper.PRICE_SORT = { { sortOrder = 0, reverseSort = false }, { sortOrder = 1, reverseSort = false } }
 Sniper.LOOKUPS_PER_ROUND = 4 -- item searches after each browse, cheapest first (searches: 100 a minute)
 Sniper.LOG_LINES = 50
 

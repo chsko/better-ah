@@ -15,7 +15,8 @@ describe("Browse", function()
       assert.equal(0, q.maxLevel)
       assert.same({}, q.filters)
       assert.same({}, q.itemClassFilters)
-      assert.same({ { sortOrder = 0, reverseSort = false } }, q.sorts, "cheapest first from the server")
+      assert.same({ { sortOrder = 0, reverseSort = false }, { sortOrder = 1, reverseSort = false } }, q.sorts,
+        "cheapest first from the server, then by name (#297)")
     end)
 
     it("searches an item link's name", function()

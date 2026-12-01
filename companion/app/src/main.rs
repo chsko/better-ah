@@ -131,9 +131,12 @@ impl Collect {
         let base = format!("/data/wow/ruleset/{}/auctions/{}", self.ruleset, self.house);
         let house = api.dynamic(&base)?;
         let commodities = api.dynamic(&format!("{base}/commodities"))?;
-        let exported_at = house
-            .modified
-            .ok_or("the house export has no Last-Modified header; can't tell exports apart")?;
+        let exported_at = house.modified.ok_or_else(|| match &house.modified_raw {
+            Some(raw) => format!(
+                "the house export's Last-Modified header {raw:?} can't be parsed; can't tell exports apart"
+            ),
+            None => "the house export has no Last-Modified header; can't tell exports apart".into(),
+        })?;
         let commodities_at = commodities.modified.unwrap_or(exported_at);
         let next = Snapshot::from_api(exported_at, commodities_at, &house.body, &commodities.body);
         println!(
@@ -286,6 +289,8 @@ struct Api {
 struct Fetched {
     body: Value,
     modified: Option<i64>,
+    /// The raw `Last-Modified` header, for the error when it can't be parsed.
+    modified_raw: Option<String>,
 }
 
 impl Api {
@@ -338,17 +343,19 @@ impl Api {
         let resp = self
             .get(path, &format!("dynamic-forever-{}", self.region))
             .map_err(|e| format!("GET {path}: {}", status_only(&e)))?;
-        let modified = resp
-            .header("Last-Modified")
-            .and_then(|h| httpdate::parse_http_date(h).ok())
-            .map(system_to_unix);
+        let modified_raw = resp.header("Last-Modified").map(str::to_string);
+        let modified = modified_raw.as_deref().and_then(parse_last_modified);
         println!(
             "fetched path={path} last_modified=\"{}\"",
-            resp.header("Last-Modified").unwrap_or("none")
+            modified_raw.as_deref().unwrap_or("none")
         );
         let body: Value = serde_json::from_reader(resp.into_reader())
             .map_err(|e| format!("parse {path}: {e}"))?;
-        Ok(Fetched { body, modified })
+        Ok(Fetched {
+            body,
+            modified,
+            modified_raw,
+        })
     }
 
     /// The item's name, `None` if no static namespace in `NAME_NAMESPACES` has it (404).
@@ -426,6 +433,25 @@ fn unix_to_system(t: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(t).unwrap_or(0))
 }
 
+/// A `Last-Modified` header as Unix seconds. Blizzard writes the day of month without a
+/// leading zero ("Tue, 1 Dec 2026 07:21:50 GMT"), which strict IMF-fixdate parsing rejects,
+/// so a one-digit day is padded first (#299).
+fn parse_last_modified(header: &str) -> Option<i64> {
+    let header = header.trim();
+    let padded;
+    let text = match header.split_once(", ") {
+        Some((weekday, rest))
+            if rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && rest.as_bytes().get(1) == Some(&b' ') =>
+        {
+            padded = format!("{weekday}, 0{rest}");
+            padded.as_str()
+        }
+        _ => header,
+    };
+    httpdate::parse_http_date(text).ok().map(system_to_unix)
+}
+
 fn system_to_unix(t: SystemTime) -> i64 {
     t.duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
@@ -434,3 +460,45 @@ fn system_to_unix(t: SystemTime) -> i64 {
 
 /// The sell times page (#219). It only shows the published JSON; all numbers come from `core`.
 const INDEX_HTML: &str = include_str!("../site/index.html");
+
+#[cfg(test)]
+mod tests {
+    use super::parse_last_modified;
+
+    #[test]
+    fn last_modified_with_two_digit_day() {
+        assert_eq!(
+            parse_last_modified("Mon, 30 Nov 2026 23:21:50 GMT"),
+            Some(1_796_080_910)
+        );
+    }
+
+    #[test]
+    fn last_modified_with_one_digit_day() {
+        // Blizzard's own format on the 1st-9th of the month (#299).
+        assert_eq!(
+            parse_last_modified("Tue, 1 Dec 2026 07:21:50 GMT"),
+            Some(1_796_109_710)
+        );
+    }
+
+    #[test]
+    fn last_modified_other_http_date_forms_pass_through() {
+        // The padding must leave asctime and RFC 850 dates alone.
+        assert_eq!(
+            parse_last_modified("Tue Dec  1 07:21:50 2026"),
+            Some(1_796_109_710)
+        );
+        assert_eq!(
+            parse_last_modified("Tuesday, 01-Dec-26 07:21:50 GMT"),
+            Some(1_796_109_710)
+        );
+    }
+
+    #[test]
+    fn last_modified_garbage_is_none() {
+        assert_eq!(parse_last_modified("yesterday"), None);
+        assert_eq!(parse_last_modified("Tue, 1 Foo 2026 07:21:50 GMT"), None);
+        assert_eq!(parse_last_modified(""), None);
+    }
+}

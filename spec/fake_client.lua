@@ -398,7 +398,9 @@ function M.new(opts)
   -- The player and their containers. env.containers[bag] is an array of slots, each nil (empty) or
   -- { itemID, count, name }. env.owned is the player's auctions: { itemID, quantity, status }.
   env.playerName = "Thrall"
-  env.UnitName = function() return env.playerName end
+  -- Forever names are a first name and a surname (env.playerSurname, nil for none).
+  env.UnitName = function() return env.playerName, env.playerSurname end
+  env.UnitNameUnmodified = function() return env.playerName, env.playerSurname end
   env.guid = "Player-6841-0A1B2C3D"
   env.UnitGUID = function() return env.guid end
   env.containers = { [0] = {} }

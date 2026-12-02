@@ -61,9 +61,22 @@ function MailRulesPanel:saved()
   return settings.rules
 end
 
+-- This character's first and full name ("Grog", "Grog Warmane", #303), so a rule to yourself is caught by either.
 function MailRulesPanel:me()
-  local env = self.env
-  return env.UnitName and env.UnitName("player") or nil
+  local env, tracker = self.env, ns.CharacterTracker
+  local names = {}
+  local first = env.UnitName and env.UnitName("player")
+  if type(first) == "string" and first ~= "" then names[#names + 1] = first end
+  local full = tracker and tracker.fullName(env)
+  if full and full ~= first then names[#names + 1] = full end
+  return names
+end
+
+-- Options for checking and planning rules: who you are, and the full name a recipient goes to (#303). Rules are
+-- shared by the account's servers, so a saved first name is resolved here, on this server, never rewritten.
+function MailRulesPanel:opts()
+  local panel = self.window.sendPanel
+  return { me = self:me(), resolve = panel and panel.resolver and panel:resolver() or nil }
 end
 
 function MailRulesPanel:build(parent, width, height)
@@ -281,7 +294,7 @@ end
 function MailRulesPanel:save()
   local d = self.draft
   if not d then return end
-  local list, opts = self:list(), { me = self:me() }
+  local list, opts = self:list(), self:opts()
   local ok, why
   if self.editing then ok, why = list:update(self.editing, d, opts) else ok, why = list:add(d, opts) end
   if not ok then
@@ -320,7 +333,7 @@ function MailRulesPanel:clickSendAll()
     self.message = MailRulesPanel.COLLECTING
   elseif (panel and panel.sending) or #self.api:sendItems() > 0 then
     self.message = MailRulesPanel.MAIL_BUSY
-  elseif not sender:start(self:saved(), { me = self:me() }) then
+  elseif not sender:start(self:saved(), self:opts()) then
     self.message = MailRulesPanel.NOTHING
   end
   self.window:render()
@@ -354,8 +367,8 @@ end
 
 function MailRulesPanel:render()
   if not self.frame then return end
-  local SendRules, rules = ns.SendRules, self:saved()
-  local plan = SendRules.plan(rules, self.api:bagStacks(), { me = self:me() })
+  local SendRules, rules, opts = ns.SendRules, self:saved(), self:opts()
+  local plan = SendRules.plan(rules, self.api:bagStacks(), opts)
   self.plan = plan
   local max = math.max(0, #rules - MailRulesPanel.ROWS)
   if self.offset > max then self.offset = max end
@@ -364,7 +377,8 @@ function MailRulesPanel:render()
     local rule = rules[index]
     row.button:SetShown(rule ~= nil)
     if row.button.selectedTexture then row.button.selectedTexture:SetShown(rule ~= nil and self.editing == index) end
-    local cells = rule and { SendRules.label(rule), SendRules.kindLabel(rule), rule.to or "",
+    local to = rule and (opts.resolve and opts.resolve(rule.to) or rule.to) or ""
+    local cells = rule and { SendRules.label(rule), SendRules.kindLabel(rule), to,
       rule.keep and tostring(rule.keep) or "0", SendRules.sendsText(plan.byRule[index]) } or {}
     for c = 1, #MailRulesPanel.COLUMNS do row[c]:SetText(cells[c] or "") end
   end

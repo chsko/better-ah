@@ -203,13 +203,28 @@ function MailSendPanel:shown()
   return self.frame and self.frame:IsShown() and self.window.frame and self.window.frame:IsShown()
 end
 
+-- This character's server ID, from its GUID ("Player-6841-..."), or nil.
+function MailSendPanel:server()
+  local env = self.env
+  local guid = env.UnitGUID and env.UnitGUID("player")
+  return type(guid) == "string" and guid:match("^Player%-(%d+)%-") or nil
+end
+
+function MailSendPanel:characters()
+  local chars = self.window.addon.characters
+  return chars and chars:characters() or {}
+end
+
 function MailSendPanel:recipients()
-  local env, chars = self.env, self.window.addon.characters
+  local env = self.env
   local me = env.UnitName and env.UnitName("player")
   local faction = env.UnitFactionGroup and env.UnitFactionGroup("player")
-  local guid = env.UnitGUID and env.UnitGUID("player")
-  local server = type(guid) == "string" and guid:match("^Player%-(%d+)%-") or nil
-  return ns.MailSend.recipients(chars and chars:characters() or {}, me, faction, server)
+  return ns.MailSend.recipients(self:characters(), me, faction, self:server())
+end
+
+-- resolve(to): the name a mail to `to` goes to: one of your characters' first names becomes its full name (#303).
+function MailSendPanel:resolver()
+  return ns.MailSend.resolver(self:characters(), self:server())
 end
 
 -- A changed recipient is a new mail, no longer a reply.
@@ -286,7 +301,9 @@ function MailSendPanel:send()
     return self:render()
   end
   if self:sendingAll() then return end
-  local mail, why = ns.MailSend.check(self.draft, self.items or api:sendItems(),
+  -- Forever's mail needs the full name: "Grog" typed for your own Grog Warmane goes to Grog Warmane (#303).
+  local draft = setmetatable({ to = self:resolver()(self.draft.to) }, { __index = self.draft })
+  local mail, why = ns.MailSend.check(draft, self.items or api:sendItems(),
     { codEnabled = api:codEnabled(), money = api:playerMoney(), postage = api:postage() })
   if not mail then
     self.message = "|cffff6060" .. why .. "|r"

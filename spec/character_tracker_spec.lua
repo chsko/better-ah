@@ -27,6 +27,19 @@ describe("CharacterTracker", function()
     assert.is_nil(ns.CharacterTracker.characterKey(env), "never stored twice, under the bare name too")
   end)
 
+  it("records the character's full name with its surname, for mail (#303)", function()
+    local env, _, ns = setup()
+    env.playerSurname = "Warmane"
+    env.fire("PLAYER_ENTERING_WORLD")
+    local c = ns.characters:characters()[1]
+    assert.same({ "Thrall", "Thrall Warmane" }, { c.name, c.full })
+    assert.equal("Thrall Warmane", ns.CharacterTracker.fullName(env))
+    env.Constants = { CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = "_" } }
+    assert.equal("Thrall_Warmane", ns.CharacterTracker.fullName(env), "the game's own separator when it has one")
+    env.playerSurname = nil
+    assert.equal("Thrall", ns.CharacterTracker.fullName(env), "no surname: the first name is the full name")
+  end)
+
   it("records the bags when the player logs in and whenever they change", function()
     local env, _, ns = setup()
     env.containers[0] = slots({ itemID = 2589, count = 20, name = "Linen Cloth" }, false,

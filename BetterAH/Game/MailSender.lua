@@ -51,7 +51,8 @@ function MailSender:plan()
   return ns.SendRules.plan(self.rules, self.api:bagStacks(), self.opts)
 end
 
--- rules: the saved send rules. opts: { me }. Returns the run, or nil when there is nothing to send.
+-- rules: the saved send rules. opts: { me, resolve } (SendRules.plan).
+-- Returns the run, or nil when there is nothing to send.
 function MailSender:start(rules, opts)
   if self:running() then return nil end
   -- A copy: a rule changed while the run goes doesn't change where its mails go.

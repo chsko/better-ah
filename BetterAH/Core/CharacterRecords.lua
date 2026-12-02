@@ -2,7 +2,8 @@
 -- Pure: the character tracker (Game/CharacterTracker.lua) reads the game and hands plain counts in.
 --
 -- Stored in BetterAHDB.characters as
---   chars[key] = { name, faction, bags = { [item] = count }, bank = {...}, auctions = {...},
+--   chars[key] = { name, full (with surname, for mail; #303), faction,
+--                  bags = { [item] = count }, bank = {...}, auctions = {...},
 --                  seen = { bags = time, bank = time, auctions = time } }
 --   names[item] = item name (shared by all characters)
 local _, ns = ...
@@ -55,11 +56,12 @@ function CharacterRecords:setPlace(key, place, items, time)
   return true
 end
 
--- Characters sorted by name: { key, name, faction, seen = { bags, bank, auctions } }.
+-- Characters sorted by name: { key, name, full, faction, seen = { bags, bank, auctions } }. full is nil until
+-- the character logs in with this version (#303).
 function CharacterRecords:characters()
   local out = {}
   for key, c in pairs(self.store.chars) do
-    out[#out + 1] = { key = key, name = c.name or key, faction = c.faction, seen = c.seen }
+    out[#out + 1] = { key = key, name = c.name or key, full = c.full, faction = c.faction, seen = c.seen }
   end
   table.sort(out, function(a, b)
     if a.name ~= b.name then return a.name < b.name end

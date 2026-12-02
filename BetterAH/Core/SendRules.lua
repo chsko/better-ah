@@ -120,12 +120,20 @@ function SendRules.kindLabel(rule)
   return KIND_LABELS[rule.match] or "?"
 end
 
+-- b may be one name or a list of them (your first and full name, #303).
 local function sameName(a, b)
+  if type(b) == "table" then
+    for _, name in ipairs(b) do
+      if sameName(a, name) then return true end
+    end
+    return false
+  end
   return a and b and trim(a):lower() == trim(b):lower()
 end
 
 -- A rule as typed in the editor, cleaned up: { match, itemID and name | group | type, to, keep }, or nil and why.
--- rules: the saved list, so a rule can't match what another one already does. opts: { me, editing (index) }.
+-- rules: the saved list, so a rule can't match what another one already does. opts: { me, editing (index),
+-- resolve (to -> the full name it is sent to, #303; the rule saves that) }.
 function SendRules.check(rule, rules, opts)
   opts = opts or {}
   local out = { match = rule.match }
@@ -139,6 +147,7 @@ function SendRules.check(rule, rules, opts)
     return nil, SendRules.NO_ITEM
   end
   out.to = trim(rule.to)
+  if out.to ~= "" and opts.resolve then out.to = trim(opts.resolve(out.to)) end
   if out.to == "" then return nil, SendRules.NO_RECIPIENT end
   if sameName(out.to, opts.me) then return nil, SendRules.TO_SELF end
   local keep = trim(rule.keep)
@@ -189,7 +198,8 @@ function SendRules:remove(index)
 end
 
 -- What Send all would send now. rules: the saved list. bags: { bag, slot, itemID, count, name, classID, subclassID,
--- quality, level, equip } per stack, soulbound and locked stacks left out. opts: { me }.
+-- quality, level, equip } per stack, soulbound and locked stacks left out. opts: { me (a name or a list of names),
+-- resolve (to -> the name the mail goes to, #303) }.
 -- Returns { mails = { { to, items = { stack + to }, money = 0, cod = 0 } }, byRule = { index -> { have, sends } },
 -- items (count sent), attachments, recipients, postage }. Whole stacks only: a rule keeping 20 of an item sends
 -- the biggest stacks that leave at least 20 behind.
@@ -210,14 +220,21 @@ function SendRules.plan(rules, bags, opts)
     end
   end
   local p = { mails = {}, byRule = {}, items = 0, attachments = 0, recipients = 0, postage = 0 }
-  for i, rule in ipairs(rules) do p.byRule[i] = { have = 0, sends = 0, toMe = sameName(rule.to, opts.me) or nil } end
+  local function recipient(to)
+    to = trim(to)
+    if to ~= "" and opts.resolve then to = trim(opts.resolve(to)) end
+    return to
+  end
+  for i, rule in ipairs(rules) do
+    p.byRule[i] = { have = 0, sends = 0, toMe = sameName(recipient(rule.to), opts.me) or nil }
+  end
   local perTo, toOrder = {}, {}
   for _, entry in ipairs(order) do
     local rule, index = SendRules.ruleFor(rules, entry.item)
     if rule then
       local r = p.byRule[index]
       r.have = r.have + entry.have
-      local to = trim(rule.to)
+      local to = recipient(rule.to)
       if to ~= "" and not sameName(to, opts.me) then
         local budget = entry.have - (tonumber(rule.keep) or 0)
         local stacks = {}

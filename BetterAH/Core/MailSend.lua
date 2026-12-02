@@ -16,9 +16,10 @@ MailSend.COD_OFF = "COD mail is turned off on this realm."
 MailSend.COD_TOO_MUCH = "A COD can be at most 10000g."
 MailSend.NOT_ENOUGH = "You don't have enough gold for this mail and its postage."
 
--- Your other characters on this server and faction, by name, for the To list. characters:
--- CharacterRecords:characters(), keyed "Name-serverID". server: this character's server ID; without it the list
--- is empty, as a bare name on another server would be a stranger's.
+-- Your other characters on this server and faction, for the To list: by full name ("Grog Warmane", #303) once
+-- it is known, else by first name. characters: CharacterRecords:characters(), keyed "Name-serverID". me: this
+-- character's first name. server: this character's server ID; without it the list is empty, as a bare name on
+-- another server would be a stranger's.
 function MailSend.recipients(characters, me, faction, server)
   local out, seen = {}, {}
   if not server then return out end
@@ -26,13 +27,43 @@ function MailSend.recipients(characters, me, faction, server)
   for _, c in ipairs(characters or {}) do
     local name, key = c.name, tostring(c.key or "")
     local here = key:sub(-#suffix) == suffix
-    if here and name and name ~= "" and name ~= me and not seen[name] and (not faction or not c.faction
+    local label = (type(c.full) == "string" and c.full ~= "") and c.full or name
+    if here and name and name ~= "" and name ~= me and not seen[label] and (not faction or not c.faction
       or c.faction == faction) then
-      seen[name] = true
-      out[#out + 1] = name
+      seen[label] = true
+      out[#out + 1] = label
     end
   end
   return out
+end
+
+local function trim(s)
+  return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- resolve(to): the recipient the mail goes to (#303). Forever's mail needs a character's full name, so the
+-- first name of one of your characters on this server becomes its full name, any case; anything else comes
+-- back trimmed, as typed. A first name two of your characters share stays as typed.
+function MailSend.resolver(characters, server)
+  local full, count = {}, {}
+  if server then
+    local suffix = "-" .. tostring(server)
+    for _, c in ipairs(characters or {}) do
+      local key = tostring(c.key or "")
+      if key:sub(-#suffix) == suffix and type(c.name) == "string" and c.name ~= "" and type(c.full) == "string"
+        and c.full ~= "" then
+        local first = c.name:lower()
+        count[first] = (count[first] or 0) + 1
+        full[first] = c.full
+      end
+    end
+  end
+  return function(to)
+    to = trim(to)
+    local first = to:lower()
+    if count[first] == 1 then return full[first] end
+    return to
+  end
 end
 
 -- Like Blizzard's: a mail with no subject is named after its first item, "Runecloth (20)" for a stack.

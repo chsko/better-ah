@@ -835,7 +835,11 @@ function SnipeView:tick(run)
       self.session:lookedUp(c.itemKey, c.minPrice, self:now())
       api:auctions(c.itemKey, function(listings)
         if self.run ~= run then return end
-        if listings then self.session:sawListings(c.itemKey, listings) end
+        if listings then
+          self.session:sawListings(c.itemKey, listings)
+          -- Finds kept from an earlier lookup that this one no longer lists are gone (#304).
+          self.session:delisted(self:now(), c.itemKey, listings, SnipeView.GONE, self.buying)
+        end
         local found = false
         for _, l in ipairs(ns.Sniper.buys(listings, c.max)) do
           local auctionAPI = self.addon.auctionAPI
@@ -896,12 +900,14 @@ function SnipeView:freshFind(find)
   return not (api and api.fresh and find.itemKey) or api:fresh(find.itemKey)
 end
 
+SnipeView.GONE = "already gone (sold to someone else, or taken down)" -- why a read drops a find (#273, #304)
+
 SnipeView.READY_HOLD = 3 -- seconds checks wait after a read made the next buy ready (#273)
 
 -- Reads a stale find's item again (#273), one at a time and ahead of other searches, so the find can be
 -- bought. Checks wait meanwhile, and for READY_HOLD seconds after, so a browse doesn't make it stale again
--- before the click or notch. An auction the read no longer lists (and that a full read would have shown:
--- something at its price or dearer is listed) is written off; the item's other finds were in the read.
+-- before the click or notch. Auctions the read no longer lists (and that a full read would have shown:
+-- something at their price or dearer is listed) are written off, this find's and the item's others (#304).
 function SnipeView:freshen(find)
   if self.freshening or not self.running then return end
   local run, session = self.run, self.session
@@ -911,16 +917,13 @@ function SnipeView:freshen(find)
     if self.run ~= run or self.session ~= session then return end
     if listings then
       session:sawListings(find.itemKey, listings)
-      local listed, past = false, false
+      local listed = false
       for _, l in ipairs(listings) do
         if l.auctionID == find.auctionID then listed = true end
-        if (l.unit or 0) >= find.price then past = true end
       end
-      if not listed and past and session:next() == find then
-        session:missed(self:now(), find, "already gone (sold to someone else, or taken down)", "delisted")
-      elseif listed then
-        self.readyFor, self.readyAt = find.auctionID, self:fineTime()
-      end
+      -- Every waiting find of the item the read no longer lists goes, not just this one (#304).
+      session:delisted(self:now(), find.itemKey, listings, SnipeView.GONE, self.buying)
+      if listed then self.readyFor, self.readyAt = find.auctionID, self:fineTime() end
     end
     self:refresh()
   end, true)

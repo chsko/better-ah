@@ -34,10 +34,9 @@ DisenchantView.COLUMNS = {
   { "Item level", 4, 90 }, { "Armor", 100, 155 }, { "Weapon", 260, 155 }, { "Oldest price", 420, 115 },
 }
 
--- The view's settings, saved in BetterAHDB.disenchant. The Arcane Salvager is on unless turned off.
+-- The view's settings, saved in BetterAHDB.disenchant and shared with Settings (#301).
 function DisenchantView.options(addon)
-  local saved = addon and addon.disenchant
-  return { salvager = not (saved and saved.salvager == false) }
+  return ns.Disenchant.options(addon and addon.disenchant)
 end
 
 -- "26-30", or "61+" for the open-ended top band (open: that band's item level max).

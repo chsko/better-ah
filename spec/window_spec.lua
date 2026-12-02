@@ -615,7 +615,7 @@ describe("Window", function()
         "Greater Eternal Essence (20%, 1-2): 4s 0c",
         "Large Brilliant Shard (5%, 1): no price",
         "Materials without a price count as nothing. Scan to price them.",
-        "Counts an Arcane Salvager (set in Disenchant snipe).",
+        "Counts an Arcane Salvager (set in Settings).",
       }, "\n"), w.detailBody:GetText(), 1, true)
       ns.disenchant = { salvager = false }
       w:renderPrices()
@@ -2561,21 +2561,40 @@ describe("Window", function()
       env.openAuctionHouse()
       sidebarButton(w, "settings"):Click()
       local checks = w.settingsView.tooltipChecks
-      assert.equal(7, #checks)
-      assert.equal("Min buyout", checks[5].label:GetText())
-      assert.is_true(checks[7].points.TOPLEFT.y >= -308 + 24 + 6, "every part fits above the Mail group")
-      assert.equal("Best time to sell", checks[7].label:GetText())
+      assert.equal(8, #checks)
+      assert.equal("Disenchant materials", checks[3].label:GetText())
+      assert.equal("Min buyout", checks[6].label:GetText())
+      assert.is_true(checks[8].points.TOPLEFT.y >= -308 + 24 + 6, "every part fits above the Mail group")
+      assert.equal("Best time to sell", checks[8].label:GetText())
       assert.equal("Show Better AH prices on item tooltips", checks[1].label:GetText())
       for _, b in ipairs(checks) do assert.is_true(b:GetChecked()) end
-      checks[3]:Click()
+      checks[4]:Click()
       assert.same({ paid = false }, ns.tooltipSettings)
-      assert.is_false(checks[3]:GetChecked())
+      assert.is_false(checks[4]:GetChecked())
       checks[1]:Click()
       assert.is_false(checks[2]:IsEnabled(), "the parts wait while the block is off")
       assert.is_true(checks[1]:IsEnabled())
       checks[1]:Click()
-      checks[3]:Click()
+      checks[4]:Click()
       assert.same({}, ns.tooltipSettings, "back to everything on")
+    end)
+
+    it("counts the Arcane Salvager or not, the same setting as the Disenchant view's box (#301)", function()
+      local env, w, ns = setup()
+      ns.disenchant = {}
+      env.openAuctionHouse()
+      sidebarButton(w, "settings"):Click()
+      local b = w.settingsView.salvagerCheck
+      assert.equal("Count the Arcane Salvager", b.label:GetText())
+      assert.is_true(b:GetChecked(), "on to start with")
+      b:Click()
+      assert.is_false(ns.disenchant.salvager)
+      assert.is_false(b:GetChecked())
+      sidebarButton(w, "disenchant"):Click()
+      assert.is_false(w.disenchantView.salvagerButton:GetChecked(), "the Disenchant view shows the same setting")
+      w.disenchantView.salvagerButton:Click()
+      sidebarButton(w, "settings"):Click()
+      assert.is_true(b:GetChecked())
     end)
 
     it("turns the Mailbox window's replacement of Blizzard's mail frame off and on (#154)", function()

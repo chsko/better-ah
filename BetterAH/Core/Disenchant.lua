@@ -133,6 +133,12 @@ local NOT_GEAR = { [""] = true, INVTYPE_NON_EQUIP = true, INVTYPE_NON_EQUIP_IGNO
 Disenchant.SALVAGER_CHANCE = 0.5
 local EXTRA_KINDS = { dust = true, essence = true }
 
+-- The disenchant settings, saved in BetterAHDB.disenchant and shared by Snipe, the Disenchant view, tooltips
+-- and Settings (#301). The Arcane Salvager counts unless turned off.
+function Disenchant.options(saved)
+  return { salvager = not (type(saved) == "table" and saved.salvager == false) }
+end
+
 -- info: { id, quality, class = "armor"/"weapon" (or classID), level = item level, equip = equip slot }.
 -- opts: { salvager = true } adds the Arcane Salvager's extra material.
 -- Returns the band's materials as { id, name, chance, min, max, expected } or nil and why not.

@@ -203,3 +203,12 @@ describe("Disenchant", function()
     end)
   end)
 end)
+
+describe("Disenchant.options (#301)", function()
+  local Disenchant = helper.load("BetterAH/Core/Disenchant.lua").Disenchant
+  it("counts the Arcane Salvager unless it was turned off", function()
+    assert.same({ salvager = true }, Disenchant.options(nil))
+    assert.same({ salvager = true }, Disenchant.options({}))
+    assert.same({ salvager = false }, Disenchant.options({ salvager = false }))
+  end)
+end)

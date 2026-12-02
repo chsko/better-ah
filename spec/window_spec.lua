@@ -2358,6 +2358,26 @@ describe("Window", function()
         assert.equal(0, #env.bids)
       end)
 
+      it("writes off a stale find's whole gone batch with one read (#304)", function()
+        local env, _, _, s = snipeSetup()
+        table.insert(env.listings[5001], 1, { buyoutAmount = 900, auctionID = 76, itemLink = "[Ridgeback Bracers]" })
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        assert.matches("2 at this price", s.cardLabel:GetText())
+        -- Someone else bought both at 9s: the next read lists only the dearer ones.
+        table.remove(env.listings[5001], 1)
+        table.remove(env.listings[5001], 1)
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.matches("Missed %[Ridgeback Bracers%]: already gone %(sold to someone else, or taken down%)%. "
+          .. "1 more of the same item was gone too", s.logText:GetText())
+        assert.equal(0, #env.bids)
+        assert.equal(1, #s.session.finds, "only the dearer find, still listed, waits")
+        assert.equal(78, s.session:next().auctionID)
+        assert.matches("1 at this price", s.cardLabel:GetText())
+      end)
+
       it("finds greens when the auction house gives no item level in its keys", function()
         local env, _, _, s = snipeSetup()
         for _, r in ipairs(env.browseResults) do r.itemKey.itemLevel = 0 end

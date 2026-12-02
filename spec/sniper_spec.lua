@@ -341,6 +341,44 @@ describe("Sniper", function()
         "the dropped ones come back if they are still listed")
     end)
 
+    it("writes off every find of an item a new read no longer lists, in one line (#304)", function()
+      local s = Sniper.Session.new(nil, 100)
+      local key = { itemID = 5 }
+      for id = 1, 4 do s:add({ auctionID = id, name = "A", price = 3760, worth = 4329, itemKey = key }) end
+      s:add({ auctionID = 5, name = "A", price = 3900, worth = 4329, itemKey = { itemID = 5 } })
+      s:add({ auctionID = 6, name = "B", price = 3760, worth = 4329, itemKey = { itemID = 6 } })
+      local buying = s.finds[4]
+      -- The read lists auction 5 (and dearer ones), not 1-4: someone else bought the batch at 37s 60c.
+      local n = s:delisted(110, key, { { auctionID = 5, unit = 3900 }, { auctionID = 9, unit = 3849 } },
+        "already gone", buying)
+      assert.equal(3, n, "the one whose buy is out is left alone")
+      local left = {}
+      for _, f in ipairs(s.finds) do left[#left + 1] = f.auctionID end
+      table.sort(left)
+      assert.same({ buying.auctionID, 5, 6 }, left)
+      assert.equal(1, #s.saved.log, "one line for the lot")
+      assert.equal("missed", s.saved.log[1].kind)
+      assert.equal("already gone. 2 more of the same item were gone too", s.saved.log[1].note)
+      assert.is_false(s:add({ auctionID = 1, name = "A", price = 3760, worth = 4329, itemKey = key }),
+        "a gone auction doesn't come back")
+    end)
+
+    it("keeps finds a read of their item doesn't reach (#304)", function()
+      local s = Sniper.Session.new(nil, 100)
+      local key = { itemID = 5 }
+      s:add({ auctionID = 1, name = "A", price = 3760, worth = 4329, itemKey = key })
+      s:add({ auctionID = 2, name = "A", price = 3900, worth = 4329, itemKey = key })
+      -- Only the first page came back: nothing at or past 39s, so auction 2 may still be listed.
+      assert.equal(1, s:delisted(110, key, { { auctionID = 7, unit = 3800 } }, "already gone"))
+      assert.equal(2, s:next().auctionID)
+      assert.equal("already gone", s.saved.log[1].note)
+      assert.equal(0, s:delisted(111, key, {}, "already gone"), "an empty read says nothing")
+      -- A read that ends at 39s may have more at 39s on its next page.
+      assert.equal(0, s:delisted(112, key, { { auctionID = 8, unit = 3900 } }, "already gone"))
+      assert.equal(2, s:next().auctionID)
+      assert.equal(1, #s.saved.log)
+    end)
+
     it("logs one gone auction plainly when nothing else from its search waits", function()
       local s = Sniper.Session.new(nil, 100)
       local a = { auctionID = 1, name = "A", price = 900, worth = 1420, itemKey = { itemID = 5 } }

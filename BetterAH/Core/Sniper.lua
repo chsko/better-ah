@@ -489,6 +489,38 @@ function Session:missed(time, find, why, kind)
   return dropped
 end
 
+-- A new read of an item's auctions (listings as Sniper.buys takes them) that no longer lists a waiting
+-- find's auction: someone else bought it or it was taken down (#273). Every such find of the item goes at
+-- once and is written off (#304): a seller's batch bought out by someone else would otherwise leave the
+-- rest of it on Next buy, a read each. Only finds the read got past count (something dearer is
+-- listed): a read of the first page says nothing about dearer auctions, nor about others at the price it
+-- ends on. keep (optional): a find to leave alone, the one a buy is waiting on. Logs one line for the
+-- lot, with why. Returns how many went.
+function Session:delisted(time, key, listings, why, keep)
+  local text, listed, top = keyText(key), {}, nil
+  for _, l in ipairs(listings or {}) do
+    if l.auctionID then listed[l.auctionID] = true end
+    if l.unit and (not top or l.unit > top) then top = l.unit end
+  end
+  if not top then return 0 end
+  local gone = {}
+  for i = 1, #self.finds do
+    local f = self.finds[i]
+    if f ~= keep and f.itemKey and keyText(f.itemKey) == text and not listed[f.auctionID] and f.price < top then
+      gone[#gone + 1] = f
+    end
+  end
+  for _, f in ipairs(gone) do
+    drop(self, f.auctionID)
+    self.taken[f.auctionID] = math.huge
+  end
+  if #gone > 1 then
+    why = string.format("%s. %d more of the same item %s gone too", why, #gone - 1, #gone == 2 and "was" or "were")
+  end
+  if gone[1] then self:log(time, "missed", gone[1], why) end
+  return #gone
+end
+
 -- Drops the finds the targets no longer want (#206): a target deleted, unticked or edited while sniping
 -- must not leave its finds waiting to be bought. maxOf(find) gives the most to pay for a find under the
 -- targets as they are now, or nil when its target no longer runs. A find priced above that goes. A

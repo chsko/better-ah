@@ -49,6 +49,7 @@ function SettingsView:build(f, x, y, width, height)
   self.durationDrop:SetPoint("TOPLEFT", panel, "TOPLEFT", 150, -47)
 
   self:buildDebug(panel)
+  self:buildDisenchant(panel)
   self:buildTooltips(panel)
   self:buildMail(panel)
 
@@ -95,6 +96,43 @@ function SettingsView:buildDebug(panel)
   note:SetJustifyH("LEFT")
   note:SetText(SettingsView.DEBUG_NOTE)
   self.debugNote = note
+end
+
+-- Disenchanting (#301): the Arcane Salvager, right of Posting. The same setting as the Disenchant view's box
+-- (BetterAHDB.disenchant.salvager), so Snipe, disenchant values and tooltips always agree.
+SettingsView.DISENCHANT_LEFT = 310
+SettingsView.SALVAGER = { label = "Count the Arcane Salvager",
+  tip = "Its 50% chance of one extra dust or essence per disenchant. Used by Snipe, the Disenchant view and "
+    .. "tooltips." }
+
+function SettingsView:buildDisenchant(panel)
+  local env, left = self.env, SettingsView.DISENCHANT_LEFT
+  local group = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  group:SetPoint("TOPLEFT", panel, "TOPLEFT", left, -24)
+  group:SetText("Disenchanting")
+  self.disenchantGroupLabel = group
+  local b = env.CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+  b:SetSize(24, 24)
+  b:SetPoint("TOPLEFT", panel, "TOPLEFT", left + 4, -44)
+  b:SetScript("OnClick", function(c) self:setSalvager(c:GetChecked() and true or false) end)
+  ns.Window.tooltip(env, b, SettingsView.SALVAGER.label, SettingsView.SALVAGER.tip)
+  local label = b.Text
+  if not label then
+    label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    label:SetPoint("LEFT", b, "RIGHT", 2, 0)
+  end
+  label:SetText(SettingsView.SALVAGER.label)
+  if b.SetHitRectInsets then b:SetHitRectInsets(0, -170, 0, 0) end
+  b.label = label
+  self.salvagerCheck = b
+end
+
+-- Saved as the Disenchant view saves it: true or false.
+function SettingsView:setSalvager(on)
+  local addon = self.addon
+  addon.disenchant = addon.disenchant or {}
+  addon.disenchant.salvager = on
+  self:render()
 end
 
 -- Tooltips (#119): what Better AH adds to item tooltips, each part on unless turned off.
@@ -215,6 +253,9 @@ function SettingsView:render()
     if b.label and b.label.SetTextColor then
       if usable then b.label:SetTextColor(1, 1, 1) else b.label:SetTextColor(0.5, 0.5, 0.5) end
     end
+  end
+  if self.salvagerCheck then
+    self.salvagerCheck:SetChecked(ns.Disenchant.options(self.addon.disenchant).salvager)
   end
   if self.mailCheck then
     local mail = self.addon.mailSettings

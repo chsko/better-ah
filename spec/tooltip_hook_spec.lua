@@ -48,9 +48,28 @@ describe("TooltipHook", function()
     assert.equal("Better AH", lines[2])
     assert.equal("Market value | 4g 20s 0c", lines[3])
     assert.matches("^Disenchant value | ", lines[4])
-    assert.equal("You paid | 2g 10s 0c", lines[5])
-    assert.equal("Profit if sold | +1g 89s 0c", lines[6])
-    assert.matches("^Profit if disenchanted | ", lines[7])
+    assert.equal("   Soul Dust | 75% · 1-2", lines[5])
+    assert.equal("   Greater Astral Essence | 20% · 1-2", lines[6])
+    assert.equal("   Large Glimmering Shard | 5% · 1", lines[7])
+    assert.equal("   " .. ns.TooltipPrices.SALVAGER_LINE, lines[8])
+    assert.equal("You paid | 2g 10s 0c", lines[9])
+    assert.equal("Profit if sold | +1g 89s 0c", lines[10])
+    assert.matches("^Profit if disenchanted | ", lines[11])
+  end)
+
+  it("lists the disenchant materials with the shared Arcane Salvager setting, and without a price (#301)", function()
+    ns.disenchant = { salvager = false }
+    ns.TooltipHook.new(env, ns):onItem(tip)
+    assert.equal(ns.TooltipPrices.NO_PRICE, lines[3])
+    assert.equal("Disenchants into", lines[4], "a heading of their own without a disenchant value")
+    assert.equal("   Soul Dust | 75% · 1-2", lines[5])
+    assert.equal("   Large Glimmering Shard | 5% · 1", lines[7])
+    assert.is_nil(lines[8], "no Salvager line while it isn't counted")
+    lines = {}
+    ns.tooltipSettings = { materials = false }
+    ns.disenchant = {}
+    ns.TooltipHook.new(env, ns):onItem(tip)
+    assert.is_nil(lines[4], "the part turned off")
   end)
 
   it("says when an item has no price, and leaves comparison tooltips alone", function()
@@ -76,12 +95,32 @@ describe("TooltipHook", function()
     assert.same({}, lines)
   end)
 
-  it("skips a soulbound item with no price", function()
+  it("skips a soulbound item with no price that doesn't disenchant", function()
     env.C_Item.GetItemInfo = function()
-      return "Bound Thing", link, 2, 20, 15, "Armor", "Cloth", 1, "INVTYPE_CHEST", 0, 0, 4, 1, 1
+      return "Bound Thing", link, 1, 20, 15, "Armor", "Cloth", 1, "INVTYPE_CHEST", 0, 0, 4, 1, 1
     end
     ns.TooltipHook.new(env, ns):onItem(tip)
     assert.same({}, lines)
+  end)
+
+  it("shows a soulbound green's disenchant materials, without the no-price message (#301)", function()
+    env.C_Item.GetItemInfo = function()
+      return "Bound Thing", link, 2, 20, 15, "Armor", "Cloth", 1, "INVTYPE_CHEST", 0, 0, 4, 1, 1
+    end
+    ns.prices:importPrices("/Normal/Horde", env.now, { ["i:10940"] = { value = 1000 } })
+    ns.TooltipHook.new(env, ns):onItem(tip)
+    assert.equal("Better AH", lines[2])
+    assert.matches("^Disenchant value | ", lines[3])
+    assert.equal("   Strange Dust | 75% · 2-3", lines[4])
+  end)
+
+  it("draws the tooltip again when the Arcane Salvager is switched within the same second (#301)", function()
+    local hook = ns.TooltipHook.new(env, ns)
+    hook:onItem(tip)
+    assert.equal(8, #lines)
+    lines, ns.disenchant = {}, { salvager = false }
+    hook:onItem(tip)
+    assert.equal(7, #lines)
   end)
 
   it("draws the full block once an item that wasn't cached has loaded", function()

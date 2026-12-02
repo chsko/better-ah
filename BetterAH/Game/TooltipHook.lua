@@ -14,6 +14,11 @@ TooltipHook.SALES_DAYS = 7
 TooltipHook.TITLE_COLOR = { 0.38, 0.77, 1 }
 TooltipHook.LABEL_COLOR = { 0.91, 0.91, 0.91 }
 TooltipHook.DIM_COLOR = { 0.62, 0.62, 0.62 }
+-- Rows under the line above (disenchant materials, #301) start this far in.
+TooltipHook.INDENT = "   "
+function TooltipHook.indented(row, text)
+  return row.indent and (TooltipHook.INDENT .. text) or text
+end
 TooltipHook.DIM = "|cff9d9d9d"
 TooltipHook.GAIN = { 0.24, 0.88, 0.29 }
 TooltipHook.LOSS = { 1, 0.35, 0.29 }
@@ -95,13 +100,19 @@ function TooltipHook:gather(link, opts, main)
   local _, _, quality, level, _, _, _, maxStack, equip, _, _, classID, _, bindType = self:itemInfo(link)
   -- Not cached yet: draw what we have, but don't keep it (linesFor), so the next redraw gets the full block.
   item.loading = quality == nil
-  if not item.value and TooltipHook.UNSELLABLE[bindType] then return nil end
   item.stackable = (tonumber(maxStack) or 1) > 1
-  if opts.disenchant and quality and ns.Disenchant then
-    local deOpts = ns.DisenchantView and ns.DisenchantView.options(addon) or { salvager = true }
-    item.disenchant = ns.Disenchant.value({ id = id, quality = quality, classID = classID, level = level,
-      equip = equip }, priceOf, deOpts)
+  if (opts.disenchant or opts.materials) and quality and ns.Disenchant then
+    local deOpts = ns.Disenchant.options(addon.disenchant)
+    local info = { id = id, quality = quality, classID = classID, level = level, equip = equip }
+    if opts.disenchant then item.disenchant = ns.Disenchant.value(info, priceOf, deOpts) end
+    local yields = opts.materials and ns.Disenchant.yields(info, deOpts)
+    if yields then
+      item.materials = { mats = yields, salvager = deOpts.salvager and ns.Disenchant.salvagerAdds(yields) }
+    end
   end
+  -- Bound gear never sells: no "no price" message, and no block at all unless it disenchants (#301).
+  item.unsellable = not item.value and TooltipHook.UNSELLABLE[bindType] or nil
+  if item.unsellable and not (item.disenchant or item.materials) then return nil end
   -- Paid and profit only for the player's own copies: not on another seller's listing or a chat link.
   if opts.paid and addon.purchases and item.bags > 0 then
     item.paid = addon.purchases:paid("i:" .. id, suffix, item.bags)
@@ -115,19 +126,30 @@ function TooltipHook:draw(tooltip, out)
   tooltip:AddLine(out.title .. (out.note and (" " .. dim .. out.note .. "|r") or ""), t[1], t[2], t[3])
   if out.message then tooltip:AddLine(out.message, d[1], d[2], d[3], true) end
   for _, row in ipairs(out.rows) do
-    local text, c = row.text or self:moneyText(row.money), { 1, 1, 1 }
-    if row.dim then
-      c = TooltipHook.DIM_COLOR
-    elseif row.rating then
-      c = TooltipHook.RATING[row.rating] or c
-    elseif row.sign then
-      text = (row.money < 0 and "-" or "+") .. text
-      c = row.money < 0 and TooltipHook.LOSS or TooltipHook.GAIN
+    if row.line then
+      local c = row.dim and d or l
+      tooltip:AddLine(TooltipHook.indented(row, row.line), c[1], c[2], c[3])
+    else
+      self:drawRow(tooltip, row)
     end
-    tooltip:AddDoubleLine(row.label, text, l[1], l[2], l[3], c[1], c[2], c[3])
   end
   if out.hint then tooltip:AddLine(out.hint, d[1], d[2], d[3]) end
   tooltip:Show()
+end
+
+-- One label and value pair; an indented row (a disenchant material, #301) sits under the line above.
+function TooltipHook:drawRow(tooltip, row)
+  local l = TooltipHook.LABEL_COLOR
+  local text, c = row.text or self:moneyText(row.money), { 1, 1, 1 }
+  if row.dim then
+    c = TooltipHook.DIM_COLOR
+  elseif row.rating then
+    c = TooltipHook.RATING[row.rating] or c
+  elseif row.sign then
+    text = (row.money < 0 and "-" or "+") .. text
+    c = row.money < 0 and TooltipHook.LOSS or TooltipHook.GAIN
+  end
+  tooltip:AddDoubleLine(TooltipHook.indented(row, row.label), text, l[1], l[2], l[3], c[1], c[2], c[3])
 end
 
 -- Only the main tooltip and a clicked link's: the comparison tooltips would repeat the block.
@@ -142,7 +164,9 @@ function TooltipHook:linesFor(link, opts, main)
   local stamp = table.concat({ link, tostring(try(env.GetServerTime) or 0), tostring(main),
     tostring(try(env.IsShiftKeyDown) and true or false), tostring(self:bagCount(link)),
     tostring(prices and prices.version and prices:version(ns.AuctionAPI and ns.AuctionAPI.currentMarket(env))),
-    tostring(opts.show), tostring(opts.disenchant), tostring(opts.paid), tostring(opts.shift),
+    tostring(opts.show), tostring(opts.disenchant), tostring(opts.materials),
+    tostring(ns.Disenchant and ns.Disenchant.options(self.addon.disenchant).salvager),
+    tostring(opts.paid), tostring(opts.shift),
     tostring(opts.lowest), tostring(opts.sales), tostring(opts.sellTime) }, "\31")
   local cache = self.cache
   if cache and cache.stamp == stamp then return cache.out end

@@ -17,6 +17,8 @@ TooltipPrices.SETTINGS = {
     tip = "Add market value and more to the tooltip of any item." },
   { key = "disenchant", label = "Disenchant value", sub = true,
     tip = "What disenchanting a green, blue or purple brings, from its materials' market values." },
+  { key = "materials", label = "Disenchant materials", sub = true,
+    tip = "What the item disenchants into: each material's chance and how many drop, per disenchant." },
   { key = "paid", label = "What you paid, and profit", sub = true,
     tip = "Only for items bought through Better AH (Snipe or Browse). Profit is after the 5% auction house cut." },
   { key = "shift", label = "Hold Shift for bag totals", sub = true,
@@ -39,6 +41,22 @@ end
 
 function TooltipPrices.set(saved, key, on)
   if on == false then saved[key] = false else saved[key] = nil end
+end
+
+TooltipPrices.MATERIALS_TITLE = "Disenchants into"
+TooltipPrices.SALVAGER_LINE = "+ Arcane Salvager: 50% for 1 extra dust or essence"
+
+-- A chance as a percentage: whole when it is, else one decimal (Nexus Crystal's 0.5%).
+function TooltipPrices.percent(chance)
+  local p = chance * 100
+  if math.abs(p - math.floor(p + 0.5)) < 1e-9 then return string.format("%d%%", math.floor(p + 0.5)) end
+  return string.format("%.1f%%", p)
+end
+
+-- "75% · 1-2": a material's chance per disenchant and how many drop.
+function TooltipPrices.materialText(mat)
+  local count = mat.min == mat.max and tostring(mat.min) or (mat.min .. "-" .. mat.max)
+  return TooltipPrices.percent(mat.chance) .. " · " .. count
 end
 
 -- What selling brings after the auction house cut, in copper.
@@ -64,13 +82,16 @@ end
 --   now        the time, for how old the scan is
 --   sales      { sold, posted } over the past 7 days from Ledger:soldAndPosted, or nil
 --   sellTime   SellTimes.hint(...) for the item, or nil
+--   materials  { mats = { { name, chance, min, max } }, salvager = true when the Arcane Salvager is counted
+--              and adds to these } from Disenchant.yields, or nil when the item doesn't disenchant (#301)
+--   unsellable true for bound gear without a price: no "no price yet" message
 -- }
 -- opts: TooltipPrices.options(...).
 -- Returns nil when nothing should be added, else { title, note, message, rows, hint }: note is dim text
 -- after the title, message a dim line under it when the item has no market value, each row
 -- { label, money (copper, rounded), sign = true for a profit (shown with + or -) } or
--- { label, text, dim = true for "nothing there", rating = 0-3 to colour a sell time }, and
--- hint a dim line
+-- { label, text, dim = true for "nothing there", rating = 0-3 to colour a sell time, indent = true under
+-- the line above } or { line, dim = true } (one text across the tooltip), and hint a dim line
 -- at the end. note, message and hint may be nil.
 function TooltipPrices.lines(item, opts)
   opts = opts or TooltipPrices.options()
@@ -99,6 +120,17 @@ function TooltipPrices.lines(item, opts)
       rows[#rows + 1] = { label = "Min buyout" .. age, text = "none listed", dim = true }
     end
   end
+  -- What it disenchants into (#301): per disenchant, so the same while Shift is held.
+  local function materials()
+    local m = opts.materials and item.materials
+    if not (m and m.mats and #m.mats > 0) then return end
+    -- The rows sit under "Disenchant value"; without that line they get their own heading.
+    if not de then rows[#rows + 1] = { line = TooltipPrices.MATERIALS_TITLE } end
+    for _, mat in ipairs(m.mats) do
+      rows[#rows + 1] = { label = mat.name, text = TooltipPrices.materialText(mat), indent = true }
+    end
+    if m.salvager then rows[#rows + 1] = { line = TooltipPrices.SALVAGER_LINE, dim = true, indent = true } end
+  end
   -- Your own sale rate: only once there is something to say.
   local function sales()
     local s = opts.sales and item.sales
@@ -113,6 +145,7 @@ function TooltipPrices.lines(item, opts)
     lowest(bags)
     sales()
     if de then money("Disenchant value", de * bags) end
+    materials()
     if paid then
       local k = math.min(paid.units, bags)
       local part = k < bags and string.format(" (%d of %d)", k, bags) or ""
@@ -129,6 +162,7 @@ function TooltipPrices.lines(item, opts)
     lowest(1)
     sales()
     if de then money("Disenchant value", de) end
+    materials()
     if paid then
       money(paid.units > 1 and "You paid, average" or "You paid", paid.unit)
       if value then money("Profit if sold", TooltipPrices.afterCut(value) - paid.unit, true) end
@@ -144,7 +178,7 @@ function TooltipPrices.lines(item, opts)
     rows[#rows + 1] = { label = st.today and "Best this week" or "Best time", text = st.window }
     rows[#rows + 1] = { label = "", text = st.better .. " · " .. st.advice, dim = true }
   end
-  if not value then
+  if not value and not item.unsellable then
     out.message = TooltipPrices.NO_PRICE
   end
   return out

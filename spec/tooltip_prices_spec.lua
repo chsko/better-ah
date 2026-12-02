@@ -66,7 +66,7 @@ describe("TooltipPrices", function()
     local saved = {}
     TooltipPrices.set(saved, "paid", false)
     assert.same({ paid = false }, saved)
-    assert.same({ show = true, disenchant = true, paid = false, shift = true, lowest = true,
+    assert.same({ show = true, disenchant = true, materials = true, paid = false, shift = true, lowest = true,
       sales = true, sellTime = true }, TooltipPrices.options(saved))
     TooltipPrices.set(saved, "paid", true)
     assert.same({}, saved)
@@ -153,5 +153,82 @@ describe("TooltipPrices, your sales (#194)", function()
     assert.equal("3 sold, 0 posted", salesRow({ sold = 3, posted = 0 }))
     assert.is_nil(salesRow({ sold = 0, posted = 0 }))
     assert.is_nil(salesRow(nil))
+  end)
+end)
+
+describe("TooltipPrices, disenchant materials (#301)", function()
+  local TooltipPrices = helper.load("BetterAH/Core/TooltipPrices.lua").TooltipPrices
+  local on = TooltipPrices.options({})
+  local green = {
+    { name = "Vision Dust", chance = 0.75, min = 1, max = 2 },
+    { name = "Greater Mystic Essence", chance = 0.20, min = 1, max = 2 },
+    { name = "Large Glowing Shard", chance = 0.05, min = 1, max = 1 },
+  }
+
+  local function texts(out)
+    local list = {}
+    for i, r in ipairs(out.rows) do
+      list[i] = r.line or (r.label .. "=" .. (r.text or r.money))
+    end
+    return list
+  end
+
+  it("lists each material's chance and count under the disenchant value (mockup A)", function()
+    local out = TooltipPrices.lines({ value = 41000, disenchant = 29600, bags = 1,
+      materials = { mats = green, salvager = true } }, on)
+    assert.same({ "Market value=41000", "Disenchant value=29600", "Vision Dust=75% · 1-2",
+      "Greater Mystic Essence=20% · 1-2", "Large Glowing Shard=5% · 1",
+      "+ Arcane Salvager: 50% for 1 extra dust or essence" }, texts(out))
+    assert.is_true(out.rows[3].indent)
+    assert.is_true(out.rows[6].dim)
+  end)
+
+  it("leaves the Salvager line out when it isn't counted or adds nothing", function()
+    local out = TooltipPrices.lines({ value = 41000, disenchant = 22500, bags = 1,
+      materials = { mats = green, salvager = false } }, on)
+    assert.equal(5, #out.rows)
+    out = TooltipPrices.lines({ disenchant = 24000, materials = { mats = {
+      { name = "Large Glowing Shard", chance = 1, min = 1, max = 1 } } } }, on)
+    assert.same({ "Disenchant value=24000", "Large Glowing Shard=100% · 1" }, texts(out))
+  end)
+
+  it("shows small chances with a decimal", function()
+    local out = TooltipPrices.lines({ materials = { mats = {
+      { name = "Large Brilliant Shard", chance = 0.995, min = 1, max = 1 },
+      { name = "Nexus Crystal", chance = 0.005, min = 1, max = 1 } } } }, on)
+    assert.same({ "Disenchants into", "Large Brilliant Shard=99.5% · 1", "Nexus Crystal=0.5% · 1" }, texts(out))
+  end)
+
+  it("lists the materials while Shift is held too, per disenchant, before the profits", function()
+    local out = TooltipPrices.lines({ value = 41000, disenchant = 29600, bags = 3, shift = true,
+      paid = { unit = 20000, units = 3 }, materials = { mats = green } }, on)
+    local list = texts(out)
+    assert.equal("Disenchant value=88800", list[2])
+    assert.equal("Vision Dust=75% · 1-2", list[3])
+    assert.equal("You paid=60000", list[6])
+  end)
+
+  it("follows its own setting, apart from the disenchant value", function()
+    local item = { value = 41000, disenchant = 29600, materials = { mats = green, salvager = true } }
+    local out = TooltipPrices.lines(item, TooltipPrices.options({ materials = false }))
+    assert.same({ "Market value=41000", "Disenchant value=29600" }, texts(out))
+    out = TooltipPrices.lines(item, TooltipPrices.options({ disenchant = false }))
+    assert.equal("Vision Dust=75% · 1-2", texts(out)[3])
+  end)
+end)
+
+describe("TooltipPrices, disenchant materials without a disenchant value (#301)", function()
+  local TooltipPrices = helper.load("BetterAH/Core/TooltipPrices.lua").TooltipPrices
+  local mats = { { name = "Large Glowing Shard", chance = 1, min = 1, max = 1 } }
+
+  it("gives the materials their own heading, and leaves out the no-price message for bound gear", function()
+    local out = TooltipPrices.lines({ unsellable = true, materials = { mats = mats } }, TooltipPrices.options({}))
+    assert.is_nil(out.message)
+    assert.equal("Disenchants into", out.rows[1].line)
+    assert.is_nil(out.rows[1].indent)
+    assert.equal("Large Glowing Shard", out.rows[2].label)
+    out = TooltipPrices.lines({ value = 500, materials = { mats = mats } },
+      TooltipPrices.options({ disenchant = false }))
+    assert.equal("Disenchants into", out.rows[2].line, "under Market value, not indented below it")
   end)
 end)

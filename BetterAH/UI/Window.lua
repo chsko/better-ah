@@ -722,7 +722,7 @@ function Window:renderDetail(items, now)
     end, opts)
     text = text .. "\n\n" .. Window.disenchantText(deValue, breakdown, missing)
     if opts.salvager and ns.Disenchant.salvagerAdds(breakdown) then
-      text = text .. "\nCounts an Arcane Salvager (set in Disenchant snipe)."
+      text = text .. "\nCounts an Arcane Salvager (set in Settings)."
     end
   end
   self.detailBody:SetText(text)

@@ -109,6 +109,21 @@ describe("SendRules.plan", function()
     assert.are.equal(0, #p.mails)
     assert.are.equal("Nothing to send.", SendRules.footer(p))
   end)
+
+  it("sends to the full name a rule's first name resolves to, and never to yourself (#303)", function()
+    local full = { grog = "Grog Warmane", korvak = "Korvak Stone" }
+    local function resolve(to) return full[to:lower()] or to end
+    local rules = { { match = "type", type = "cloth", to = "Grog" },
+      { match = "item", itemID = THORIUM, to = "Korvak" } }
+    local p = SendRules.plan(rules, { cloth(0, 1, RUNECLOTH, 20), stack(0, 2, THORIUM, 5) },
+      { me = { "Korvak", "Korvak Stone" }, resolve = resolve })
+    assert.are.equal(1, #p.mails)
+    assert.are.equal("Grog Warmane", p.mails[1].to)
+    assert.is_true(p.byRule[2].toMe)
+    p = SendRules.plan(rules, { stack(0, 2, THORIUM, 5) }, { me = { "Korvak", "Korvak Stone" } })
+    assert.are.equal(0, #p.mails, "yourself by first name, even with no full name to resolve to")
+    assert.are.equal("Korvak", rules[2].to, "a saved rule is resolved when planned, never rewritten")
+  end)
 end)
 
 describe("SendRules.check", function()
@@ -121,6 +136,14 @@ describe("SendRules.check", function()
       {}, { me = "Korvak" })))
     local r = SendRules.check({ match = "type", type = "cloth", to = " Dustwick ", keep = "20" })
     assert.are.same({ match = "type", type = "cloth", to = "Dustwick", keep = 20 }, r)
+  end)
+
+  it("saves a first name as the full name it resolves to, and knows yourself by either (#303)", function()
+    local full = { grog = "Grog Warmane", korvak = "Korvak Stone" }
+    local opts = { me = "Korvak Stone", resolve = function(to) return full[to:lower()] or to end }
+    assert.are.equal("Grog Warmane", SendRules.check({ match = "type", type = "cloth", to = "grog" }, {}, opts).to)
+    assert.are.equal(SendRules.TO_SELF, select(2, SendRules.check({ match = "type", type = "cloth", to = "Korvak" },
+      {}, opts)))
   end)
 
   it("allows one rule per item, group or type, except the one being edited", function()

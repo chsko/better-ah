@@ -32,6 +32,25 @@ function CharacterTracker.characterKey(env)
   return server and (name .. "-" .. server) or nil
 end
 
+-- The player's full name for mail (#303): Forever characters have a first name and a surname, and the mail
+-- server needs both ("Grog Warmane"). Built like Blizzard's NameUtil.GetUnmodifiedUnitFullName on Forever:
+-- UnitNameUnmodified gives name, surname, joined by the game's surname separator (a space). Without a
+-- surname the first name is the full name. nil while the game hasn't said who the player is.
+function CharacterTracker.fullName(env)
+  local get = env.UnitNameUnmodified
+  if type(get) ~= "function" then get = env.UnitName end
+  if type(get) ~= "function" then return nil end
+  local ok, name, surname = pcall(get, "player")
+  local secret = env.issecretvalue
+  if type(secret) == "function" and (secret(name) or secret(surname)) then return nil end
+  if not ok or type(name) ~= "string" or name == "" then return nil end
+  if type(surname) ~= "string" or surname == "" then return name end
+  local consts = type(env.Constants) == "table" and env.Constants.CharacterNameSeparatorConsts
+  local sep = type(consts) == "table" and consts.CHARACTERNAME_SURNAME_SEPARATOR
+  if type(sep) ~= "string" or sep == "" then sep = " " end
+  return name .. sep .. surname
+end
+
 -- Every item in the given containers as { item, count, name }, plus the number of slots read.
 -- Returns nil when the client has no C_Container.
 function CharacterTracker.readContainers(env, containers)
@@ -84,7 +103,8 @@ function CharacterTracker:update(place)
   local records = self.addon.characters
   if not (key and records) then return false end
   records:setCharacter(key, {
-    name = try(self.env.UnitName, "player"), faction = try(self.env.UnitFactionGroup, "player"),
+    name = try(self.env.UnitName, "player"), full = CharacterTracker.fullName(self.env),
+    faction = try(self.env.UnitFactionGroup, "player"),
   })
   local items, slots
   if place == "bags" then

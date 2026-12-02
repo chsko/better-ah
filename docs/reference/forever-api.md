@@ -31,6 +31,7 @@ enums.
 | Lua | 5.1: no `goto`, no `//`, no bitwise operators (use `bit.*`), no `require`, `io`, `os` | guide |
 | Auction house | `C_AuctionHouse` only. No legacy `QueryAuctionItems` family | dump, game (ADR 0004) |
 | Realm | `GetRealmName()` is empty: Forever is realmless, markets are ruleset + faction | game (ADR 0005) |
+| Names | Characters have a first name and a surname. `UnitName`/`UnitNameUnmodified("player")` return `name, surname`; the full name joins them with `Constants.CharacterNameSeparatorConsts.CHARACTERNAME_SURNAME_SEPARATOR` (a space), as `NameUtil.GetUnmodifiedUnitFullName` does. Mail needs the full name ("Grog Warmane"); inbox senders come back that way (#303) | BlizzardInterfaceCode (`Blizzard_FrameXMLUtil/Camelot/NameUtil.lua`), game |
 | Copper | `C_AuctionHouse.SupportsCopperValues()` is true: 1c undercuts work | game |
 | Secrets | Midnight's secret values are on. Unit health and names can be secret; guard with `issecretvalue` | guide |
 | Combat log | `COMBAT_LOG_EVENT_UNFILTERED` and `CombatLogGetCurrentEventInfo` are not for addons | guide |

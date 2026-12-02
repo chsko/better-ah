@@ -7,7 +7,7 @@ globals = { "BetterAHDB", "SLASH_BETTERAH1", "SlashCmdList" }
 
 -- WoW client globals the addon reads. Add to this list as new APIs are used.
 read_globals = {
-  "CreateFrame", "GetBuildInfo", "UnitName", "C_Container", "GetRealmName", "GetNormalizedRealmName", "UnitGUID", "UnitFactionGroup",
+  "CreateFrame", "GetBuildInfo", "UnitName", "UnitNameUnmodified", "Constants", "C_Container", "GetRealmName", "GetNormalizedRealmName", "UnitGUID", "UnitFactionGroup",
   "GetCurrentRegionName",
   "C_GameRules", "Enum", "C_Seasons", "C_Realm", "GetServerTime", "GetItemInfo", "GetItemInfoInstant", "GetMoney", "ItemLocation", "AUCTION_DURATION_ONE", "AUCTION_DURATION_TWO", "AUCTION_DURATION_THREE",
   "C_AuctionHouse", "C_Timer", "C_Item", "C_Map",

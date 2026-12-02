@@ -19,6 +19,39 @@ describe("MailSend.recipients", function()
   it("lists nobody when it can't tell which server this is", function()
     assert.are.same({}, MailSend.recipients(chars, "Korvak", "Horde", nil))
   end)
+
+  it("offers a character by its full name once it is known (#303)", function()
+    local withFull = {
+      { key = "Grog-7", name = "Grog", full = "Grog Warmane", faction = "Horde" },
+      { key = "Korvak-7", name = "Korvak", full = "Korvak Stone", faction = "Horde" },
+      { key = "Mailbank-7", name = "Mailbank", faction = "Horde" },
+    }
+    assert.are.same({ "Grog Warmane", "Mailbank" }, MailSend.recipients(withFull, "Korvak", "Horde", "7"))
+  end)
+end)
+
+describe("MailSend.resolver (#303)", function()
+  local chars = {
+    { key = "Grog-7", name = "Grog", full = "Grog Warmane", faction = "Horde" },
+    { key = "Mailbank-7", name = "Mailbank", faction = "Horde" },
+    { key = "Elug-5", name = "Elug", full = "Elug Bank", faction = "Horde" },
+  }
+
+  it("turns one of your characters' first names into its full name, any case", function()
+    local resolve = MailSend.resolver(chars, "7")
+    assert.are.equal("Grog Warmane", resolve("Grog"))
+    assert.are.equal("Grog Warmane", resolve(" grog "))
+    assert.are.equal("Grog Warmane", resolve("Grog Warmane"))
+  end)
+
+  it("leaves other names as typed: no full name known, another server, a stranger", function()
+    local resolve = MailSend.resolver(chars, "7")
+    assert.are.equal("Mailbank", resolve("Mailbank"))
+    assert.are.equal("Elug", resolve("Elug"))
+    assert.are.equal("Thrall Hammer", resolve(" Thrall Hammer "))
+    assert.are.equal("", resolve(nil))
+    assert.are.equal("Grog", MailSend.resolver(chars, nil)("Grog"), "server unknown: nothing to go by")
+  end)
 end)
 
 describe("MailSend.subjectFor and reSubject", function()

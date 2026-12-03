@@ -3620,7 +3620,7 @@ describe("Browse item page", function()
     c.quantity:SetText("20")
     item:quantityChanged() -- the client's OnTextChanged
     assert.is_true(item.commodityRows[3].button.selectedTexture:IsShown())
-    assert.equal("20 (6 of them)", item.commodityRows[3][2]:GetText())
+    assert.equal("6 of 20", item.commodityRows[3][2]:GetText())
     assert.equal("Buy 20 for 20s 64c", c.buy:GetText())
     env.quote = function(_, qty) return 106, qty * 105 + 52 end
     c.buy:Click()

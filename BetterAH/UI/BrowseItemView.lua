@@ -17,8 +17,10 @@ ItemView.COMMODITY_COLUMNS = {
   { "Price each", 4, 100 }, { "Available", 108, 80 }, { "Running total", 192, 180 }, { "Of market", 380, 70 },
 }
 ItemView.TABS_TOP = -26 -- the Auctions / Price history tabs (#334) sit under the top line
-ItemView.LIST_TOP = -50 -- the lists sit under the tabs
-ItemView.LIST_ROWS = 13
+-- The lists' headings sit just under the tabs (buildRows puts them 32px below LIST_TOP); the chart page
+-- starts right under the tabs.
+ItemView.LIST_TOP = -28
+ItemView.HISTORY_TOP = -50
 ItemView.TABS = { { "auctions", "Auctions" }, { "history", "Price history" } }
 ItemView.RANGES = { 7, 30 }
 ItemView.GOLD, ItemView.GREY = { 1, 0.82, 0 }, { 0.6, 0.6, 0.6 }
@@ -92,9 +94,7 @@ function ItemView:build(parent, width, height)
     local frame = env.CreateFrame("Frame", nil, panel)
     frame:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, ItemView.LIST_TOP)
     frame:SetSize(width, height + ItemView.LIST_TOP)
-    -- 13 rows, not 14: the tabs push the list down, and a 14th row would run into the status line.
-    local rows = w:buildRows(frame, columns, onClick, function(offset) self.offset = offset; self:render() end,
-      nil, ItemView.LIST_ROWS)
+    local rows = w:buildRows(frame, columns, onClick, function(offset) self.offset = offset; self:render() end)
     frame:Hide()
     return frame, rows
   end
@@ -531,7 +531,7 @@ function ItemView:render()
   self.commodityList:SetShown(commodity == true and not history)
   self.history:SetShown(history)
   for id, b in pairs(self.tabButtons) do
-    if id == self:tab() then b:LockHighlight() else b:UnlockHighlight() end
+    ns.Window.markSelected(b, id == self:tab())
   end
   if self.loadJob and not history then self.loading:spin() else self.loading:clear() end
   self.status:SetText(history and "" or self:statusText())
@@ -580,7 +580,7 @@ function ItemView:renderLadder()
     local l = ladder.rows[r + self.offset]
     if l then
       cells[1]:SetText(money(l.unit))
-      cells[2]:SetText(l.take > 0 and l.take < l.count and string.format("%d (%d of them)", l.count, l.take)
+      cells[2]:SetText(l.take > 0 and l.take < l.count and string.format("%d of %d", l.take, l.count)
         or tostring(l.count))
       cells[3]:SetText(string.format("%d for %s", l.running, money(l.runningTotal)))
       cells[4]:SetText(l.percent and (l.percent .. "%") or "-")
@@ -694,8 +694,9 @@ function ItemView:buildTabs(panel)
   self.tabButtons = {}
   local x = 0
   for _, t in ipairs(ItemView.TABS) do
-    local b = button(env, panel, t[2], t[1] == "history" and 100 or 80)
-    b:SetHeight(20)
+    -- Drawn like the sidebar's entries, so the open tab has the same selected look.
+    local b = ns.Window.entryButton(env, panel, t[1] == "history" and 100 or 80)
+    b:SetText(t[2])
     b:SetPoint("TOPLEFT", panel, "TOPLEFT", x, ItemView.TABS_TOP)
     b:SetScript("OnClick", function() self:setTab(t[1]) end)
     x = x + (t[1] == "history" and 100 or 80) + 4
@@ -709,8 +710,8 @@ end
 function ItemView:buildHistory(panel, width, height)
   local env = self.env
   local f = env.CreateFrame("Frame", nil, panel)
-  f:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, ItemView.LIST_TOP)
-  f:SetSize(width, height + ItemView.LIST_TOP)
+  f:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, ItemView.HISTORY_TOP)
+  f:SetSize(width, height + ItemView.HISTORY_TOP)
   f:Hide()
   self.history = f
   local legend = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -729,7 +730,7 @@ function ItemView:buildHistory(panel, width, height)
     self.rangeButtons[days] = b
   end
   -- Room for the legend above and the status line (the source) below.
-  self.chart = ns.PriceChart.new(env, f, width, height + ItemView.LIST_TOP - 22 - 20)
+  self.chart = ns.PriceChart.new(env, f, width, height + ItemView.HISTORY_TOP - 22 - 20)
   self.chart.frame:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -22)
 end
 

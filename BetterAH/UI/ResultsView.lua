@@ -11,8 +11,8 @@ ResultsView.__index = ResultsView
 ResultsView.PERIODS = { { "today", "Today" }, { "7d", "7 days" }, { "30d", "30 days" }, { "all", "All time" } }
 -- Laid out to fit beside the scroll bar (518 px), as Targets.
 ResultsView.COLUMNS = {
-  { "Target", 4, 124, "LEFT" }, { "Greens", 130, 42 }, { "Spent", 176, 66 }, { "Earned", 246, 66 },
-  { "Not sold", 316, 66 }, { "Waiting", 386, 46 }, { "Profit", 436, 78 },
+  { "Target", 4, 100, "LEFT" }, { "Greens", 106, 40 }, { "Spent", 148, 60 }, { "Earned", 210, 60 },
+  { "Not sold", 272, 60 }, { "Used", 334, 56 }, { "Waiting", 392, 44 }, { "Profit", 438, 76 },
 }
 ResultsView.MAT_ROWS = 8
 ResultsView.UP, ResultsView.DOWN = { 0.31, 0.82, 0.42 }, { 1, 0.35, 0.31 }
@@ -43,10 +43,10 @@ function ResultsView.rowName(row)
   return row.name .. " " .. ns.DisenchantView.range(row.min, max)
 end
 
--- The cells of one list row, as text: name, greens, spent, earned, not sold, waiting, profit.
+-- The cells of one list row, as text: name, greens, spent, earned, not sold, used, waiting, profit.
 function ResultsView.cells(row)
   return { ResultsView.rowName(row), tostring(row.greens), money(row.spent), money(row.earned),
-    money(row.unsold), tostring(row.waiting.n), ResultsView.signed(row.profit) }
+    money(row.unsold), money(row.used), tostring(row.waiting.n), ResultsView.signed(row.profit) }
 end
 
 function ResultsView:build(p, width)
@@ -73,9 +73,12 @@ function ResultsView:build(p, width)
     [4] = { "Earned", "What the mats from these greens sold for, after the 5% cut. A sale counts once its gold "
       .. "is taken from the mail. Essences count whether you sold them lesser or greater." },
     [5] = { "Not sold", "Mats from these greens you still hold, at market value after the cut." },
-    [6] = { "Waiting", "Greens not disenchanted yet. Their price is in Spent; their expected worth is not in "
+    [6] = { "Used", "Mats from these greens your characters no longer own and didn't sell (used for "
+      .. "enchanting or crafting), oldest first, valued like Not sold. Mats in the mail, sold mats whose gold "
+      .. "you haven't taken yet, and characters you haven't logged in to lately can count here for a while." },
+    [7] = { "Waiting", "Greens not disenchanted yet. Their price is in Spent; their expected worth is not in "
       .. "Profit." },
-    [7] = { "Profit", "Earned + Not sold - Spent." },
+    [8] = { "Profit", "Earned + Not sold + Used - Spent." },
   }
   for c, tip in pairs(tips) do
     local cell = self.rows.header[c]
@@ -117,8 +120,8 @@ function ResultsView:buildDetail()
     self.facts[i] = text(box, "GameFontHighlightSmall", 90, y, W - 90, "RIGHT")
   end
   local top = -88
-  local cols = { { "Mat", 0, 120, "LEFT" }, { "Got", 122, 34 }, { "Sold", 158, 34 }, { "Held", 194, 34 },
-    { "Earned", 230, W - 230 } }
+  local cols = { { "Mat", 0, 108, "LEFT" }, { "Got", 110, 28 }, { "Sold", 140, 28 }, { "Used", 170, 28 },
+    { "Held", 200, 28 }, { "Earned", 230, W - 230 } }
   for _, c in ipairs(cols) do
     text(box, "GameFontNormalSmall", c[2], top, c[3], c[4] or "RIGHT"):SetText(c[1])
   end
@@ -131,6 +134,7 @@ function ResultsView:buildDetail()
     self.matRows[r] = row
   end
   self.held = text(box, "GameFontDisableSmall", 0, top - (ResultsView.MAT_ROWS + 1) * 15 - 4, W)
+  if self.held.SetWordWrap then self.held:SetWordWrap(true) end -- held and used can take two lines
 end
 
 function ResultsView:closeMenu()
@@ -177,6 +181,19 @@ function ResultsView:valueOf(key, now)
   end
 end
 
+-- How many of a mat the characters own now (bags, bank, auctions), or nil while no character's bags have
+-- been seen (then nothing counts as used).
+function ResultsView:owned()
+  local records = self.addon.characters
+  if not records then return nil end
+  local seen = false
+  for _, c in pairs(records.store.chars or {}) do
+    if c.seen and c.seen.bags then seen = true end
+  end
+  if not seen then return nil end
+  return function(id) return (records:count("i:" .. id)) end
+end
+
 -- The results for the chosen period, or nil when there is nothing to add up yet.
 function ResultsView:results(now)
   local profit = self.addon.snipeProfit
@@ -185,7 +202,7 @@ function ResultsView:results(now)
   local from = ns.Ledger.periodStart(self.period, now, offset)
   local ledger = self.addon.ledger
   local sales = ledger and ledger.store and ledger.store.entries or {}
-  return profit:results(from or 0, sales, self:valueOf(self.window:market(), now))
+  return profit:results(from or 0, sales, self:valueOf(self.window:market(), now), self:owned())
 end
 
 -- The status line: how many disenchants are recorded and when the last was.
@@ -230,7 +247,7 @@ function ResultsView:draw()
       local texts = ResultsView.cells(row)
       for c = 1, #ResultsView.COLUMNS do cells[c]:SetText(texts[c]) end
       color(cells[1], row.total and { 1, 0.82, 0 } or row.other and ResultsView.GREY or ResultsView.GREEN)
-      color(cells[7], row.profit < 0 and ResultsView.DOWN or ResultsView.UP)
+      color(cells[8], row.profit < 0 and ResultsView.DOWN or ResultsView.UP)
       cells.button:Show()
       cells.button.selectedTexture:SetShown(ResultsView.key(row) == self.selected)
     else
@@ -264,7 +281,7 @@ function ResultsView:renderDetail()
   local each = function(total, n) return n > 0 and money(math.floor(total / n + 0.5)) or "0" end
   self.facts[1]:SetText(string.format("%d greens, %s each", row.greens, each(row.spent, row.greens)))
   self.facts[2]:SetText(string.format("%d, back %s each", row.disenchanted,
-    each(row.earned + row.unsold, row.disenchanted)))
+    each(row.earned + row.unsold + row.used, row.disenchanted)))
   self.facts[3]:SetText(row.waiting.n > 0 and string.format("%d, worth about %s", row.waiting.n,
     money(row.waiting.worth)) or "none")
   self.facts[4]:SetText(ResultsView.signed(row.profit))
@@ -279,12 +296,15 @@ function ResultsView:renderDetail()
     local e = mats[i]
     local m = e and e.m
     local mat = e and ns.Disenchant.BY_ID[e.id]
-    local texts = e and { mat and mat.name or ("Item " .. e.id), tostring(m.got), tostring(m.sold), tostring(m.held),
-      money(m.earned) } or { "", "", "", "", "" }
+    local texts = e and { mat and mat.name or ("Item " .. e.id), tostring(m.got), tostring(m.sold), tostring(m.used),
+      tostring(m.held), money(m.earned) } or { "", "", "", "", "", "" }
     for c, cell in ipairs(cells) do cell:SetText(texts[c]) end
   end
   local more = #mats - ResultsView.MAT_ROWS
   local held = row.unsold > 0 and ("Held mats: " .. money(row.unsold) .. " at market value.") or ""
+  if row.used > 0 then
+    held = (held ~= "" and held .. " " or "") .. "Used mats: " .. money(row.used) .. " at market value."
+  end
   if more > 0 then held = string.format("%d more mat%s. %s", more, more == 1 and "" or "s", held) end
   self.held:SetText(held)
   self.detail:Show()

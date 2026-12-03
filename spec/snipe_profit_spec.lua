@@ -129,7 +129,7 @@ describe("SnipeProfit:results (#257)", function()
     assert.same({ "Armor", 21, 25, "2g" }, { row.name, row.min, row.max, row.targetProfit })
     assert.same({ 1, 1, 5000, 7600, 0, 2600 }, { row.greens, row.disenchanted, row.spent, row.earned,
       row.unsold, row.profit })
-    assert.same({ got = 4, sold = 4, held = 0, earned = 7600, unsold = 0 }, row.mats[DUST])
+    assert.same({ got = 4, sold = 4, used = 0, held = 0, earned = 7600, unsold = 0, usedValue = 0 }, row.mats[DUST])
   end)
 
   it("splits one sale over several disenchants, oldest first", function()
@@ -141,7 +141,8 @@ describe("SnipeProfit:results (#257)", function()
     local r = sp:results(0, { sale(30, DUST, 4, 4000) }, none)
     assert.equal(3000, rowOf(r, "Weapons").earned, "disenchanted first, sold first")
     assert.equal(1000, rowOf(r, "Armor").earned)
-    assert.same({ got = 3, sold = 1, held = 2, earned = 1000, unsold = 0 }, rowOf(r, "Armor").mats[DUST])
+    assert.same({ got = 3, sold = 1, used = 0, held = 2, earned = 1000, unsold = 0,
+      usedValue = 0 }, rowOf(r, "Armor").mats[DUST])
   end)
 
   it("values mats not sold yet at what the caller says a unit brings", function()
@@ -246,7 +247,8 @@ describe("SnipeProfit:results (#257)", function()
     local r = sp:results(0, { sale(30, GREATER, 2, 12000), sale(31, LESSER, 1, 2000) },
       function(id) return id == LESSER and 1500 or nil end)
     local row = r.rows[1]
-    assert.same({ got = 8, sold = 7, held = 1, earned = 14000, unsold = 1500 }, row.mats[LESSER])
+    assert.same({ got = 8, sold = 7, used = 0, held = 1, earned = 14000, unsold = 1500,
+      usedValue = 0 }, row.mats[LESSER])
     assert.is_nil(row.mats[GREATER], "the greater sold are this green's lesser, not mats of their own")
     assert.same({ 14000, 1500, 10500 }, { row.earned, row.unsold, row.profit })
   end)
@@ -275,8 +277,48 @@ describe("SnipeProfit:results (#257)", function()
     local r = sp:results(0, { sale(30, GREATER, 1, 3000) }, none)
     assert.equal(2000, rowOf(r, "Armor").earned, "its 2 lesser are two thirds of the greater sold")
     assert.equal(1000, rowOf(r, "Weapons").earned)
-    assert.same({ got = 1, sold = 0, held = 1, earned = 1000, unsold = 0 }, rowOf(r, "Weapons").mats[GREATER],
+    assert.same({ got = 1, sold = 0, used = 0, held = 1, earned = 1000, unsold = 0,
+      usedValue = 0 }, rowOf(r, "Weapons").mats[GREATER],
       "two thirds of it still held round to one")
+  end)
+
+  it("counts mats left beyond what the characters own as used, oldest first, at market value (#338)", function()
+    local sp = SnipeProfit.new({})
+    sp:bought(1, nil, 5000, 10, armor)
+    sp:bought(2, nil, 6000, 11, weapons)
+    sp:disenchanted(1, nil, "A", 20, { [DUST] = 4 })
+    sp:disenchanted(2, nil, "A", 21, { [DUST] = 4 })
+    -- 2 sold, 3 owned: of the 6 left, the 3 oldest were used.
+    local r = sp:results(0, { sale(30, DUST, 2, 2000) }, function() return 900 end,
+      function(id) return id == DUST and 3 or nil end)
+    local a, w = rowOf(r, "Armor"), rowOf(r, "Weapons")
+    assert.same({ got = 4, sold = 2, used = 2, held = 0, earned = 2000, unsold = 0, usedValue = 1800 }, a.mats[DUST])
+    assert.same({ got = 4, sold = 0, used = 1, held = 3, earned = 0, unsold = 2700, usedValue = 900 }, w.mats[DUST])
+    assert.same({ 1800, 2000 + 1800 - 5000 }, { a.used, a.profit })
+    assert.same({ 2700, 2700, 2000 + 2700 + 2700 - 11000 }, { r.total.used, r.total.unsold, r.total.profit })
+  end)
+
+  it("leaves held alone when the characters own enough, or nothing is known (#338)", function()
+    local sp = SnipeProfit.new({})
+    sp:bought(1, nil, 5000, 10, armor)
+    sp:disenchanted(1, nil, "A", 20, { [DUST] = 4 })
+    local r = sp:results(0, {}, none, function() return 10 end)
+    assert.same({ 4, 0 }, { r.rows[1].mats[DUST].held, r.rows[1].mats[DUST].used })
+    r = sp:results(0, {}, none, function() return nil end)
+    assert.same({ 4, 0 }, { r.rows[1].mats[DUST].held, r.rows[1].mats[DUST].used })
+    r = sp:results(0, {}, none)
+    assert.same({ 4, 0 }, { r.rows[1].mats[DUST].held, r.rows[1].mats[DUST].used })
+  end)
+
+  it("counts owned greater essences as three lesser when capping held (#338)", function()
+    local LESSER, GREATER = 11174, 11175
+    local sp = SnipeProfit.new({})
+    sp:bought(1, nil, 5000, 10, armor)
+    sp:disenchanted(1, nil, "A", 20, { [LESSER] = 10 })
+    local owns = { [LESSER] = 2, [GREATER] = 2 }
+    local r = sp:results(0, {}, none, function(id) return owns[id] end)
+    assert.same({ got = 10, held = 8, used = 2 }, { got = r.rows[1].mats[LESSER].got,
+      held = r.rows[1].mats[LESSER].held, used = r.rows[1].mats[LESSER].used })
   end)
 
   it("gives no rows when nothing was bought", function()

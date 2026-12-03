@@ -941,11 +941,11 @@ describe("Window", function()
       local rows = v.results.rows
       local function cells(r)
         local out = {}
-        for c = 1, 7 do out[c] = rows[r][c]:GetText() end
+        for c = 1, 8 do out[c] = rows[r][c]:GetText() end
         return out
       end
       -- Soul Dust held: 2 at 446c market value, 424c after the cut.
-      assert.same({ "Armor 26-30", "2", "50s 0c", "19s 0c", "8s 48c", "1", "-22s 52c" }, cells(1))
+      assert.same({ "Armor 26-30", "2", "50s 0c", "19s 0c", "8s 48c", "0", "1", "-22s 52c" }, cells(1))
       assert.same("Total", cells(2)[1])
       assert.equal("1 disenchant recorded. Last 1 min ago.", v.results.status:GetText())
       assert.is_false(v.results.detail:IsShown())
@@ -954,9 +954,9 @@ describe("Window", function()
       assert.equal("Armor 26-30", w.detailTitle:GetText())
       assert.equal("2 greens, 25s 0c each", v.results.facts[1]:GetText())
       assert.equal("1, worth about 40s 0c", v.results.facts[3]:GetText())
-      assert.same({ "Soul Dust", "4", "2", "2", "19s 0c" }, { v.results.matRows[1][1]:GetText(),
-        v.results.matRows[1][2]:GetText(), v.results.matRows[1][3]:GetText(), v.results.matRows[1][4]:GetText(),
-        v.results.matRows[1][5]:GetText() })
+      local mat = {}
+      for c = 1, 6 do mat[c] = v.results.matRows[1][c]:GetText() end
+      assert.same({ "Soul Dust", "4", "2", "0", "2", "19s 0c" }, mat, "no bags seen yet: nothing counts as used")
       rows[2].button:Click()
       assert.equal("All greens", w.detailTitle:GetText())
       rows[2].button:Click()
@@ -967,6 +967,45 @@ describe("Window", function()
       assert.equal("Armor 26-30", rows[1][1]:GetText(), "bought today, so still shown")
       v.tabButtons.values:Click()
       assert.is_false(v.results.detail:IsShown(), "the detail goes with the tab")
+    end)
+
+    it("counts mats the characters no longer own as Used on Results (#338)", function()
+      local env, w, ns = deSetup()
+      local armor = { name = "Armor", min = 26, max = 30, profit = "2s", worth = 4000 }
+      ns.snipeProfit:bought(5001, nil, 3000, env.now - 100, armor)
+      ns.snipeProfit:disenchanted(5001, nil, "A", env.now - 90, { [11083] = 4 })
+      ns.characters:setCharacter("Thrall-6841", { name = "Thrall" })
+      ns.characters:setPlace("Thrall-6841", "bags", { { item = "i:11083", count = 1 } }, env.now)
+      local v = w.disenchantView
+      v.tabButtons.results:Click()
+      local row = {}
+      for c = 1, 8 do row[c] = v.results.rows[1][c]:GetText() end
+      -- 3 Soul Dust used and 1 held, each 424c after the cut.
+      assert.same({ "Armor 26-30", "1", "30s 0c", "0", "4s 24c", "12s 72c", "0", "-13s 4c" }, row)
+      v.results.rows[1].button:Click()
+      local mat = {}
+      for c = 1, 6 do mat[c] = v.results.matRows[1][c]:GetText() end
+      assert.same({ "Soul Dust", "4", "0", "3", "1", "0" }, mat)
+      assert.equal("Held mats: 4s 24c at market value. Used mats: 12s 72c at market value.",
+        v.results.held:GetText())
+    end)
+
+    it("redraws Results when the bags change, so new mats show as held (#338)", function()
+      local env, w, ns = setup({ tracker = true })
+      ns.prices:importPrices("/1/Horde", env.now, { ["i:11083"] = { value = 446 } })
+      env.openAuctionHouse()
+      w:select("disenchant")
+      local v = w.disenchantView
+      v.tabButtons.results:Click()
+      env.containers = { [0] = { { itemID = 2589, count = 5, name = "Linen Cloth" } } }
+      env.fire("BAG_UPDATE_DELAYED")
+      ns.snipeProfit:disenchanted(5001, nil, "A", env.now, { [11083] = 2 })
+      v.results:render()
+      assert.equal("8s 48c", v.results.rows[1][6]:GetText(), "the loot isn't in the bags yet")
+      env.containers[0][2] = { itemID = 11083, count = 2, name = "Soul Dust" }
+      env.fire("BAG_UPDATE_DELAYED")
+      assert.same({ "8s 48c", "0" }, { v.results.rows[1][5]:GetText(), v.results.rows[1][6]:GetText() },
+        "held, not used, once the dust is in the bags")
     end)
 
     it("redraws Results when a disenchant is recorded", function()

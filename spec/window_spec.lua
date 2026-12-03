@@ -5781,6 +5781,25 @@ describe("Resizable detail panel (#236)", function()
       assert.is_nil(w.buttons.shopping)
     end)
 
+    it("puts the headings just under the buttons and the empty-list text below the headings", function()
+      local _, _, _, v = openView()
+      local heading = -v.list.points.TOPLEFT.y - v.rows.header[1].points.TOPLEFT.y
+      local buttons = -v.startButton.points.TOPLEFT.y + v.startButton:GetHeight()
+      assert.is_true(heading >= buttons + 8, "headings clear the buttons")
+      assert.is_true(heading <= buttons + 16, "headings sit just under the buttons")
+      assert.is_true(-v.empty.points.TOPLEFT.y >= heading + 14, "the empty text clears the headings")
+    end)
+
+    it("gives every heading room for one line, with the columns evenly 4 apart", function()
+      local _, _, ns = openView()
+      local columns = ns.BuyOrdersView.COLUMNS
+      for i = 3, #columns do
+        local col, before = columns[i], columns[i - 1]
+        assert.is_true(col[3] >= 7 * #col[1], col[1] .. " fits on one line")
+        assert.equal(before[2] + before[3] + 4, col[2], col[1] .. " sits 4 after " .. before[1])
+      end
+    end)
+
     it("starts empty, with New order and a Start that comes with buying", function()
       local _, w, _, v = openView()
       assert.is_true(w.buyOrdersPanel:IsShown())

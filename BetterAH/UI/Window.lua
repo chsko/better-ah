@@ -1371,10 +1371,15 @@ function Window.install(env, addon)
     addon.auctionAPI.onOtherScan = function() w:otherScan() end
     addon.auctionAPI.onOtherAnswer = function() w:otherAnswer() end
   end
-  -- Redraw the Alts view when the tracker reads bags, bank or auctions while it is on screen.
+  -- Redraw the Alts view when the tracker reads bags, bank or auctions while it is on screen, and
+  -- Disenchant > Results too: what the characters own decides Held and Used there (#338), and a disenchant's
+  -- mats reach the bags after the disenchant is recorded.
   if addon.tracker then
     addon.tracker.onChange = function()
-      if w.frame and w.frame:IsShown() and w.model.view == "alts" then w:renderAlts() end
+      if not (w.frame and w.frame:IsShown()) then return end
+      if w.model.view == "alts" then w:renderAlts() end
+      local v = w.disenchantView
+      if w.model.view == "disenchant" and v and v.tab == "results" then v.results:render() end
     end
   end
   -- Redraw Disenchant > Results when a disenchant is recorded while it is on screen (#258).

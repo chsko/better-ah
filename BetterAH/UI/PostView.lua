@@ -353,7 +353,11 @@ function PostView:layoutPanes(listWidth, detailWidth)
   end
   ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(PostView.COLUMNS, listWidth, true), listWidth)
   self.postButton:SetWidth(listWidth - 96)
-  if self.sellTimeLine then self.sellTimeLine:SetWidth(detailWidth - 24) end
+  if self.sellTimeLine then
+    self.sellTimeLine:SetWidth(detailWidth - 24)
+    -- Its sentence may wrap to another line now: fit the detail area to it again.
+    if self.editor and self.editor:IsShown() then self:renderSellTime(self:selectedRow()) end
+  end
   if self.detailFrame then
     local width = detailWidth - 24 - 16 -- room on the right for the bar
     self.detailFrame:SetWidth(width)
@@ -634,6 +638,20 @@ function PostView:renderSellTime(row)
   local text = PostView.sellTimeText(hint)
   line.text:SetText(text or "")
   line:SetShown(text ~= nil)
+  -- The detail text reaches down to the sell time's text itself, not the top of its 40 px slot.
+  local used = text and math.max(15, math.min(40, tonumber(line.text:GetStringHeight()) or 40)) or 0
+  self:fitDetail(6 + used + 8)
+end
+
+-- Ends the detail scroll area gap pixels above the posting profile, and syncs its scroll bar.
+function PostView:fitDetail(gap)
+  local frame = self.detailFrame
+  if not frame or self.detailGap == gap then return end
+  self.detailGap = gap
+  frame:ClearAllPoints()
+  frame:SetPoint("TOPLEFT", self.window.detailTitle, "BOTTOMLEFT", 0, -8)
+  frame:SetPoint("BOTTOMLEFT", self.editor, "TOPLEFT", 0, gap)
+  if frame:IsShown() then self:scrollDetail(self.detailScroll) end
 end
 
 -- The floor rule for all disenchant materials (#71), on the detail panel when Floor rule is pressed.

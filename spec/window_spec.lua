@@ -2925,8 +2925,10 @@ describe("Window", function()
         "- Target profit | -57s 0c",
         "= Short of your target | |cffff9a2e-19c|r (rule)",
         "Hits your target at 18s 0c each." }, sum())
-      -- The explanation scrolls in its own area above the posting profile, so it never runs into the fields.
+      -- The explanation scrolls in its own area above the posting profile, so it never runs into the fields,
+      -- and reaches down to the sell time line's text (none here: no sales data).
       assert.is_true(pv.detailFrame:IsShown())
+      assert.equal(14, pv.detailFrame.points.BOTTOMLEFT.y)
       assert.equal("", w.detailBody:GetText())
       pv.detailFrame:SetHeight(60)
       pv:scrollDetail(1000)

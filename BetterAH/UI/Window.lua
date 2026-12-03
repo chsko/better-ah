@@ -42,8 +42,7 @@ Window.ART = {
 
 -- What each placeholder view will show, until it is built.
 Window.EMPTY = {
-  deals = "Listings below 70% of market value and your shopping list hits will be listed here.",
-  shopping = "Your shopping lists: items you want, with the most you'll pay for each.",
+  deals = "Listings below 70% of market value will be listed here.",
   crafting = "Recipes your characters know, with what each one costs to make and sells for.",
   alts = "Everything your characters own, with counts per character.",
 }
@@ -211,6 +210,10 @@ function Window:build()
   if ns.MyBidsView then
     self.myBidsView = ns.MyBidsView.new(self, self.addon)
     self.myBidsPanel = self.myBidsView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
+  end
+  if ns.BuyOrdersView then
+    self.buyOrdersView = ns.BuyOrdersView.new(self, self.addon)
+    self.buyOrdersPanel = self.buyOrdersView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
   end
   if ns.LedgerView then
     self.ledgerView = ns.LedgerView.new(self, self.addon)
@@ -832,6 +835,7 @@ function Window:renderMaterials()
   self:renderPrices()
   if self.model.view == "disenchant" and self.disenchantView then self.disenchantView:render() end
   if self.model.view == "investments" and self.investmentsView then self.investmentsView:render() end
+  if self.model.view == "orders" and self.buyOrdersView then self.buyOrdersView:render() end
 end
 
 -- opts.listen: read the answer to another addon's full scan request, which has just come (#114).
@@ -1071,7 +1075,8 @@ function Window:renderView()
   self.placeholder:SetShown(view ~= "prices" and view ~= "alts" and view ~= "post" and view ~= "disenchant"
     and view ~= "settings" and not (view == "browse" and self.browsePanel)
     and not (view == "auctions" and self.myAuctionsPanel) and not (view == "ledger" and self.ledgerPanel)
-    and not (view == "bids" and self.myBidsPanel) and not (view == "investments" and self.investmentsPanel))
+    and not (view == "bids" and self.myBidsPanel) and not (view == "investments" and self.investmentsPanel)
+    and not (view == "orders" and self.buyOrdersPanel))
   self:widenMain(view == "browse" and self.browsePanel ~= nil and self.browseView:wide())
   self:applyPane()
   if self.browsePanel then self.browsePanel:SetShown(view == "browse") end
@@ -1085,6 +1090,8 @@ function Window:renderView()
   if self.ledgerPanel then self.ledgerPanel:SetShown(view == "ledger") end
   if self.investmentsPanel then self.investmentsPanel:SetShown(view == "investments") end
   if view ~= "investments" and self.investmentsView then self.investmentsView:hide() end
+  if self.buyOrdersPanel then self.buyOrdersPanel:SetShown(view == "orders") end
+  if view ~= "orders" and self.buyOrdersView then self.buyOrdersView:hide() end
   if self.myBidsPanel then self.myBidsPanel:SetShown(view == "bids") end
   if view ~= "bids" and self.myBidsView then self.myBidsView:hide() end
   if view ~= "settings" and self.settingsView then self.settingsView:hide() end
@@ -1115,6 +1122,8 @@ function Window:renderView()
     self.investmentsView:show()
   elseif view == "bids" and self.myBidsView then
     if self.frame:IsShown() then self.myBidsView:show() end
+  elseif view == "orders" and self.buyOrdersView then
+    self.buyOrdersView:show()
   else
     self.detailTitle:SetText("")
     self.detailBody:SetText("")
@@ -1220,7 +1229,7 @@ end
 function Window:viewObject(view)
   return ({ post = self.postView, auctions = self.myAuctionsView, browse = self.browseView,
     bids = self.myBidsView, disenchant = self.disenchantView, ledger = self.ledgerView,
-    settings = self.settingsView, investments = self.investmentsView })[view]
+    settings = self.settingsView, investments = self.investmentsView, orders = self.buyOrdersView })[view]
 end
 
 -- Columns laid out for the default list width, laid out for listWidth the way buildRows places them:

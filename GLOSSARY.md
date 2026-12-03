@@ -77,8 +77,9 @@ _Avoid_: cancel scan
 A listing whose buyout is far enough below its value to be worth buying.
 _Avoid_: snipe (as a noun), bargain
 
-**Shopping list**:
-A set of items you want to buy, each with a maximum price.
+**Buy order**:
+An item to buy cheapest first, up to a max price each, a quantity and a budget. It is Filled when the quantity or budget is reached.
+_Avoid_: shopping list
 
 **Disenchant value**:
 The expected sale value of the materials an item gives when disenchanted, averaged over all possible outcomes.

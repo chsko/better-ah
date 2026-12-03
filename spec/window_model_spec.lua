@@ -15,7 +15,7 @@ describe("WindowModel", function()
     end
     assert.same({
       "Sell: post,auctions",
-      "Buy: browse,bids,disenchant,deals,shopping",
+      "Buy: browse,bids,disenchant,deals,orders",
       "Make: crafting",
       "Data: ledger,investments,prices,alts",
       "Addon: settings",

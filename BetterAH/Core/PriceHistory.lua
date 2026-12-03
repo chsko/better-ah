@@ -292,5 +292,73 @@ function PriceHistory.nearest(layout, x)
   return best
 end
 
+-- What the detail pane says beside the chart: a title and its lines. summary from PriceHistory.summary;
+-- when(point) names a point's time ("Tue 1 Dec 14:00" or "1 Dec"). Money is copper (ns.Money).
+function PriceHistory.detail(series, summary, when)
+  local money = ns.Money.format
+  local title = "Last " .. ((series and series.range) or 30) .. " days"
+  if not (series and series.source) then
+    return title, { "No price history for this item yet." }
+  end
+  local scans = series.source == "scans"
+  local lines = {}
+  local function add(label, text) lines[#lines + 1] = label .. ": " .. text end
+  local word = scans and "Market value" or "Lowest price"
+  if summary.now then
+    add(word .. " now", money(summary.now))
+  elseif summary.latest then
+    local last = money(summary.latest.low) .. ", " .. when(summary.latest)
+    add(word .. " now", scans and ("not scanned today (" .. last .. ")") or ("not listed (last " .. last .. ")"))
+  end
+  local function at(p) return money(p.low) .. " (" .. when(p) .. ")" end
+  if summary.cheapest then add(scans and "Lowest" or "Cheapest", at(summary.cheapest)) end
+  if summary.dearest then add(scans and "Highest" or "Dearest", at(summary.dearest)) end
+  if summary.change then
+    local pct = math.floor(math.abs(summary.change) + 0.5)
+    add("Change", (pct == 0 and "about the same" or ((summary.change > 0 and "+" or "-") .. pct .. "%")))
+  end
+  if summary.soldPerDay then
+    local n = summary.soldPerDay
+    add("Sold a day", "about " .. (n >= 10 and math.floor(n + 0.5) or math.floor(n * 10 + 0.5) / 10)
+      .. " (estimate)")
+  end
+  if summary.supplyNow then
+    local usual = summary.usualSupply and (" (usually " .. summary.usualSupply .. ")") or ""
+    add("Listed now", summary.supplyNow .. usual)
+  end
+  return title, lines
+end
+
+-- The line under the chart: where the points come from and how fresh they are. marketName is the
+-- market's name for players ("Horde Normal").
+function PriceHistory.sourceText(series, marketName, now)
+  if not (series and series.source) then
+    return "Scan the auction house to start a history. On Horde Normal the companion app keeps one too."
+  end
+  if series.source == "scans" then
+    -- generated is midnight UTC of the latest scan day, so say which day, not how many hours ago.
+    local days = math.floor((now or 0) / 86400) - math.floor((series.generated or 0) / 86400)
+    local day = days <= 0 and "today" or days == 1 and "yesterday" or (days .. " days ago")
+    return "From your own scans: each day's market value. Latest scan: " .. day .. "."
+  end
+  local ago = ns.Time.ago(series.generated, now)
+  return string.format("%s, from the companion app: one point per %s. Updated %s.", marketName or "",
+    series.hourly and "hour" or "day", ago)
+end
+
+-- The hover tip for one point: a title and lines.
+function PriceHistory.tip(point, series, when)
+  local money = ns.Money.format
+  local lines = {}
+  if series.source == "scans" then
+    lines[1] = "Market value: " .. (point.low and money(point.low) or "-")
+  else
+    lines[1] = "Lowest price: " .. (point.low and money(point.low) or "not listed")
+    if point.mv then lines[#lines + 1] = "Market value: " .. money(point.mv) end
+    lines[#lines + 1] = string.format("Listed: %d   Sold: %d", point.supply or 0, point.sold or 0)
+  end
+  return when(point), lines
+end
+
 ns.PriceHistory = PriceHistory
 return PriceHistory

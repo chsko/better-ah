@@ -7,9 +7,10 @@ ns = ns or {}
 local Window = {}
 
 -- The detail panel is 300 wide (#101: the snipe session log needed the room); the window grew with it,
--- so the main panel kept its size.
-local WIDTH, HEIGHT, SIDEBAR, DETAIL = 1060, 470, 180, 300
-local ROWS, ROW_HEIGHT, LIST_WIDTH = 14, 18, 540
+-- so the main panel kept its size. 578 tall (#359): six rows more than the first 470, so lists show 20 rows
+-- and the Post detail text has room for the snipe target sum.
+local WIDTH, HEIGHT, SIDEBAR, DETAIL = 1060, 578, 180, 300
+local ROWS, ROW_HEIGHT, LIST_WIDTH = 20, 18, 540
 -- A list with a scroll bar gives up this much width on its right, so the bar has room from the rows and
 -- from the panel's edge (#53).
 local SCROLL_ROOM, SCROLL_GAP = 22, 8
@@ -19,7 +20,7 @@ local COLUMNS = {
 }
 local ALT_COLUMNS = { { "Item", 4, 300 }, { "Total", 310, 90 }, { "Characters", 405, 90 } }
 local HISTORY_LINES = 7
-Window.WIDTH, Window.HEIGHT, Window.DETAIL = WIDTH, HEIGHT, DETAIL
+Window.WIDTH, Window.HEIGHT, Window.DETAIL, Window.ROWS = WIDTH, HEIGHT, DETAIL, ROWS
 local BLIZZARD_FRAMES = { "AuctionFrame", "AuctionHouseFrame" }
 local TOP = -60 -- where the panels start, below the title bar and the toggle button
 

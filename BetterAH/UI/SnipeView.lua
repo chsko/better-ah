@@ -35,7 +35,7 @@ SnipeView.NEAR_BAR_ROOM, SnipeView.NEAR_BAR_GAP = 22, 8
 SnipeView.NEAR_ROW = 17
 -- Rows the closest list shows at a time; a scroll bar beside it reaches the rest (Sniper.CLOSEST, #201).
 -- The mouse wheel over the tab still buys, so the list scrolls only by its bar (Christian, #201).
-SnipeView.NEAR_VISIBLE = 5
+SnipeView.NEAR_VISIBLE = 11 -- 5 until the window grew 108 px taller (#359)
 -- A row whose listing is new or changed blinks: two fades in and out over FLASH seconds, up to
 -- FLASH_ALPHA (#201).
 SnipeView.FLASH, SnipeView.FLASH_PULSES, SnipeView.FLASH_ALPHA = 1.2, 2, 0.35

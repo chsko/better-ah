@@ -13,6 +13,8 @@ local WIDTH, HEIGHT, DETAIL = 760, 470, 280
 local TOP = -60
 local LIST_WIDTH = WIDTH - DETAIL - 40
 MailboxWindow.WIDTH, MailboxWindow.HEIGHT = WIDTH, HEIGHT
+-- Rows the mail list shows: its own count, as the Mailbox kept its height when the AH window grew (#359).
+MailboxWindow.ROWS = 14
 -- Laid out for the rows' width beside the scroll bar.
 MailboxWindow.COLUMNS = {
   { "Kind", 4, 58, "LEFT" }, { "Item or sender", 66, 186, "LEFT" }, { "Qty", 254, 30 }, { "Gold", 288, 80 },
@@ -108,7 +110,7 @@ function MailboxWindow:build()
   list:SetSize(LIST_WIDTH, HEIGHT + TOP - 30)
   self.list = list
   self.listRows = rowsHost(env):buildRows(list, MailboxWindow.COLUMNS, function(r) self:clickRow(r) end,
-    function(offset) self:scrollTo(offset) end, LIST_WIDTH)
+    function(offset) self:scrollTo(offset) end, LIST_WIDTH, MailboxWindow.ROWS)
   if list.EnableMouseWheel then
     list:EnableMouseWheel(true)
     list:SetScript("OnMouseWheel", function(_, delta) self:scrollTo(self.offset - delta * 3) end)

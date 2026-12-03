@@ -14,7 +14,7 @@ MyAuctionsView.COLUMNS = {
 }
 MyAuctionsView.FILTERS = { { "all", "All" }, { "undercut", "Undercut" }, { "lowest", "Lowest" }, { "sold", "Sold" } }
 MyAuctionsView.FILTER_HEIGHT = 26
-MyAuctionsView.ROWS = 14
+MyAuctionsView.ROWS = 20 -- Window.ROWS (Window.lua loads after the views)
 -- Status colours: orange and light blue differ in lightness too, so they can be told apart without hue.
 MyAuctionsView.COLORS = { undercut = "ffff9a3c", lowest = "ff8fd0ff", sold = "ffffd100", dim = "ff9d9d9d" }
 

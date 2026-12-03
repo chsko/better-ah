@@ -20,7 +20,7 @@ LedgerView.ITEM_COLUMNS = {
   { "Avg sold", 346, 70 }, { "Profit", 420, 96 },
 }
 LedgerView.TOP_ROWS = 30 -- the tab and drop-down rows above the list; its headings sit 32 below this
-LedgerView.ROWS = 14
+LedgerView.ROWS = 20 -- Window.ROWS (Window.lua loads after the views)
 LedgerView.CHART_HEIGHT = 240
 LedgerView.MAX_BARS = 60 -- the most days the chart draws; older ones are left off
 -- Gold in light blue, gold out orange: they differ in lightness too, so they can be told apart without hue.

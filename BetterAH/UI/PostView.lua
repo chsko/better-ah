@@ -168,7 +168,7 @@ function PostView.targetSum(outlook)
     rows = {
       { label = string.format("Sell %s x %s", units, money(o.price)), amount = money(o.sale) },
       { label = "- 5% auction house cut", amount = "-" .. money(o.cut) },
-      { label = string.format("- Snipes paid (%s each)", money(math.floor(o.paid / o.units + 0.5))),
+      { label = string.format("- Snipe cost (%s each)", money(math.floor(o.paid / o.units + 0.5))),
         amount = "-" .. money(o.paid) },
       { label = "= Profit", amount = signed(o.profit), colour = colour, total = true },
       { label = "- Target profit", amount = "-" .. money(o.target) },

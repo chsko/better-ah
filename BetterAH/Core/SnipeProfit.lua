@@ -330,11 +330,32 @@ function SnipeProfit:held(sales, owned)
   return out
 end
 
--- A green's price and target profit split over its mats by their value (valueOf(matID), one unit), or by
--- count when a mat has no value: per pool unit of mat id. Cached on the held list's unit.
+local CUT = 0.05
+
+-- What one pool unit of a held mat cost and the target profit it carries, per pool unit; cached on the
+-- unit. A green was bought at a price against its worth (the sniper's average disenchant value, after the
+-- cut), so each mat costs its own value after the cut times price over worth, and carries target profit
+-- over worth of it the same way (#356). Disenchant luck then evens out: a green that gave only dust
+-- doesn't load its whole price onto the dust. Posting at the break-even floor about covers a snipe at its
+-- max price (to rounding, and while the worth hasn't moved). Without a worth or a value for each of its
+-- mats, the price and target profit are split over the mats it gave by their value, or by count.
 local function costOf(u, valueOf)
   if u.paidEach then return u.paidEach, u.targetEach end
-  local g, total, count, known = u.g, 0, 0, true
+  local g = u.g
+  local worth, value = tonumber(g.target and g.target.worth), tonumber(valueOf(u.id))
+  -- Every mat the green gave needs a value, else one green's mats would be costed two ways at once.
+  local valued = true
+  for id in pairs(g.de.mats or {}) do
+    local v = tonumber(valueOf(tonumber(id)))
+    if not v or v <= 0 then valued = false end
+  end
+  if valued and worth and worth > 0 and value and value > 0 then
+    local each = value * (1 - CUT) / u.w
+    u.paidEach = each * (g.c or 0) / worth
+    u.targetEach = each * SnipeProfit.targetProfit(g.target) / worth
+    return u.paidEach, u.targetEach
+  end
+  local total, count, known = 0, 0, true
   for id, n in pairs(g.de.mats or {}) do
     local v = tonumber(valueOf(tonumber(id)))
     if not v or v <= 0 then known = false else total = total + v * n end
@@ -342,7 +363,7 @@ local function costOf(u, valueOf)
   end
   local share
   if known and total > 0 then
-    share = (tonumber(valueOf(u.id)) or 0) * u.got / total
+    share = (value or 0) * u.got / total
   else
     share = count > 0 and u.got / count or 0
   end
@@ -351,8 +372,6 @@ local function costOf(u, valueOf)
   u.targetEach = units > 0 and SnipeProfit.targetProfit(g.target) * share / units or 0
   return u.paidEach, u.targetEach
 end
-
-local CUT = 0.05
 
 -- What posting quantity of mat item at price each earns against the snipe targets that bought them (#352).
 -- held: from SnipeProfit:held. listed: how many of the mat are on the auction house now; they are the
@@ -391,7 +410,8 @@ function SnipeProfit.outlook(held, item, quantity, price, listed, valueOf)
   local net = math.floor(price * units * (1 - CUT) + 1e-6)
   paid, target = int(paid), int(target)
   local profit = net - paid
-  local status = profit >= target and "target" or profit >= 0 and "short" or "loss"
+  -- A copper a mat under nothing is rounding (the floor, a percent target), not a loss.
+  local status = profit >= target and "target" or profit >= -math.ceil(units) and "short" or "loss"
   local targetPrice = math.ceil((paid + target) / units / (1 - CUT) - 1e-6)
   return { quantity = quantity, units = units, price = price, sale = sale, cut = sale - net, paid = paid,
     target = target, profit = profit,

@@ -2718,6 +2718,13 @@ describe("Window", function()
       return out
     end
 
+    -- The detail text the Post view shows: an item's in its scroll area, else the panel's own.
+    local function postDetail(w)
+      local pv = w.postView
+      if pv.detailFrame:IsShown() then return pv.detailText:GetText() end
+      return w.detailBody:GetText()
+    end
+
     local function postSetup()
       local env, w, ns = setup()
       env.containers[0] = { linen, { itemID = 2589, count = 20, name = "Linen Cloth" },
@@ -2742,7 +2749,7 @@ describe("Window", function()
       assert.equal("9s 50c", cells(w, 1)[3])
       w.postView.rows[1].button:Click()
       assert.matches("Your own auction is the cheapest listing, at 9s 50c each, so this posts at 9s 50c",
-        w.detailBody:GetText(), 1, true)
+        postDetail(w), 1, true)
     end)
 
     it("counts other sellers' listings toward market value, once per day, and not as a full scan", function()
@@ -2759,9 +2766,9 @@ describe("Window", function()
       assert.is_nil(ns.prices:marketValue("/1/Horde", "i:4306", env.now))
       assert.is_nil(ns.prices:lastScan("/1/Horde"), "a search is not a full scan")
       w.postView.rows[2].button:Click()
-      assert.matches("nobody else has it listed", w.detailBody:GetText(), 1, true)
+      assert.matches("nobody else has it listed", postDetail(w), 1, true)
       w.postView.rows[3].button:Click()
-      assert.matches("too few other listings", w.detailBody:GetText(), 1, true)
+      assert.matches("too few other listings", postDetail(w), 1, true)
       w.postView.queue:forget("i:2589") -- looked up again, as after a post
       w.postView:refresh()
       env.runTimers()
@@ -2769,7 +2776,7 @@ describe("Window", function()
       w:select("prices")
       w.rows[1].button:Click()
       assert.matches("Post view check today: the middle price of the 50 units other sellers have listed.",
-        w.detailBody:GetText(), 1, true)
+        postDetail(w), 1, true)
     end)
 
     it("tries failed price checks again later and after a full scan, and rereads an empty bag read (#82)", function()
@@ -2855,7 +2862,7 @@ describe("Window", function()
       assert.equal("Post next: Lesser Nether Essence, 20 for 38s 83c each", w.postView.postButton:GetText(),
         "advice only: it still posts as is")
       w.postView.rows[1].button:Click()
-      local text = w.detailBody:GetText()
+      local text = postDetail(w)
       assert.matches("Post 20 as is: 7g 37s", text, 1, true)
       assert.matches("Combine into 6 Greater Nether Essence, 2 left: 7g 55s", text, 1, true)
       assert.matches("Combining earns 17s 67c more, after the 5% cut.", text, 1, true)
@@ -2875,10 +2882,10 @@ describe("Window", function()
     it("words the break-even floor as what covers the snipes (#326)", function()
       local _, _, ns = postSetup()
       local mf = { source = "breakeven", share = 0.89, profit = 0.11, marketValue = 4750 }
-      assert.equal("the least that covers what your snipes paid, 11% under the 47s 50c market value",
+      assert.equal("the least that covers a snipe at its max price, 11% under the 47s 50c market value",
         ns.PostView.matFloorSource(mf))
       mf.share, mf.profit = 1, 0
-      assert.equal("the least that covers what your snipes paid, the 47s 50c market value",
+      assert.equal("the least that covers a snipe at its max price, the 47s 50c market value",
         ns.PostView.matFloorSource(mf), "no '0% under'")
     end)
 
@@ -2900,29 +2907,49 @@ describe("Window", function()
       -- 17s 99c is 17s 9c after the cut: under the 18s 95c target price, above the 15s paid.
       assert.equal("|cffff9a2e17s 99c|r", cells(w, 1)[3])
       pv.rows[1].button:Click()
-      local text = w.detailBody:GetText()
-      assert.matches("Snipes paid 15s 0c each, target price 18s 95c.", text, 1, true)
-      assert.matches("Expected profit on 20: |cffff9a2e+41s 81c|r (target +60s 0c).", text, 1, true)
-      assert.matches("18s 19c short of your target, after the 5% cut.", text, 1, true)
+      local function sum()
+        local out = { pv.sumTitle:GetText() }
+        for _, r in ipairs(pv.sumRows) do
+          out[#out + 1] = r.left:GetText() .. " | " .. r.right:GetText() .. (r.rule:IsShown() and " (rule)" or "")
+        end
+        out[#out + 1] = pv.sumNote:GetText()
+        return out
+      end
+      assert.is_true(pv.sumBox:IsShown())
+      assert.same({ "Your snipe target",
+        "Sell 20 x 17s 99c | 3g 59s 80c",
+        "- 5% auction house cut | -17s 99c",
+        "- Snipes paid (15s 0c each) | -3g 0s 0c",
+        "= Profit | |cffff9a2e+41s 81c|r (rule)",
+        "- Target profit | -60s 0c",
+        "= Short of your target | |cffff9a2e-18s 19c|r (rule)",
+        "Hits your target at 18s 95c each." }, sum())
+      -- The explanation scrolls in its own area above the posting profile, so it never runs into the fields.
+      assert.is_true(pv.detailFrame:IsShown())
+      assert.equal("", w.detailBody:GetText())
+      pv.detailFrame:SetHeight(60)
+      pv:scrollDetail(1000)
+      assert.is_true(pv.detailBar:IsShown())
+      assert.is_true(pv.detailScroll > 0)
+      w:select("prices")
+      assert.is_false(pv.detailFrame:IsShown())
     end)
 
-    it("words the snipe target lines for over, loss and part-sniped posts (#352)", function()
+    it("sets the snipe target out as a sum, for over and part-sniped posts (#352)", function()
       local _, _, ns = postSetup()
       assert.equal("12s 0c", ns.PostView.priceText(1200, nil))
       assert.equal("|cff4cd96412s 0c|r", ns.PostView.priceText(1200, { status = "target" }))
       assert.equal("|cffff5a4a12s 0c|r", ns.PostView.priceText(1200, { status = "loss" }))
-      local over = ns.PostView.targetLines({ quantity = 4, units = 4, paid = 400, target = 100, profit = 150,
-        targetPrice = 132, status = "target" })
-      assert.equal("50c over your target, after the 5% cut.", over[4])
-      local loss = ns.PostView.targetLines({ quantity = 5, units = 2, paid = 2000, target = 200, profit = -300,
-        targetPrice = 1158, status = "loss" })
-      assert.equal("Expected profit on 2: |cffff5a4a-3s 0c|r (target +2s 0c).", loss[3])
-      assert.equal("Only 2 of the 5 came from snipes.", loss[5])
-      assert.is_nil(ns.PostView.targetLines(nil))
-      local part = ns.PostView.targetLines({ quantity = 1, units = 1 / 3, paid = 3000, target = 1000, profit = 800,
-        targetPrice = 12632, status = "short" })
-      assert.equal("Snipes paid 90s 0c each, target price 1g 26s 32c.", part[2])
-      assert.equal("Only 0.3 of the 1 came from snipes.", part[5])
+      local over = ns.PostView.targetSum({ quantity = 4, units = 4, price = 150, sale = 600, cut = 30, paid = 400,
+        target = 100, profit = 170, targetPrice = 132, status = "target" })
+      assert.same({ label = "= Over your target", amount = "+70c", colour = "ff4cd964", total = true }, over.rows[6])
+      assert.equal("Your snipe target", over.title)
+      local part = ns.PostView.targetSum({ quantity = 1, units = 1 / 3, price = 12000, sale = 4000, cut = 200,
+        paid = 3000, target = 1000, profit = 800, targetPrice = 12632, status = "short" })
+      assert.equal("Your snipe target, 1/3 of 1 from snipes", part.title)
+      assert.equal("Sell 1/3 x 1g 20s 0c", part.rows[1].label)
+      assert.equal("- Snipes paid (90s 0c each)", part.rows[3].label)
+      assert.is_nil(ns.PostView.targetSum(nil))
     end)
 
     it("shows only disenchant materials with their floors from the rule (#71)", function()
@@ -2951,19 +2978,19 @@ describe("Window", function()
       assert.same({ "Strange Dust", "40", "17s 99c", "15s 0c", "Ready: 20" }, cells(w, 2), "Post at most 20")
       assert.equal("Post next: Strange Dust, 20 for 17s 99c each", pv.postButton:GetText())
       pv.rows[1].button:Click()
-      assert.matches("a third of Greater Magic Essence's floor of 21s 0c", w.detailBody:GetText(), 1, true)
-      assert.matches("Posting as is earns 2s 70c more, after the 5% cut.", w.detailBody:GetText(), 1, true)
+      assert.matches("a third of Greater Magic Essence's floor of 21s 0c", postDetail(w), 1, true)
+      assert.matches("Posting as is earns 2s 70c more, after the 5% cut.", postDetail(w), 1, true)
       pv.rows[2].button:Click()
-      assert.matches("Your floor is 15s 0c (the least that covers what your snipes paid, 25% under the 20s 0c "
+      assert.matches("Your floor is 15s 0c (the least that covers a snipe at its max price, 25% under the 20s 0c "
         .. "market value).",
-        w.detailBody:GetText(), 1, true)
+        postDetail(w), 1, true)
 
       assert.is_true(pv.ruleButton:IsShown())
       pv.ruleButton:Click()
       assert.equal("Floor rule for all mats", w.detailTitle:GetText())
       assert.is_true(pv.ruleEditor:IsShown())
       assert.is_true(pv.ruleBreakEven:GetChecked())
-      assert.matches("Your smallest snipe profit is 25%", w.detailBody:GetText(), 1, true)
+      assert.matches("Your smallest snipe profit is 25%", postDetail(w), 1, true)
       pv.rulePercentInput:SetText("60")
       pv.rulePercentInput.scripts.OnEnterPressed(pv.rulePercentInput)
       assert.is_true(pv.rulePercent:GetChecked())
@@ -3088,7 +3115,7 @@ describe("Window", function()
       env.runTimers(10)
       assert.equal("Not checked", cells(w, 1)[5])
       w.postView.rows[1].button:Click()
-      assert.equal("Couldn't check the price: no answer from the auction house.", w.detailBody:GetText())
+      assert.equal("Couldn't check the price: no answer from the auction house.", postDetail(w))
     end)
 
     it("asks for a second click when the game wants the post confirmed", function()
@@ -3139,7 +3166,7 @@ describe("Window", function()
       assert.equal(table.concat({
         "The cheapest other listing is 9s 50c each, so this posts at 9s 49c, 1 copper under it.",
         "Your floor is 8s 0c (80% of the 10s 0c market value).", "", "Posts all 40 in one go.",
-      }, "\n"), w.detailBody:GetText())
+      }, "\n"), postDetail(w))
 
       w.postView.rows[2].button:Click()
       assert.is_true(w.postView.editor:IsShown())
@@ -3150,7 +3177,7 @@ describe("Window", function()
       w.postView.saveButton:Click()
       assert.same({ limit = 5, duration = 1 }, ns.posting:profile("i:4306"))
       assert.equal("Ready: 5", cells(w, 2)[5])
-      assert.matches("Posts 5 in one go.\nThe other 5 stay in your bags (Post at most 5).", w.detailBody:GetText(), 1,
+      assert.matches("Posts 5 in one go.\nThe other 5 stay in your bags (Post at most 5).", postDetail(w), 1,
         true)
       w.postView.limitInput:SetText("0")
       w.postView.saveButton:Click()
@@ -3167,7 +3194,7 @@ describe("Window", function()
       env.openAuctionHouse()
       env.runTimers()
       w.postView.rows[3].button:Click()
-      assert.matches("below your floor of 8s 0c", w.detailBody:GetText())
+      assert.matches("below your floor of 8s 0c", postDetail(w))
       w.postView.floorInput:SetText("4s")
       w.postView.floorButton:Click()
       assert.equal(400, ns.posting:floor("/1/Horde", "i:2592"))
@@ -3186,10 +3213,10 @@ describe("Window", function()
       env.openAuctionHouse()
       w.postView.rows[1].button:Click()
       w:select("prices")
-      local before = w.detailBody:GetText()
+      local before = postDetail(w)
       env.runTimers(10)
       env.fire("AUCTION_HOUSE_AUCTION_CREATED", 1)
-      assert.equal(before, w.detailBody:GetText())
+      assert.equal(before, postDetail(w))
       assert.is_false(w.postView.editor:IsShown())
     end)
 
@@ -3204,7 +3231,7 @@ describe("Window", function()
       env.fire("BAG_UPDATE_DELAYED") -- and are tried again
       env.runTimers()
       assert.equal("Ready: 10", cells(w, 2)[5])
-      assert.matches("The cheapest other listing is 21s 0c each, so this posts at 20s 99c", w.detailBody:GetText())
+      assert.matches("The cheapest other listing is 21s 0c each, so this posts at 20s 99c", postDetail(w))
       assert.equal("", w.postView.limitInput:GetText())
     end)
 

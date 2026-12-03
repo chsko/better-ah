@@ -1101,6 +1101,7 @@ function Window:renderView()
   if view ~= "post" then
     self.postView.wanted = nil -- a hand-off (#313) not taken while Post was on screen is dropped
     self.postView.editor:Hide()
+    self.postView:setDetail(nil)
     if self.postView.ruleEditor then self.postView.ruleEditor:Hide() end
   end
   if view ~= "disenchant" then self.disenchantView:hideEditors() end

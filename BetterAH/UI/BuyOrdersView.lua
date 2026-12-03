@@ -24,7 +24,7 @@ BuyOrdersView.TOP_ROWS = 4
 BuyOrdersView.REST, BuyOrdersView.HOLD_POLL, BuyOrdersView.LOG_LINES = 0.05, 0.25, 8
 BuyOrdersView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 BuyOrdersView.COLORS = { dim = "ff9d9d9d", ready = "ff1eff00", filled = "ffffd100", bad = "ffff4040",
-  hint = "ffffcc33" }
+  hint = "ffffcc33", link = "ff71d5ff" }
 BuyOrdersView.ERRORS = {
   item = "Type the name of an item your scans have seen, like Swiftthistle.",
   max = "Type the most to pay each, like 5s 50c.",
@@ -222,6 +222,42 @@ function BuyOrdersView:buildDetailButtons()
   ns.Window.tooltip(env, delete, "Delete", "Remove this order. Your Ledger keeps its buys.")
   delete:SetScript("OnClick", function() self:deleteSelected() end)
   self.deleteButton = delete
+
+  -- "Investment: <name>, sell by <date>" under the order's details: a click opens it in Investments (#317).
+  local link = env.CreateFrame("Button", nil, w.detailLayer)
+  link:SetPoint("TOPLEFT", w.detailBody, "BOTTOMLEFT", 0, -10)
+  link:SetSize(BuyOrdersView.FORM_WIDTH, 16)
+  local text = link:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  text:SetPoint("LEFT", link, "LEFT", 0, 0)
+  text:SetWidth(BuyOrdersView.FORM_WIDTH)
+  text:SetJustifyH("LEFT")
+  if text.SetWordWrap then text:SetWordWrap(false) end
+  link:SetFontString(text)
+  link:SetScript("OnClick", function() self:openInvestment() end)
+  ns.Window.tooltip(env, link, "Investment", "This order's buys go into this investment. Click to open it in "
+    .. "Investments.")
+  link:Hide()
+  self.investLink = link
+end
+
+-- The linked investment's line under an order's details.
+function BuyOrdersView:renderInvestLink(o)
+  local inv = self:investment(o)
+  if not inv then return self.investLink:Hide() end
+  local by = inv.sellBy and ns.InvestmentsView and ns.InvestmentsView.dayText(self.env, inv.sellBy) or ""
+  self.investLink:SetText(color(BuyOrdersView.COLORS.dim, "Investment: ")
+    .. color(BuyOrdersView.COLORS.link, inv.name .. (by ~= "" and (", sell by " .. by) or "")))
+  self.investLink:Show()
+end
+
+-- Opens the selected order's investment in Investments.
+function BuyOrdersView:openInvestment()
+  local inv = self:investment(self.selected and self:book():get(self.selected))
+  local view = self.window.investmentsView
+  if not (inv and view) then return end
+  -- An open Investments form keeps its panel: the view is shown as it is, so the draft isn't lost.
+  if not view.editing then view.tab, view.selected, view.offset = "open", inv.id, 0 end
+  self.window:select("investments")
 end
 
 -- The New order / Edit form, on the detail panel.
@@ -259,8 +295,22 @@ function BuyOrdersView:buildForm()
   field("n", "Quantity", half + 12, -56, half, "How many to buy in all.")
   field("budget", "Budget", 0, -96, half, "The most to spend in all.")
 
+  -- The investment its buys fill (#317), when Investments is there.
+  local investLabel = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  investLabel:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -136)
+  investLabel:SetText("Investment")
+  self.investLabel = investLabel
+  local drop = ns.Dropdown.radio(env, box, { width = BuyOrdersView.FORM_WIDTH, title = "Investment",
+    tip = "The investment this order's buys go into: their units and cost add to it. None keeps the order "
+      .. "on its own.",
+    options = function() return self.investOptions or { { "none", "None" } } end,
+    get = function() return self.editing and self.editing.investment or "none" end,
+    set = function(value) if self.editing then self.editing.investment = value end end })
+  drop:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -150)
+  self.investDrop = drop
+
   local preview = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  preview:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -140)
+  preview:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -184)
   preview:SetWidth(BuyOrdersView.FORM_WIDTH)
   preview:SetJustifyH("LEFT")
   preview:SetSpacing(3)
@@ -293,6 +343,7 @@ function BuyOrdersView:hide()
   if self.form then self.form:Hide() end
   if self.saveButton then self.saveButton:Hide(); self.cancelButton:Hide() end
   if self.detailButtons then self.detailButtons:Hide() end
+  if self.investLink then self.investLink:Hide() end
   if self.runBox then self.runBox:Hide() end
 end
 
@@ -324,11 +375,19 @@ function BuyOrdersView:setOn(index, on)
   self:render()
 end
 
+-- Counts the latest Ledger sales against the investments once as the form opens, so a sold-out one isn't
+-- offered (it walks the Ledger, too much for every keystroke).
+function BuyOrdersView:syncInvestments()
+  local view = self.window.investmentsView
+  if view and view.syncSales and self.addon.investments then view:syncSales() end
+end
+
 function BuyOrdersView:newOrder()
   -- An open form keeps the detail panel until Save or Cancel, so a draft isn't lost.
   if self.editing then return end
   self.lastItem = nil
-  self.editing = { id = nil }
+  self.editing = { id = nil, investment = "none" }
+  self:syncInvestments()
   self.message, self.confirmDelete = nil, nil
   for _, e in pairs(self.inputs) do e:SetText("") end
   self:render()
@@ -338,7 +397,8 @@ function BuyOrdersView:editSelected()
   local o = self.selected and self:book():get(self.selected)
   if not o then return end
   self.lastItem = nil
-  self.editing = { id = o.id }
+  self.editing = { id = o.id, investment = self:investment(o) and o.investment or "none" }
+  self:syncInvestments()
   self.message, self.confirmDelete = nil, nil
   local values = { name = o.name, max = money(o.max), n = tostring(o.n), budget = money(o.budget) }
   for k, e in pairs(self.inputs) do e:SetText(values[k] or "") end
@@ -382,6 +442,74 @@ function BuyOrdersView:readForm()
     n = count:match("^%d+$") and tonumber(count) or nil, budget = ns.Money.parse(i.budget:GetText() or "") }
 end
 
+-- Whether an investment can take an order's buys: the same item, and still open (one that sold out is
+-- closed, and buys into it would never be counted as sold).
+function BuyOrdersView.fits(inv, item)
+  return inv ~= nil and inv.item ~= nil and inv.item == item and not inv.closed
+    and (not ns.Investments or ns.Investments.isOpen(inv))
+end
+
+-- The investment an order is linked to, or nil (none, Investments isn't there, or it no longer fits).
+function BuyOrdersView:investment(o)
+  local book = self.addon.investments
+  local inv = o and o.investment and book and book.get and book:get(o.investment) or nil
+  return BuyOrdersView.fits(inv, o and o.item) and inv or nil
+end
+
+-- The item the form's Investment choices are for: the typed one, or the edited order's while its name is
+-- unchanged (the client may not know the name yet after login).
+function BuyOrdersView:formItem()
+  local f = self:readForm()
+  if f.item then return f.item, f.name end
+  local o = self.editing and self.editing.id and self:book():get(self.editing.id)
+  if o and f.name:lower() == o.name:lower() then return o.item, o.name end
+  return nil, f.name
+end
+
+-- The form's Investment choices: None, the open investments of the form's item, and New for that item
+-- (not while Investments' own form is open: it would replace that draft). { { value, label }, ... }.
+function BuyOrdersView:investmentOptions()
+  local out = { { "none", "None" } }
+  local book = self.addon.investments
+  local item, name = nil, nil
+  if self.editing then item, name = self:formItem() end
+  if not (book and book.openFor and item) then return out end
+  for _, inv in ipairs(book:openFor(item)) do
+    if BuyOrdersView.fits(inv, item) then
+      local by = inv.sellBy and ns.InvestmentsView and ns.InvestmentsView.dayText(self.env, inv.sellBy) or ""
+      out[#out + 1] = { inv.id, by ~= "" and (inv.name .. ", sell by " .. by) or inv.name }
+    end
+  end
+  local view = self.window.investmentsView
+  if view and view.newFrom and not view.editing then out[#out + 1] = { "new", "New: " .. name } end
+  return out
+end
+
+-- Links a saved order to the form's pick: an open investment of its item, or none. New opens Investments'
+-- form for the item, and only its Save links the order, to what was saved if it fits the order's item (Cancel
+-- keeps the link it had). Without Investments the link is kept as it is.
+function BuyOrdersView:linkSaved(o, pick)
+  local book, investments = self:book(), self.addon.investments
+  if not (investments and investments.get) then return end
+  if pick == "new" then
+    local view = self.window.investmentsView
+    if not view then return end
+    local id = o.id
+    view:newFrom({ item = o.item, name = o.name, n = 0, cost = 0 }, function(invId)
+      local order = book:get(id)
+      if not order then return end
+      if BuyOrdersView.fits(investments:get(invId), order.item) then
+        book:link(id, invId)
+      else
+        self:say(order.name .. " isn't linked: the new investment is for another item.")
+      end
+    end)
+    return
+  end
+  local inv = type(pick) == "number" and investments:get(pick) or nil
+  book:link(o.id, BuyOrdersView.fits(inv, o.item) and pick or nil)
+end
+
 function BuyOrdersView:save()
   local editing = self.editing
   if not editing then return end
@@ -407,6 +535,7 @@ function BuyOrdersView:save()
     return self:render()
   end
   self.editing, self.message, self.selected = nil, nil, o.id
+  self:linkSaved(o, editing.investment)
   if self.running then
     -- New limits or a new item: what was seen for the order before no longer plans it.
     if editing.id then self.listings[o.id] = nil end
@@ -470,6 +599,7 @@ end
 -- Under the form: the item's prices, which limit stops the order first, and what is wrong.
 function BuyOrdersView:renderPreview()
   if not self.editing then return end
+  self:renderInvestDrop()
   local f = self:readForm()
   local c = BuyOrdersView.COLORS
   if f.item then
@@ -492,6 +622,23 @@ function BuyOrdersView:renderPreview()
   self.preview:SetText(table.concat(lines, "\n"))
 end
 
+-- Shows the Investment pick when Investments is there, and drops a pick the item no longer has.
+function BuyOrdersView:renderInvestDrop()
+  local on = self.addon.investments ~= nil and self.window.investmentsView ~= nil
+  self.investLabel:SetShown(on)
+  self.investDrop:SetShown(on)
+  if not on then return end
+  -- Worked out once here; the drop-down reads this list.
+  self.investOptions = self:investmentOptions()
+  local pick, found = self.editing.investment, false
+  for _, option in ipairs(self.investOptions) do
+    if option[1] == pick then found = true end
+  end
+  -- Only an item that is known drops a pick: while the name is being typed it stays (Save checks it again).
+  if not found and self:formItem() then self.editing.investment = "none" end
+  self.investDrop.refresh()
+end
+
 function BuyOrdersView:renderDetail(o)
   local w = self.window
   local editing = self.editing ~= nil
@@ -500,12 +647,14 @@ function BuyOrdersView:renderDetail(o)
   self.runBox:SetShown(run)
   if run then
     self.form:Hide(); self.saveButton:Hide(); self.cancelButton:Hide(); self.detailButtons:Hide()
+    self.investLink:Hide()
     return self:renderRun()
   end
   self.form:SetShown(editing)
   self.saveButton:SetShown(editing)
   self.cancelButton:SetShown(editing)
   self.detailButtons:SetShown(not editing and o ~= nil)
+  if editing or not o then self.investLink:Hide() end
   if editing then
     w.detailTitle:SetText(self.editing.id and "Edit order" or "New order")
     w.detailBody:SetText("")
@@ -549,6 +698,7 @@ function BuyOrdersView:renderDetail(o)
     if seen then kv("Scanned", ns.Time.ago(seen, self:now())) end
   end
   w.detailBody:SetText(table.concat(lines, "\n"))
+  self:renderInvestLink(o)
   self.renewButton:SetEnabled(o.bought > 0 or o.spent > 0)
   self.deleteButton:SetText(self.confirmDelete == o.id and "Sure?" or "Delete")
 end
@@ -742,6 +892,7 @@ end
 
 function BuyOrdersView:say(text)
   local stamp = type(self.env.date) == "function" and self.env.date("%H:%M", self:now()) or ""
+  self.log = self.log or {}
   table.insert(self.log, 1, (stamp ~= "" and (stamp .. " ") or "") .. text)
   while #self.log > BuyOrdersView.LOG_LINES do table.remove(self.log) end
 end
@@ -842,11 +993,30 @@ function BuyOrdersView:booked(o, n, total)
   if purchases then purchases:bought(o.item, nil, n, total, now) end
   local ledger = self.addon.ledgerAPI
   if ledger then ledger:bought(o.item, o.name, n, total, "Buy orders") end
+  self:addToInvestment(o, n, total, now)
   self.spent = (self.spent or 0) + total
   self:say(string.format("Bought %d %s for %s.", n, o.name, money(total)))
   if filled then self:say(o.name .. " is filled.") end
   -- Less gold now: every other card is worked out again.
   if self.running then self:replanAll() end
+end
+
+-- Adds a buy to the order's investment (#317), once: Investments keeps it so the Ledger's record of the same
+-- buy isn't counted again. An investment that was deleted unlinks the order.
+function BuyOrdersView:addToInvestment(o, n, total, now)
+  local book = self.addon.investments
+  if not (o.investment and book and book.addBuy and book.get) then return end
+  local linked = book:get(o.investment)
+  if not linked then
+    self:book():link(o.id, nil)
+    return self:say(o.name .. "'s investment was deleted, so the order is no longer linked.")
+  end
+  if not BuyOrdersView.fits(linked, o.item) then
+    self:book():link(o.id, nil)
+    return self:say(o.name .. "'s investment is sold out or for another item now, so the order is no longer "
+      .. "linked and this buy isn't in it.")
+  end
+  book:addBuy(o.investment, n, total, now)
 end
 
 -- Drops an order's plan after a buy or a miss, and checks it again next.

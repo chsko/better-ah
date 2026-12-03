@@ -40,6 +40,7 @@ Core/SnipeProfit.lua
 Core/DisenchantTracker.lua
 Core/Ledger.lua
 Core/Investments.lua
+Core/BuyOrders.lua
 Core/Mailbox.lua
 Core/MailCollect.lua
 Core/MailSend.lua

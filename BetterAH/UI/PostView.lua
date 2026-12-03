@@ -83,8 +83,13 @@ function PostView.matFloorSource(mf)
       money(c.floor))
   end
   if mf.source == "breakeven" then
-    return string.format("%s of the %s market value: break-even for your snipes at a %s profit",
-      percent(mf.share), money(mf.marketValue), percent(mf.profit))
+    -- Selling at this, after the cut, gets back the most a snipe target pays for these mats.
+    if percent(mf.profit) == "0%" then
+      return string.format("the least that covers what your snipes paid, the %s market value",
+        money(mf.marketValue))
+    end
+    return string.format("the least that covers what your snipes paid, %s under the %s market value",
+      percent(mf.profit), money(mf.marketValue))
   end
   return string.format("%s of the %s market value, the floor rule for all mats", percent(mf.share),
     money(mf.marketValue))

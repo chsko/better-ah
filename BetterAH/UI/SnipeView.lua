@@ -845,19 +845,8 @@ function SnipeView:tick(run)
           -- Finds kept from an earlier lookup that this one no longer lists are gone (#304).
           self.session:delisted(self:now(), c.itemKey, listings, SnipeView.GONE, self.buying)
         end
-        local found = false
-        for _, l in ipairs(ns.Sniper.buys(listings, c.max)) do
-          local auctionAPI = self.addon.auctionAPI
-          local itemName = l.link or (auctionAPI and auctionAPI:itemName("i:" .. c.itemKey.itemID))
-          local find = { auctionID = l.auctionID, itemID = c.itemKey.itemID, itemKey = c.itemKey,
-            link = l.link, count = l.count,
-            name = itemName or ("item " .. c.itemKey.itemID),
-            price = l.unit, worth = worthOf[c.itemKey.itemID], max = c.max, target = name,
-            level = c.level, source = entry.target, band = band.min }
-          -- The target may have been deleted or edited while the lookup was out (#206).
-          local now = self:currentMax(find)
-          if now and find.price <= now then found = self.session:add(find) or found end
-        end
+        local found = self:addFinds(self.session, c.itemKey, listings, { worth = worthOf[c.itemKey.itemID],
+          max = c.max, target = name, level = c.level, source = entry.target, band = band.min })
         if found and SnipeView.settings(self.addon).sound then api:alert() end
         left = left - 1
         self:refresh()
@@ -865,6 +854,26 @@ function SnipeView:tick(run)
       end)
     end
   end, stop)
+end
+
+-- Adds an item's buys from a read of its auctions (listings) to the session as finds. from: what the
+-- finds share, taken from the lookup's target ({ worth, max, target, level, source, band }). Returns true
+-- when one is new.
+function SnipeView:addFinds(session, itemKey, listings, from)
+  local found = false
+  for _, l in ipairs(ns.Sniper.buys(listings, from.max)) do
+    local auctionAPI = self.addon.auctionAPI
+    local itemName = l.link or (auctionAPI and auctionAPI:itemName("i:" .. itemKey.itemID))
+    local find = { auctionID = l.auctionID, itemID = itemKey.itemID, itemKey = itemKey,
+      link = l.link, count = l.count,
+      name = itemName or ("item " .. itemKey.itemID),
+      price = l.unit, worth = from.worth, max = from.max, target = from.target,
+      level = from.level, source = from.source, band = from.band }
+    -- The target may have been deleted or edited while the lookup was out (#206).
+    local now = self:currentMax(find)
+    if now and find.price <= now then found = session:add(find) or found end
+  end
+  return found
 end
 
 -- Says in the debug log why a check stopped reading pages where it did (#285).
@@ -913,6 +922,8 @@ SnipeView.READY_HOLD = 3 -- seconds checks wait after a read made the next buy r
 -- bought. Checks wait meanwhile, and for READY_HOLD seconds after, so a browse doesn't make it stale again
 -- before the click or notch. Auctions the read no longer lists (and that a full read would have shown:
 -- something at their price or dearer is listed) are written off, this find's and the item's others (#304).
+-- What the read lists that no check has turned up yet becomes finds too, and the top find, if the read
+-- listed it, is the buy made ready (#362).
 function SnipeView:freshen(find)
   if self.freshening or not self.running then return end
   local run, session = self.run, self.session
@@ -922,13 +933,28 @@ function SnipeView:freshen(find)
     if self.run ~= run or self.session ~= session then return end
     if listings then
       session:sawListings(find.itemKey, listings)
-      local listed = false
-      for _, l in ipairs(listings) do
-        if l.auctionID == find.auctionID then listed = true end
-      end
       -- Every waiting find of the item the read no longer lists goes, not just this one (#304).
       session:delisted(self:now(), find.itemKey, listings, SnipeView.GONE, self.buying)
-      if listed then self.readyFor, self.readyAt = find.auctionID, self:fineTime() end
+      -- What the read lists that no check has turned up yet (a seller listing more at the browse's
+      -- cheapest price, which checks don't look up again for RELOOK seconds) becomes finds too (#362).
+      -- The new finds share the old one's target, with its worth as the target is now.
+      local from = { worth = find.worth, max = find.max, target = find.target, level = find.level,
+        source = find.source, band = find.band }
+      for _, e in ipairs(self:runnable()) do
+        if e.target == find.source and e.row.band.min == find.band then
+          local m, worth = self:maxFor(e, find.itemID)
+          if m then from.max, from.worth = m, worth end
+        end
+      end
+      if self:addFinds(session, find.itemKey, listings, from) and SnipeView.settings(self.addon).sound then
+        self:api():alert()
+      end
+      -- The next buy is ready if the read listed it: this find, or a cheaper one the read just added.
+      local top, listed = session:next(), false
+      for _, l in ipairs(listings) do
+        if top and l.auctionID == top.auctionID then listed = true end
+      end
+      if listed then self.readyFor, self.readyAt = top.auctionID, self:fineTime() end
     end
     self:refresh()
   end, true)

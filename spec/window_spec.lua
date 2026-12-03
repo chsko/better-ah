@@ -2421,6 +2421,54 @@ describe("Window", function()
         assert.matches("1 at this price", s.cardLabel:GetText())
       end)
 
+      it("adds new listings a read of the next buy's item turns up at the same cheapest price (#362)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        assert.matches("1 at this price", s.cardLabel:GetText())
+        -- A seller lists another at 9s: the browse's cheapest stays 9s, so checks don't look the item up
+        -- again, but the read made on the card does see it.
+        table.insert(env.listings[5001], 2, { buyoutAmount = 900, auctionID = 80, itemLink = "[Ridgeback Bracers]" })
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.matches("2 at this price", s.cardLabel:GetText())
+        assert.equal(3, #s.session.finds)
+      end)
+
+      it("swaps a cheaper listing from the card's read in over a find still listed, then buys it (#362)", function()
+        local env, _, _, s = snipeSetup()
+        env.GetTime = function() return 10 end
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        table.insert(env.listings[5001], 1, { buyoutAmount = 800, auctionID = 82, itemLink = "[Ridgeback Bracers]" })
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.equal(82, s.session:next().auctionID)
+        assert.equal(82, s.readyFor)
+        assert.equal(3, #s.session.finds, "77 at 9s still waits behind it")
+        env.GetTime = function() return 12 end
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        assert.equal(82, env.bids[#env.bids].auctionID)
+      end)
+
+      it("puts a cheaper listing found by the card's read on the card, ready to buy (#362)", function()
+        local env, _, _, s = snipeSetup()
+        s.startButton:Click()
+        env.runTimers()
+        env.runTimers(1)
+        table.remove(env.listings[5001], 1) -- 77 sold to someone else
+        table.insert(env.listings[5001], 1, { buyoutAmount = 800, auctionID = 82, itemLink = "[Ridgeback Bracers]" })
+        s.card.mouseOver = true
+        env.runTimers(1)
+        assert.equal(82, s.session:next().auctionID)
+        assert.equal(82, s.readyFor, "the read listed it, so checks hold off for the buy")
+        s.panel.scripts.OnMouseWheel(s.panel, -1)
+        assert.equal(1, #env.bids)
+        assert.equal(82, env.bids[1].auctionID)
+      end)
+
       it("finds greens when the auction house gives no item level in its keys", function()
         local env, _, _, s = snipeSetup()
         for _, r in ipairs(env.browseResults) do r.itemKey.itemLevel = 0 end

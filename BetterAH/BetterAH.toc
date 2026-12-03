@@ -16,6 +16,7 @@ Core/Time.lua
 Core/SellTimes.lua
 Core/MarketKey.lua
 Core/MarketValue.lua
+Core/PriceHistory.lua
 Core/Disenchant.lua
 Core/ValueHistory.lua
 Core/Targets.lua

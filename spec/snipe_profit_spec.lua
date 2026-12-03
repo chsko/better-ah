@@ -327,3 +327,124 @@ describe("SnipeProfit:results (#257)", function()
     assert.equal(0, r.total.profit)
   end)
 end)
+
+describe("SnipeProfit outlook for a post (#352)", function()
+  local ns = helper.load("BetterAH/Core/Purchases.lua")
+  helper.load("BetterAH/Core/Money.lua", ns)
+  helper.load("BetterAH/Core/Disenchant.lua", ns)
+  local SnipeProfit = helper.load("BetterAH/Core/SnipeProfit.lua", ns).SnipeProfit
+  local DUST, LESSER, GREATER = 11176, 11174, 11175
+  local function int(v) return math.floor(v + 0.5) end
+  local function target(profit, worth) return { name = "Armor", min = 46, max = 50, profit = profit, worth = worth } end
+  local function values(map) return function(id) return map[id] end end
+  local function sale(t, item, n, c) return { k = "sale", t = t, item = item, n = n, c = c, cut = 0 } end
+
+  -- One green for paid copper with target profit, disenchanted at t into mats.
+  local function snipe(sp, t, paid, profit, worth, mats)
+    sp:bought(1, nil, paid, t, target(profit, worth))
+    sp:disenchanted(1, nil, "Me", t + 1, mats)
+  end
+
+  it("splits a green's price and target profit over its mats by market value", function()
+    local sp = SnipeProfit.new({})
+    -- 2 dust at 50s and 1 greater at 1g worth 2g; paid 1g 60s, target 20s.
+    snipe(sp, 10, 16000, "20s", 20000, { [DUST] = 2, [GREATER] = 1 })
+    local held = sp:held({}, nil)
+    local o = SnipeProfit.outlook(held, DUST, 2, 6000, 0, values({ [DUST] = 5000, [GREATER] = 10000 }))
+    assert.equal(2, o.units)
+    assert.equal(8000, o.paid, "half the value, half the price")
+    assert.equal(1000, o.target, "half the target profit")
+    assert.equal(2 * 5700 - 8000, o.profit, "2 at 60s, 57s each after the cut")
+    assert.equal(4737, o.targetPrice, "45s each after the cut")
+    assert.equal("target", o.status)
+  end)
+
+  it("reads a percent target from the worth the sniper saw", function()
+    local sp = SnipeProfit.new({})
+    snipe(sp, 10, 9000, "10%", 10000, { [DUST] = 2 })
+    local o = SnipeProfit.outlook(sp:held({}, nil), DUST, 2, 5000, 0, values({ [DUST] = 5000 }))
+    assert.equal(9000, o.paid)
+    assert.equal(1000, o.target)
+    assert.equal(500, o.profit, "2 x 47s 50c less 90s")
+    assert.equal("short", o.status)
+    assert.equal(5264, o.targetPrice)
+  end)
+
+  it("says loss when the post doesn't cover what the snipes paid", function()
+    local sp = SnipeProfit.new({})
+    snipe(sp, 10, 9000, "10%", 10000, { [DUST] = 2 })
+    local o = SnipeProfit.outlook(sp:held({}, nil), DUST, 2, 4000, 0, values({ [DUST] = 5000 }))
+    assert.equal(7600 - 9000, o.profit)
+    assert.equal("loss", o.status)
+  end)
+
+  it("sells the oldest held units first, after the sold ones and the ones already listed", function()
+    local sp = SnipeProfit.new({})
+    snipe(sp, 10, 1000, "1s", 2000, { [DUST] = 1 })
+    snipe(sp, 20, 2000, "2s", 4000, { [DUST] = 1 })
+    snipe(sp, 30, 3000, "3s", 6000, { [DUST] = 1 })
+    snipe(sp, 40, 4000, "4s", 8000, { [DUST] = 1 })
+    local held = sp:held({ sale(25, DUST, 1, 5000) }, nil)
+    -- The first is sold, the second is on the auction house: this post sells the third and fourth.
+    local o = SnipeProfit.outlook(held, DUST, 5, 10000, 1, values({ [DUST] = 5000 }))
+    assert.equal(2, o.units)
+    assert.equal(5, o.quantity)
+    assert.equal(7000, o.paid)
+    assert.equal(700, o.target)
+  end)
+
+  it("counts only sniped units, so farmed mats and greens bought another way don't count", function()
+    local sp = SnipeProfit.new({})
+    sp:disenchanted(2, nil, "Me", 5, { [DUST] = 3 }, 900) -- not sniped
+    snipe(sp, 10, 3000, "1s", 4000, { [DUST] = 1 })
+    local o = SnipeProfit.outlook(sp:held({}, nil), DUST, 10, 4000, 0, values({ [DUST] = 4000 }))
+    assert.equal(1, o.units)
+    assert.equal(3000, o.paid)
+    assert.is_nil(SnipeProfit.outlook(sp:held({}, nil), DUST, 3, 4000, 0, values({ [DUST] = 4000 })),
+      "the three oldest are not sniped")
+  end)
+
+  it("pools essences in lesser units, so combined greaters carry the lessers' cost", function()
+    local sp = SnipeProfit.new({})
+    snipe(sp, 10, 9000, "30s", 12000, { [LESSER] = 3 })
+    snipe(sp, 20, 9000, "30s", 12000, { [LESSER] = 3 })
+    local held = sp:held({}, function(id) return id == GREATER and 2 or 0 end)
+    local o = SnipeProfit.outlook(held, GREATER, 2, 12000, 0, values({ [LESSER] = 4000, [GREATER] = 12000 }))
+    assert.equal(2, o.units)
+    assert.equal(18000, o.paid)
+    assert.equal(6000, o.target)
+    assert.equal(2 * 11400 - 18000, o.profit)
+    assert.equal(12632, o.targetPrice)
+  end)
+
+  it("splits by count when a mat has no market value", function()
+    local sp = SnipeProfit.new({})
+    snipe(sp, 10, 3000, "3s", 6000, { [DUST] = 2, [GREATER] = 1 })
+    local o = SnipeProfit.outlook(sp:held({}, nil), GREATER, 1, 5000, 0, values({ [DUST] = 1000 }))
+    assert.equal(1000, o.paid)
+    assert.equal(100, o.target)
+  end)
+
+  it("keeps a part of a greater essence from snipes as a fraction", function()
+    local sp = SnipeProfit.new({})
+    sp:disenchanted(2, nil, "Me", 5, { [LESSER] = 2 }, 0) -- not sniped
+    snipe(sp, 10, 3000, "30s", 6000, { [LESSER] = 1 })
+    local o = SnipeProfit.outlook(sp:held({}, nil), GREATER, 1, 12000, 0, nil)
+    assert.equal(1 / 3, o.units)
+    assert.equal(3000, o.paid)
+    assert.equal(int(12000 / 3 * 0.95 - 3000), o.profit)
+  end)
+
+  it("puts the cut on the sale, so posting at the target price meets the target", function()
+    local sp = SnipeProfit.new({})
+    snipe(sp, 10, 100, "3c", 1000, { [DUST] = 10 })
+    local o = SnipeProfit.outlook(sp:held({}, nil), DUST, 10, 11, 0, values({ [DUST] = 10 }))
+    assert.equal(11, o.targetPrice)
+    assert.equal("target", o.status)
+  end)
+
+  it("gives nothing for a mat with no sniped units held", function()
+    local sp = SnipeProfit.new({})
+    assert.is_nil(SnipeProfit.outlook(sp:held({}, nil), DUST, 2, 5000, 0, values({})))
+  end)
+end)

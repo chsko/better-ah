@@ -2882,6 +2882,49 @@ describe("Window", function()
         ns.PostView.matFloorSource(mf), "no '0% under'")
     end)
 
+    it("colours a sniped mat's Post at against its snipe target and explains it (#352)", function()
+      local env, w, ns = postSetup()
+      env.containers[1] = { { itemID = 10940, count = 20, name = "Strange Dust" } }
+      env.listings[10940] = { { unitPrice = 1800, quantity = 60 } }
+      ns.prices:importPrices("/1/Horde", env.now, { ["i:10940"] = { value = 2000 } })
+      ns.posting:setProfile("i:10940", 20, 3)
+      -- Two greens of 10 dust each: 1g 50c paid, 30s target, so 18s each covers paid + target.
+      local armor = { name = "Armor", min = 21, max = 25, profit = "30s", worth = 20000 }
+      ns.snipeProfit:bought(5001, nil, 15000, env.now - 100, armor)
+      ns.snipeProfit:disenchanted(5001, nil, "A", env.now - 90, { [10940] = 10 })
+      ns.snipeProfit:bought(5001, nil, 15000, env.now - 80, armor)
+      ns.snipeProfit:disenchanted(5001, nil, "A", env.now - 70, { [10940] = 10 })
+      env.openAuctionHouse()
+      local pv = w.postView
+      pv.filterButtons.mats:Click()
+      -- 17s 99c is 17s 9c after the cut: under the 18s 95c target price, above the 15s paid.
+      assert.equal("|cffff9a2e17s 99c|r", cells(w, 1)[3])
+      pv.rows[1].button:Click()
+      local text = w.detailBody:GetText()
+      assert.matches("Snipes paid 15s 0c each, target price 18s 95c.", text, 1, true)
+      assert.matches("Expected profit on 20: |cffff9a2e+41s 81c|r (target +60s 0c).", text, 1, true)
+      assert.matches("18s 19c short of your target, after the 5% cut.", text, 1, true)
+    end)
+
+    it("words the snipe target lines for over, loss and part-sniped posts (#352)", function()
+      local _, _, ns = postSetup()
+      assert.equal("12s 0c", ns.PostView.priceText(1200, nil))
+      assert.equal("|cff4cd96412s 0c|r", ns.PostView.priceText(1200, { status = "target" }))
+      assert.equal("|cffff5a4a12s 0c|r", ns.PostView.priceText(1200, { status = "loss" }))
+      local over = ns.PostView.targetLines({ quantity = 4, units = 4, paid = 400, target = 100, profit = 150,
+        targetPrice = 132, status = "target" })
+      assert.equal("50c over your target, after the 5% cut.", over[4])
+      local loss = ns.PostView.targetLines({ quantity = 5, units = 2, paid = 2000, target = 200, profit = -300,
+        targetPrice = 1158, status = "loss" })
+      assert.equal("Expected profit on 2: |cffff5a4a-3s 0c|r (target +2s 0c).", loss[3])
+      assert.equal("Only 2 of the 5 came from snipes.", loss[5])
+      assert.is_nil(ns.PostView.targetLines(nil))
+      local part = ns.PostView.targetLines({ quantity = 1, units = 1 / 3, paid = 3000, target = 1000, profit = 800,
+        targetPrice = 12632, status = "short" })
+      assert.equal("Snipes paid 90s 0c each, target price 1g 26s 32c.", part[2])
+      assert.equal("Only 0.3 of the 1 came from snipes.", part[5])
+    end)
+
     it("shows only disenchant materials with their floors from the rule (#71)", function()
       local env, w, ns = postSetup()
       env.containers[1] = { { itemID = 10938, count = 9, name = "Lesser Magic Essence" },

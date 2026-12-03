@@ -134,9 +134,51 @@ function PostView.swapLines(row)
   return lines
 end
 
+-- Post at's colour against the snipe target (#352): at or above it, short of it but in profit, a loss.
+PostView.TARGET_COLOURS = { target = "ff4cd964", short = "ffff9a2e", loss = "ffff5a4a" }
+
+-- The Post at cell: the price, coloured by how it does against the snipe target when the mats came from
+-- snipes (outlook from SnipeProfit.outlook).
+function PostView.priceText(price, outlook)
+  local text = money(price)
+  local colour = outlook and PostView.TARGET_COLOURS[outlook.status]
+  return colour and ("|c" .. colour .. text .. "|r") or text
+end
+
+local function signed(copper)
+  if copper < 0 then return "-" .. ns.Money.format(-copper) end
+  return "+" .. ns.Money.format(copper)
+end
+
+-- The "Your snipe target" lines for the detail panel (#352), or nil when the mats didn't come from snipes.
+function PostView.targetLines(outlook)
+  if not outlook then return nil end
+  local o = outlook
+  local colour = PostView.TARGET_COLOURS[o.status]
+  -- Part of a greater essence can come from snipes: a fraction then, to one decimal.
+  local units = math.floor(o.units) == o.units and tostring(o.units) or string.format("%.1f", o.units)
+  local lines = {
+    "|cffffd100Your snipe target|r",
+    string.format("Snipes paid %s each, target price %s.", money(math.floor(o.paid / o.units + 0.5)),
+      money(o.targetPrice)),
+    string.format("Expected profit on %s: |c%s%s|r (target %s).", units, colour, signed(o.profit),
+      signed(o.target)),
+  }
+  local gap = o.profit - o.target
+  if gap >= 0 then
+    lines[#lines + 1] = string.format("%s over your target, after the 5%% cut.", money(gap))
+  else
+    lines[#lines + 1] = string.format("%s short of your target, after the 5%% cut.", money(-gap))
+  end
+  if o.units < o.quantity then
+    lines[#lines + 1] = string.format("Only %s of the %d came from snipes.", units, o.quantity)
+  end
+  return lines
+end
+
 -- The detail panel text for a row. ownFloor and marketValue explain where the floor came from; step is
 -- the client's price step (100 when prices go in whole silver).
-function PostView.detailText(row, ownFloor, marketValue, step)
+function PostView.detailText(row, ownFloor, marketValue, step, outlook)
   local plan = row.plan
   if row.state == "checking" then return "Looking up the current listings..." end
   if row.state == "failed" then return "Couldn't check the price: " .. tostring(row.reason) .. "." end
@@ -194,6 +236,11 @@ function PostView.detailText(row, ownFloor, marketValue, step)
           total < plan.limit and ", minus what you posted this visit" or ""))
       end
     end
+  end
+  local target = row.state == "ready" and PostView.targetLines(outlook)
+  if target then
+    add("")
+    for _, l in ipairs(target) do add(l) end
   end
   local swap = PostView.swapLines(row)
   if swap then
@@ -649,6 +696,45 @@ function PostView:ownAuctions(entry)
   return out
 end
 
+PostView.HELD_TTL = 10 -- seconds
+
+-- The sniped mats still held (SnipeProfit:held). The Ledger's sales and
+-- what the characters own decide which disenchanted units are left.
+function PostView:snipeHeld()
+  local profit = self.addon.snipeProfit
+  if not (profit and profit.held) then return nil end
+  -- Walking every green and sale is too much for each render: redo it when a green or sale is added, or
+  -- after HELD_TTL for what the characters own.
+  local now = self:now()
+  local ledger = self.addon.ledger
+  local sales = ledger and ledger.store and ledger.store.entries or {}
+  local stamp = #profit.store.greens .. ":" .. #sales
+  local h = self.held
+  if h and h.stamp == stamp and now - h.now < PostView.HELD_TTL then return h.list end
+  -- How many of a mat the characters own (bags, bank, auctions), once any character's bags were seen.
+  local records, owned = self.addon.characters, nil
+  for _, c in pairs(records and records.store.chars or {}) do
+    if c.seen and c.seen.bags then owned = function(id) return (records:count("i:" .. id)) end end
+  end
+  self.held = { now = now, stamp = stamp, list = profit:held(sales, owned) }
+  return self.held.list
+end
+
+-- How a ready disenchant mat's post does against the snipe targets that bought it (SnipeProfit.outlook),
+-- or nil for other items and mats that didn't come from snipes.
+function PostView:outlook(row)
+  local plan = row and row.plan
+  if not (plan and row.state == "ready" and plan.price and ns.MatFloors and ns.MatFloors.material(row.item)) then
+    return nil
+  end
+  local held = self:snipeHeld()
+  if not held then return nil end
+  local listed = 0
+  for _, a in ipairs(self:ownAuctions(row.entry) or {}) do listed = listed + (a.quantity or 0) end
+  return ns.SnipeProfit.outlook(held, row.item:match("^i:(%d+)$"), row.have - (plan.remainder or 0), plan.price,
+    listed, function(id) return self:marketValue("i:" .. id) end)
+end
+
 -- Called when the view is shown: a fresh queue for this visit, then look up each item.
 function PostView:open()
   local key, parts = self:market()
@@ -1068,7 +1154,7 @@ function PostView:render()
       local plan = row.plan or {}
       cells[1]:SetText(row.name or row.item)
       cells[2]:SetText(tostring(row.have))
-      cells[3]:SetText(plan.price and row.state == "ready" and money(plan.price) or "")
+      cells[3]:SetText(plan.price and row.state == "ready" and PostView.priceText(plan.price, self:outlook(row)) or "")
       cells[4]:SetText(plan.floor and money(plan.floor) or "")
       cells[5]:SetText(PostView.statusText(row))
       cells.button:Show()
@@ -1114,7 +1200,8 @@ function PostView:render()
   if selected then
     w.detailTitle:SetText(selected.name or selected.item)
     local own = self.addon.posting and self.addon.posting:floor(self.key, selected.item)
-    w.detailBody:SetText(PostView.detailText(selected, own, self:marketValue(selected.item), self.queue.step))
+    w.detailBody:SetText(PostView.detailText(selected, own, self:marketValue(selected.item), self.queue.step,
+      self:outlook(selected)))
     self.ruleEditor:Hide()
   else
     self.selected = nil

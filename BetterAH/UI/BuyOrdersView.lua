@@ -1006,6 +1006,8 @@ end
 function BuyOrdersView:addToInvestment(o, n, total, now)
   local book = self.addon.investments
   if not (o.investment and book and book.addBuy and book.get) then return end
+  -- Sales since the last redraw first, so one that sold out just now is caught.
+  self:syncInvestments()
   local linked = book:get(o.investment)
   if not linked then
     self:book():link(o.id, nil)
@@ -1016,7 +1018,13 @@ function BuyOrdersView:addToInvestment(o, n, total, now)
     return self:say(o.name .. "'s investment is sold out or for another item now, so the order is no longer "
       .. "linked and this buy isn't in it.")
   end
-  book:addBuy(o.investment, n, total, now)
+  -- Investments refuses a sold-out one itself ("closed", #346): the same as above.
+  local inv = book:addBuy(o.investment, n, total, now)
+  if not inv then
+    self:book():link(o.id, nil)
+    self:say(o.name .. "'s investment is sold out or for another item now, so the order is no longer linked and "
+      .. "this buy isn't in it.")
+  end
 end
 
 -- Drops an order's plan after a buy or a miss, and checks it again next.

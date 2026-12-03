@@ -179,6 +179,7 @@ function InvestmentsView:build(f, x, y, width, height)
 
   self:buildDetailButtons()
   self:buildForm()
+  w:setBadge("investments", self:book():unseen())
   return panel
 end
 
@@ -300,6 +301,9 @@ function InvestmentsView:buildForm()
 end
 
 function InvestmentsView:show()
+  -- Seeing the view sees its alerts.
+  self:book():markSeen()
+  self.window:setBadge("investments", 0)
   self:render()
 end
 
@@ -596,7 +600,12 @@ end
 -- Counts Ledger sales against the investments (#311): every sale since the oldest one started.
 -- Walks the Ledger's store for sales only, without copying and sorting it (this runs on every redraw).
 function InvestmentsView:syncSales()
-  local book, ledger = self:book(), self.addon.ledger
+  InvestmentsView.syncSalesOf(self.addon)
+end
+
+function InvestmentsView.syncSalesOf(addon)
+  if not addon.investments then addon.investments = ns.Investments.new({}) end
+  local book, ledger = addon.investments, addon.ledger
   local first
   for _, inv in ipairs(book:all()) do
     if not first or inv.t < first then first = inv.t end
@@ -790,6 +799,50 @@ function InvestmentsView:renderDetail(selected, now)
   w.detailBody:SetText(table.concat(lines, "\n"))
   self.deleteButton:SetText(self.confirmDelete == inv.id and "Sure?" or "Delete")
   self.usedButton:SetShown(p.status ~= "done" and inv.n > 0)
+end
+
+-- Money for a chat line: only the parts that aren't zero ("10s", "10s 20c", "1g 5c").
+function InvestmentsView.plainMoney(c)
+  local g, s, cc = ns.Money.split(c)
+  local parts = {}
+  if g > 0 then parts[#parts + 1] = g .. "g" end
+  if s > 0 then parts[#parts + 1] = s .. "s" end
+  if cc > 0 or #parts == 0 then parts[#parts + 1] = cc .. "c" end
+  return table.concat(parts, " ")
+end
+
+-- The alerts (#312), with or without the window: after a scan (which = "price"), on login ("date") or when
+-- the auction house opens ("date": prices from an older scan never alert). New alerts go to chat; the
+-- sidebar badge counts the ones not seen, unless the Investments view is on screen.
+function InvestmentsView.checkAlerts(env, addon, which)
+  local book = addon.investments
+  if not book or #book:all() == 0 then return {} end
+  InvestmentsView.syncSalesOf(addon)
+  local now = type(env.GetServerTime) == "function" and env.GetServerTime() or 0
+  local key = ns.AuctionAPI and ns.AuctionAPI.currentMarket and ns.AuctionAPI.currentMarket(env)
+  local prices = addon.prices
+  local rows = {}
+  for _, inv in ipairs(book:all()) do
+    local price
+    if key and prices and prices.current and inv.item then
+      local current = prices:current(key, "i:" .. inv.item)
+      price = current and current.lowest
+    end
+    rows[#rows + 1] = { inv = inv, pos = ns.Investments.position(inv, price, now), price = price }
+  end
+  local fired = book:checkAlerts(rows, which)
+  local chat = env.DEFAULT_CHAT_FRAME
+  for _, a in ipairs(fired) do
+    local text = ns.Investments.alertText(a, InvestmentsView.plainMoney,
+      function(t) return InvestmentsView.dayText(env, t) end)
+    if chat then chat:AddMessage("|cfff2c94cBetter AH|r " .. text:gsub("|", "||")) end
+  end
+  local w = addon.window
+  if w then
+    if w.model.view == "investments" and w.frame and w.frame:IsShown() then book:markSeen() end
+    w:setBadge("investments", book:unseen())
+  end
+  return fired
 end
 
 ns.InvestmentsView = InvestmentsView

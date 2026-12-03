@@ -5606,6 +5606,45 @@ describe("Resizable detail panel (#236)", function()
       assert.is_false(v.inputs.used:IsShown(), "not on a new investment")
     end)
 
+    it("says in chat when a scan reaches the target, once, and badges the sidebar until the view is seen", function()
+      local env, w, ns, v = openView()
+      env.chat = {}
+      env.DEFAULT_CHAT_FRAME = { AddMessage = function(_, line) env.chat[#env.chat + 1] = line end }
+      ns.investments:add({ name = "Swiftthistle", item = 2452, n = 200, cost = 520, low = 1000, high = 1400,
+        t = env.now })
+      sidebarButton(w, "ledger"):Click()
+      -- Prices already on hand (an older scan) never alert: not on a redraw, not when the window opens.
+      ns.prices:recordScan("/1/Horde", env.now,
+        { { item = "i:2452", name = "Swiftthistle", count = 1, buyout = 1020 } })
+      w:renderMaterials()
+      w:render()
+      assert.equal(0, #env.chat)
+      env.auctions = { { name = "Swiftthistle", count = 1, buyout = 1020, itemID = 2452 } }
+      w:startScan()
+      env.runTimers()
+      assert.equal(1, #env.chat)
+      assert.matches("Swiftthistle is 10s 20c: start selling %(target 10s to 14s, 200 left%)%.", env.chat[1])
+      assert.matches("Investments  |c%x+1|r", sidebarButton(w, "investments"):GetText())
+      w:priceAlerts()
+      assert.equal(1, #env.chat, "only once")
+      sidebarButton(w, "investments"):Click()
+      assert.equal("Investments", sidebarButton(w, "investments"):GetText())
+      assert.equal(0, ns.investments:unseen())
+      assert.is_true(v.panel:IsShown())
+    end)
+
+    it("says in chat on login when the sell-by date is close", function()
+      local env, w, ns = openView()
+      env.chat = {}
+      env.DEFAULT_CHAT_FRAME = { AddMessage = function(_, line) env.chat[#env.chat + 1] = line end }
+      ns.investments:add({ name = "Arthas' Tears", n = 60, cost = 1400, low = 2000, sellBy = env.now + 2 * DAY,
+        t = env.now })
+      env.fire("PLAYER_LOGIN")
+      assert.equal(1, #env.chat)
+      assert.matches("Arthas' Tears: sell by .+, 2 days left %(60 left%)%.", env.chat[1])
+      assert.equal("investments", w.model.view)
+    end)
+
     it("opens the form pre-filled from another view", function()
       local _, w, _, v = openView()
       sidebarButton(w, "ledger"):Click()

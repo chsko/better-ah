@@ -237,6 +237,48 @@ describe("SnipeProfit:results (#257)", function()
     assert.is_true(os.clock() - start < 0.5, "took " .. (os.clock() - start) .. " s")
   end)
 
+  it("counts greater essences sold from combined lesser ones (#330)", function()
+    local LESSER, GREATER = 11174, 11175
+    local sp = SnipeProfit.new({})
+    sp:bought(1, nil, 5000, 10, armor)
+    sp:disenchanted(1, nil, "A", 20, { [LESSER] = 8 })
+    -- 6 lesser combined into 2 greater and sold for 1g 20s; 1 lesser sold as it is.
+    local r = sp:results(0, { sale(30, GREATER, 2, 12000), sale(31, LESSER, 1, 2000) },
+      function(id) return id == LESSER and 1500 or nil end)
+    local row = r.rows[1]
+    assert.same({ got = 8, sold = 7, held = 1, earned = 14000, unsold = 1500 }, row.mats[LESSER])
+    assert.is_nil(row.mats[GREATER], "the greater sold are this green's lesser, not mats of their own")
+    assert.same({ 14000, 1500, 10500 }, { row.earned, row.unsold, row.profit })
+  end)
+
+  it("counts lesser essences sold from split greater ones (#330)", function()
+    local LESSER, GREATER = 11134, 11135
+    local sp = SnipeProfit.new({})
+    sp:bought(1, nil, 5000, 10, armor)
+    sp:disenchanted(1, nil, "A", 20, { [GREATER] = 3 })
+    -- 2 greater split into 6 lesser; 5 sold at 10s each, so one lesser (a third of a greater) is left.
+    local r = sp:results(0, { sale(30, LESSER, 5, 5000) }, function(id) return id == GREATER and 3000 or nil end)
+    local m = r.rows[1].mats[GREATER]
+    assert.same({ got = 3, sold = 2, held = 1, earned = 5000 }, { got = m.got, sold = m.sold, held = m.held,
+      earned = m.earned })
+    assert.equal(4000, m.unsold, "1 greater and a third held, at 30s a greater")
+    assert.equal(4000, r.rows[1].unsold)
+  end)
+
+  it("uses up lesser and greater essences of the same kind oldest first", function()
+    local LESSER, GREATER = 11174, 11175
+    local sp = SnipeProfit.new({})
+    sp:bought(1, nil, 5000, 10, armor)
+    sp:bought(2, nil, 6000, 11, weapons)
+    sp:disenchanted(1, nil, "A", 20, { [LESSER] = 2 })
+    sp:disenchanted(2, nil, "A", 21, { [GREATER] = 1 })
+    local r = sp:results(0, { sale(30, GREATER, 1, 3000) }, none)
+    assert.equal(2000, rowOf(r, "Armor").earned, "its 2 lesser are two thirds of the greater sold")
+    assert.equal(1000, rowOf(r, "Weapons").earned)
+    assert.same({ got = 1, sold = 0, held = 1, earned = 1000, unsold = 0 }, rowOf(r, "Weapons").mats[GREATER],
+      "two thirds of it still held round to one")
+  end)
+
   it("gives no rows when nothing was bought", function()
     local r = SnipeProfit.new({}):results(0, nil, none)
     assert.same({}, r.rows)

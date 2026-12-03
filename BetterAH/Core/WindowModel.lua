@@ -20,6 +20,7 @@ local SECTIONS = {
   } },
   { title = "Data", entries = {
     { id = "ledger", label = "Ledger" },
+    { id = "investments", label = "Investments" },
     { id = "prices", label = "Prices and history" },
     { id = "alts", label = "Alts and inventory" },
   } },

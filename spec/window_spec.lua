@@ -10,7 +10,7 @@ local function setup(opts)
   helper.load("BetterAH/Core/Buying.lua", ns)
   local core = { "Money", "Time", "MarketKey", "MarketValue", "Disenchant", "ValueHistory", "Targets", "Sniper",
     "PriceDB", "CharacterRecords", "MatFloors", "EssenceSwap", "Posting", "PostQueue", "SelfTest", "Probes",
-    "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger" }
+    "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments" }
   for _, file in ipairs(core) do
     helper.load("BetterAH/Core/" .. file .. ".lua", ns)
   end
@@ -37,6 +37,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/MyBidsView.lua", ns)
   helper.load("BetterAH/Game/LedgerAPI.lua", ns)
   helper.load("BetterAH/UI/LedgerView.lua", ns)
+  helper.load("BetterAH/UI/InvestmentsView.lua", ns)
   helper.load("BetterAH/Core/DetailPane.lua", ns)
   helper.load("BetterAH/UI/Divider.lua", ns)
   helper.load("BetterAH/UI/Window.lua", ns)
@@ -287,7 +288,7 @@ describe("Window", function()
     local last = results[#results]
     assert.equal("Better AH window", last.name)
     assert.equal("pass", last.status)
-    assert.equal("window created with 12 sidebar entries; close button CloseButton; auction house art found",
+    assert.equal("window created with 13 sidebar entries; close button CloseButton; auction house art found",
       last.detail)
   end)
 
@@ -296,7 +297,7 @@ describe("Window", function()
     local last = ns.Probes.suite():run(env, { db = {} })
     last = last[#last]
     assert.equal("pass", last.status)
-    assert.equal("window created with 12 sidebar entries; close button BetterAHFrameCloseButton; "
+    assert.equal("window created with 13 sidebar entries; close button BetterAHFrameCloseButton; "
       .. "auction house art found", last.detail)
   end)
 
@@ -314,7 +315,7 @@ describe("Window", function()
     local last = ns.Probes.suite():run(env, { db = {} })
     last = last[#last]
     assert.equal("pass", last.status)
-    assert.equal("window created with 12 sidebar entries; close button CloseButton; "
+    assert.equal("window created with 13 sidebar entries; close button CloseButton; "
       .. "art not checked (no C_Texture.GetAtlasInfo)", last.detail)
   end)
 
@@ -5325,5 +5326,197 @@ describe("Resizable detail panel (#236)", function()
     assert.is_false(w.paneDivider:IsShown())
     assert.is_false(w.detailPanel:IsShown())
     assert.equal(-6, w.mainPanel.points.BOTTOMRIGHT.x)
+  end)
+
+  describe("Investments view", function()
+    local DAY = 86400
+    local function openView(prices)
+      local env, w, ns = setup()
+      env.date, env.time = os.date, os.time
+      env.now = os.time({ year = 2026, month = 12, day = 3, hour = 2 })
+      ns.investments = ns.Investments.new({})
+      if prices ~= false then
+        ns.prices:recordScan("/1/Horde", env.now - 240, {
+          { item = "i:2452", name = "Swiftthistle", count = 1, buyout = 780 },
+          { item = "i:3356", name = "Kingsblood", count = 1, buyout = 3000 },
+        })
+      end
+      env.openAuctionHouse()
+      env.runTimers()
+      sidebarButton(w, "investments"):Click()
+      return env, w, ns, w.investmentsView
+    end
+    local function fill(v, values)
+      for k, text in pairs(values) do v.inputs[k]:SetText(text) end
+    end
+
+    it("is in the sidebar under Data, after Ledger", function()
+      local _, w = setup()
+      assert.equal("Investments", w.model:label("investments"))
+    end)
+
+    it("starts empty, with a New investment button", function()
+      local _, w, _, v = openView()
+      assert.is_true(w.investmentsPanel:IsShown())
+      assert.equal("Open (0)", v.tabButtons.open:GetText())
+      assert.matches("No open investments", v.empty:GetText())
+      assert.is_false(v.rows[1].button:IsShown())
+      assert.equal("Investments", w.detailTitle:GetText())
+    end)
+
+    it("adds an investment from the form and lists it with the price now", function()
+      local env, w, ns, v = openView()
+      v.newButton:Click()
+      assert.equal("New investment", w.detailTitle:GetText())
+      assert.is_true(v.form:IsShown())
+      fill(v, { name = "swiftthistle", n = "200", cost = "5s 20c", low = "10s", high = "14s", sellBy = "Dec 21",
+        note = "Raids open Dec 9" })
+      v.renderPreview(v)
+      assert.matches("Cost: 10g 40s", v.preview:GetText())
+      assert.matches("At 10s 0c, after the cut: |c%x+%+8g 60s", v.preview:GetText())
+      v.saveButton:Click()
+      assert.is_false(v.form:IsShown())
+      local inv = ns.investments:all()[1]
+      assert.same({ "Swiftthistle", 2452, 200, 520, 1000, 1400 }, { inv.name, inv.item, inv.n, inv.cost, inv.low,
+        inv.high })
+      assert.equal(os.time({ year = 2026, month = 12, day = 21, hour = 23, min = 59, sec = 0 }), inv.sellBy)
+      local row = v.rows[1]
+      assert.equal("Swiftthistle", row[1]:GetText())
+      assert.equal("200", row[2]:GetText())
+      assert.equal("7s 80c", row[4]:GetText())
+      assert.equal("Dec 21", row[6]:GetText())
+      assert.matches("Waiting", row[7]:GetText())
+      assert.matches("Cost 10g 40s", v.totals:GetText())
+      assert.matches("Worth now 14g 82s", v.totals:GetText())
+      assert.matches("Profit |c%x+%+4g 42s", v.totals:GetText())
+      assert.equal("Swiftthistle", w.detailTitle:GetText(), "the new investment is selected")
+      assert.matches("Sell by: |r?Dec 21, 18 days", w.detailBody:GetText())
+      assert.is_true(v.detailButtons:IsShown())
+      assert.equal(env.now, inv.t)
+    end)
+
+    it("says what is wrong with the form and keeps it open", function()
+      local _, _, ns, v = openView()
+      v.newButton:Click()
+      fill(v, { name = "Swiftthistle", n = "200", cost = "5s", low = "", sellBy = "" })
+      v.saveButton:Click()
+      assert.is_true(v.form:IsShown())
+      assert.matches("price to start selling at", v.preview:GetText())
+      fill(v, { low = "10s", sellBy = "someday" })
+      v.saveButton:Click()
+      assert.matches("date like Dec 21", v.preview:GetText())
+      assert.same({}, ns.investments:all())
+      v.cancelButton:Click()
+      assert.is_false(v.form:IsShown())
+    end)
+
+    it("shows the status from the price now and the sell-by date", function()
+      local env, _, ns, v = openView()
+      ns.investments:add({ name = "Kingsblood", item = 3356, n = 80, cost = 2200, low = 3000, high = 3600,
+        sellBy = env.now + 11 * DAY, t = env.now })
+      ns.investments:add({ name = "Arthas' Tears", n = 60, cost = 1400, low = 2000, high = 2400,
+        sellBy = env.now + 2 * DAY, t = env.now })
+      v:render()
+      assert.equal("Arthas' Tears", v.rows[1][1]:GetText(), "soonest sell-by first")
+      assert.matches("Sell by soon", v.rows[1][7]:GetText())
+      assert.matches("|c%x+%-", v.rows[1][4]:GetText(), "no price for an item no scan has seen")
+      assert.matches("Start selling", v.rows[2][7]:GetText())
+    end)
+
+    it("edits and deletes the selected investment", function()
+      local env, w, ns, v = openView()
+      local inv = ns.investments:add({ name = "Swiftthistle", item = 2452, n = 200, cost = 520, low = 1000,
+        high = 1400, t = env.now })
+      v:render()
+      v.rows[1].button:Click()
+      v.editButton:Click()
+      assert.equal("Edit investment", w.detailTitle:GetText())
+      assert.equal("10s 0c", v.inputs.low:GetText())
+      fill(v, { low = "11s" })
+      v.saveButton:Click()
+      assert.equal(1100, inv.low)
+      v.deleteButton:Click()
+      assert.equal("Click to delete", v.deleteButton:GetText(), "asks once more")
+      assert.equal(1, #ns.investments:all())
+      v.deleteButton:Click()
+      assert.same({}, ns.investments:all())
+      assert.equal("Investments", w.detailTitle:GetText())
+    end)
+
+    it("keeps the sell-by date's year and the item through an edit, and drops the item on a rename", function()
+      local env, _, ns, v = openView()
+      local by = os.time({ year = 2026, month = 12, day = 21, hour = 23, min = 59, sec = 0 })
+      local inv = ns.investments:add({ name = "Swiftthistle", item = 2452, n = 200, cost = 520, low = 1000,
+        high = 1400, sellBy = by, t = env.now })
+      v:render()
+      v.rows[1].button:Click()
+      v.editButton:Click()
+      assert.equal("2026-12-21", v.inputs.sellBy:GetText())
+      env.now = by + 2 * DAY -- the date has passed when the note is edited
+      fill(v, { note = "Late" })
+      v.saveButton:Click()
+      assert.equal(by, inv.sellBy, "not moved to next year")
+      assert.equal(2452, inv.item)
+      v.editButton:Click() -- still selected after saving
+      fill(v, { name = "Briarthorn" })
+      v.saveButton:Click()
+      assert.equal("Briarthorn", inv.name)
+      assert.is_nil(inv.item, "no scan has seen it, so it has no price")
+    end)
+
+    it("refuses a quantity that isn't a whole number", function()
+      local _, _, ns, v = openView()
+      v.newButton:Click()
+      fill(v, { name = "Swiftthistle", n = "nan", cost = "5s", low = "10s" })
+      v.saveButton:Click()
+      assert.same({}, ns.investments:all())
+      assert.matches("how many you bought", v.preview:GetText())
+    end)
+
+    it("keeps the form open when a row is clicked", function()
+      local env, _, ns, v = openView()
+      ns.investments:add({ name = "Kingsblood", item = 3356, n = 80, cost = 2200, low = 3000, t = env.now })
+      v:render()
+      v.newButton:Click()
+      fill(v, { name = "Swiftthistle" })
+      v.rows[1].button:Click()
+      assert.is_true(v.form:IsShown())
+      assert.equal("Swiftthistle", v.inputs.name:GetText())
+    end)
+
+    it("keeps the form inside the narrowest detail pane", function()
+      local _, _, ns = openView()
+      assert.is_true(ns.InvestmentsView.FORM_WIDTH <= ns.DetailPane.MIN - 24)
+    end)
+
+    it("redraws after a scan", function()
+      local env, w, ns, v = openView()
+      ns.investments:add({ name = "Swiftthistle", item = 2452, n = 200, cost = 520, low = 1000, high = 1400,
+        t = env.now })
+      v:render()
+      ns.prices:recordScan("/1/Horde", env.now,
+        { { item = "i:2452", name = "Swiftthistle", count = 1, buyout = 1100 } })
+      w:renderMaterials()
+      assert.equal("11s 0c", v.rows[1][4]:GetText())
+      assert.matches("Start selling", v.rows[1][7]:GetText())
+    end)
+
+    it("opens the form pre-filled from another view", function()
+      local _, w, _, v = openView()
+      sidebarButton(w, "ledger"):Click()
+      v:newFrom({ item = 2452, name = "Swiftthistle", n = 40, cost = 510 })
+      assert.equal("investments", w.model.view)
+      assert.is_true(v.form:IsShown())
+      assert.equal("40", v.inputs.n:GetText())
+      assert.equal("5s 10c", v.inputs.cost:GetText())
+    end)
+
+    it("hides its form when another view is shown", function()
+      local _, w, _, v = openView()
+      v.newButton:Click()
+      sidebarButton(w, "ledger"):Click()
+      assert.is_false(v.form:IsShown())
+      assert.is_false(v.saveButton:IsShown())
+    end)
   end)
 end)

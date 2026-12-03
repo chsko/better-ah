@@ -17,7 +17,7 @@ describe("WindowModel", function()
       "Sell: post,auctions",
       "Buy: browse,bids,disenchant,deals,shopping",
       "Make: crafting",
-      "Data: ledger,prices,alts",
+      "Data: ledger,investments,prices,alts",
       "Addon: settings",
     }, flat)
   end)

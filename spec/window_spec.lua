@@ -5719,6 +5719,13 @@ describe("Resizable detail panel (#236)", function()
       end
     end)
 
+    it("puts the empty-list text below the column headings, and the headings below the totals", function()
+      local _, _, _, v = openView()
+      local heading = -v.list.points.TOPLEFT.y - v.rows.header[1].points.TOPLEFT.y
+      assert.is_true(heading >= -v.totals.points.TOPLEFT.y + 14, "headings clear the totals line")
+      assert.is_true(-v.empty.points.TOPLEFT.y >= heading + 14, "the empty text clears the headings")
+    end)
+
     it("opens the form pre-filled from another view", function()
       local _, w, _, v = openView()
       sidebarButton(w, "ledger"):Click()

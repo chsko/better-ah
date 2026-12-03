@@ -268,12 +268,16 @@ end
 
 -- Adds n units that cost copper in all, bought at time t (a buy order's buy): the quantity grows, cost each
 -- becomes the average, and the buy is kept so the Ledger's record of it isn't offered again. Returns the
--- investment, or nil and "missing" or "quantity".
+-- investment, or nil and "missing", "quantity" or "closed" (sold out). Sync its sales first
+-- (InvestmentsView:syncSales), so one that sold out since the last sync reads as sold out.
 function Investments:addBuy(id, n, copper, t)
   local inv = self:get(id)
   if not inv then return nil, "missing" end
   n, copper = int(n), math.max(0, int(copper))
   if n < 1 then return nil, "quantity" end
+  -- A sold-out one is done: its sales are frozen (closed), so new units would be counted against sales
+  -- made before they were bought. New stock makes a new investment.
+  if inv.closed or (inv.n > 0 and Investments.left(inv) <= 0) then return nil, "closed" end
   -- Its first buys: it starts now, so earlier sales of old stock don't count against it.
   if inv.n == 0 then inv.t = int(t) end
   local total = inv.n + n

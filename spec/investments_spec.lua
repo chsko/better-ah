@@ -383,6 +383,17 @@ describe("Investments", function()
       assert.equal(0, a.sold.n)
     end)
 
+    it("won't add a buy to a sold-out investment", function()
+      local a = book:add(swift({ n = 10, cost = 500 }))
+      book:sync({ sale(NOW + 60, 10, 10000) })
+      local inv, err = book:addBuy(a.id, 5, 2500, NOW + 120)
+      assert.same({ nil, "closed" }, { inv, err })
+      assert.same({ 10, 500 }, { a.n, a.cost })
+      local b = book:add(swift({ n = 10, t = NOW + 30 }))
+      b.used = 10
+      assert.same({ nil, "closed" }, { book:addBuy(b.id, 5, 2500, NOW + 120) })
+    end)
+
     it("starts a buy order's investment at its first buy", function()
       local a = book:add(swift({ n = 0, cost = 0, t = NOW - DAY }))
       book:addBuy(a.id, 50, 25000, NOW)

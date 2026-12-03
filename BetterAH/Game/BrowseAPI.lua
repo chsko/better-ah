@@ -202,15 +202,19 @@ end
 -- Asks for a price quote on quantity of a commodity (C_AuctionHouse.StartCommoditiesPurchase, which has
 -- restrictions, like PlaceBid: call it inside a click, and directly, as Blizzard's UI does. Called
 -- through pcall it was blocked in game, #108). done(unitPrice, totalPrice) with the quote, or done(nil, why).
--- confirmCommodity buys at it.
-function BrowseAPI:quoteCommodity(itemID, quantity, done)
+-- confirmCommodity buys at it. source names the view for the debug log (default Browse).
+function BrowseAPI:quoteCommodity(itemID, quantity, done, source)
   local ah = self.env.C_AuctionHouse
   local why = self:blocked()
+  -- One late answer is kept at a time: a second buy with no answer would take its place, and a late success
+  -- would then be booked on the wrong buy.
+  if not why and self.lateCommodity then why = "the last buy's answer hasn't come yet" end
   if why then return done(nil, why) end
   if not (ah and ah.StartCommoditiesPurchase and ah.ConfirmCommoditiesPurchase) then
     return done(nil, "C_AuctionHouse.StartCommoditiesPurchase is missing")
   end
-  local job = { itemID = itemID, quantity = quantity, quote = done, step = "quote", call = "StartCommoditiesPurchase" }
+  local job = { itemID = itemID, quantity = quantity, quote = done, step = "quote", call = "StartCommoditiesPurchase",
+    source = source }
   self.commodity = job
   local posting = self:posting()
   if posting then posting.buying = true end -- an error now is the quote's, not a failed post
@@ -351,8 +355,15 @@ function BrowseAPI:onEvent(event, a, b)
     end
   elseif event == "COMMODITY_PURCHASE_FAILED" then
     local job = self.commodity
-    if job and job.step == "buying" then self:endCommodity(job, false, "the auction house refused the purchase") end
+    if job and job.step == "buying" then
+      self:endCommodity(job, false, "the auction house refused the purchase")
+    else
+      -- A late refusal: the buy with no answer didn't go through, so the next buy may go.
+      self.lateCommodity = nil
+    end
   elseif event == "AUCTION_HOUSE_CLOSED" then
+    -- An answer that hasn't come by now won't: buying waits on it no longer (the mail shows what came).
+    self.lateCommodity = nil
     if self.bidding then self:finishBid(self.bidding, false, "the auction house closed") end
     local job = self.commodity
     if job then

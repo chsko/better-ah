@@ -173,21 +173,21 @@ function DebugHooks.install(env, addon)
       return done(ok, why)
     end)
   end)
-  around(BrowseAPI, "quoteCommodity", function(original, self, itemID, quantity, done)
-    if not log() then return original(self, itemID, quantity, done) end
-    add("buy", "price quote for item %s x%s (from Browse, StartCommoditiesPurchase)", tostring(itemID),
-      tostring(quantity))
+  around(BrowseAPI, "quoteCommodity", function(original, self, itemID, quantity, done, source)
+    if not log() then return original(self, itemID, quantity, done, source) end
+    add("buy", "price quote for item %s x%s (from %s, StartCommoditiesPurchase)", tostring(itemID),
+      tostring(quantity), source or "Browse")
     return original(self, itemID, quantity, function(unit, total)
       add("buy", "quote for item %s: %s", tostring(itemID),
         unit and string.format("%s each, %s total", tostring(unit), tostring(total)) or tostring(total))
       return done(unit, total)
-    end)
+    end, source)
   end)
   around(BrowseAPI, "confirmCommodity", function(original, self, done)
     if not log() then return original(self, done) end
     local job = self.commodity
-    add("buy", "confirm item %s x%s (from Browse, ConfirmCommoditiesPurchase)", tostring(job and job.itemID),
-      tostring(job and job.quantity))
+    add("buy", "confirm item %s x%s (from %s, ConfirmCommoditiesPurchase)", tostring(job and job.itemID),
+      tostring(job and job.quantity), job and job.source or "Browse")
     return original(self, function(ok, why)
       add("buy", "commodity buy: %s", ok and "bought" or tostring(why))
       return done(ok, why)

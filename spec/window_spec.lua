@@ -5800,13 +5800,15 @@ describe("Resizable detail panel (#236)", function()
       end
     end)
 
-    it("starts empty, with New order and a Start that comes with buying", function()
+    it("starts empty, with New order and Start", function()
       local _, w, _, v = openView()
       assert.is_true(w.buyOrdersPanel:IsShown())
       assert.is_true(v.empty:IsShown())
       assert.is_false(v.rows[1].button:IsShown())
       assert.equal("Buy orders", w.detailTitle:GetText())
-      assert.is_false(v.startButton.enabled)
+      v.startButton:Click()
+      assert.is_falsy(v.running)
+      assert.matches("Tick an order", v.status:GetText())
     end)
 
     it("adds an order from the form, with the limit that stops it first", function()
@@ -5937,6 +5939,246 @@ describe("Resizable detail panel (#236)", function()
       assert.equal(420, w.buyOrdersPanel:GetWidth())
       local last = v.rows[1][7]
       assert.is_true(last.points.LEFT.x + last.width <= 420 - 22, "the last column stays clear of the scroll bar")
+    end)
+
+    describe("buying", function()
+      local function running(opts)
+        opts = opts or {}
+        local env, w, ns, v = openView()
+        env.money = opts.money or 1000000
+        local o = ns.buyOrders:add({ name = "Swiftthistle", item = 2452, max = 550, n = opts.n or 200,
+          budget = 100000 })
+        env.listings[2452] = opts.listings or { { unitPrice = 510, quantity = 30 }, { unitPrice = 540, quantity = 10 },
+          { unitPrice = 600, quantity = 99 } }
+        -- The auction house's quote: cheapest first over what is listed now.
+        env.quote = function(_, qty)
+          local total, left = 0, qty
+          for _, r in ipairs(env.listings[2452]) do
+            local take = math.min(left, r.quantity)
+            total, left = total + take * r.unitPrice, left - take
+          end
+          return math.floor(total / qty), total
+        end
+        v.startButton:Click()
+        env.runTimers()
+        return env, w, ns, v, o
+      end
+
+      it("checks the ticked orders and puts what is at or under max on the card", function()
+        local _, w, _, v = running()
+        assert.is_true(v.running)
+        assert.equal("Stop", v.startButton:GetText())
+        assert.matches("Checking 1 order%. Swiftthistle just now%.", v.status:GetText())
+        assert.matches("40 ready", v.rows[1][7]:GetText())
+        assert.equal("Next buy", w.detailTitle:GetText())
+        assert.matches("40 units", v.cardText:GetText())
+        assert.matches("Listed at: |r5s 10c to 5s 40c", v.cardText:GetText())
+        assert.equal("Buy 40 for 2g 7s 0c", v.buyButton:GetText())
+      end)
+
+      it("buys the card when the quote matches, and books it", function()
+        local env, _, ns, v, o = running()
+        v.buyButton:Click()
+        env.runTimers()
+        assert.same({ { itemID = 2452, quantity = 40 } }, env.commodityBuys)
+        assert.same({ 40, 20700 }, { o.bought, o.spent })
+        assert.matches("Bought 40 Swiftthistle for 2g 7s 0c%.", v.logText:GetText())
+        assert.matches("Spent this session: |r2g 7s 0c", v.logText:GetText())
+        assert.same({ unit = 518, units = 40 }, ns.purchases:paid("i:2452", nil, 40))
+      end)
+
+      it("cancels a quote that doesn't match the card, and checks again", function()
+        local env, _, _, v, o = running()
+        -- The planned rows sold; a cheap row and dearer ones took their place.
+        env.listings[2452] = { { unitPrice = 100, quantity = 20 }, { unitPrice = 600, quantity = 99 } }
+        v.buyButton:Click()
+        env.runTimers()
+        assert.same({}, env.commodityBuys)
+        assert.equal(1, env.quoteCancelled)
+        assert.equal(0, o.bought)
+        assert.matches("Not bought: 40 Swiftthistle now cost 1g 40s 0c, not 2g 7s 0c%.", v.logText:GetText())
+        env.runTimers(1)
+        assert.matches("20 units", v.cardText:GetText(), "checked again: only the cheap row is under max")
+      end)
+
+      it("buys with a mouse wheel notch over the view", function()
+        local env, _, _, v, o = running()
+        v.panel.scripts.OnMouseWheel(v.panel, -1)
+        env.runTimers()
+        assert.equal(40, o.bought)
+      end)
+
+      it("never goes under the gold to keep", function()
+        local _, _, ns, v = running({ money = 501000 + 1020 })
+        ns.SnipeView.settings(ns).keep = 500000
+        v:stop()
+        v.startButton:Click()
+        v.env.runTimers()
+        assert.matches("3 units", v.cardText:GetText(), "1g 10s 20c above the floor buys 3 at 5s 10c")
+      end)
+
+      it("holds checks while the pointer is on the card", function()
+        local env, _, _, v = running()
+        local searches = #env.searches
+        v.card.mouseOver = true
+        env.runTimers(3)
+        assert.equal(searches, #env.searches)
+        v.card.mouseOver = false
+        env.runTimers(1)
+        assert.is_true(#env.searches > searches)
+      end)
+
+      it("works the card out again when the gold to keep changes", function()
+        local _, _, _, v = running()
+        v:setKeep("99g 89s 80c") -- 10s 20c above the floor
+        assert.matches("2 units", v.cardText:GetText())
+        assert.equal("Buy 2 for 10s 20c", v.buyButton:GetText())
+      end)
+
+      it("shows a card that changed instead of buying it", function()
+        local env, _, _, v, o = running()
+        env.money = 1020 -- spent elsewhere since the card came up
+        v.buyButton:Click()
+        env.runTimers()
+        assert.same({}, env.commodityBuys)
+        assert.is_nil(env.quoted)
+        assert.equal(0, o.bought)
+        assert.matches("The card changed", v.cardText:GetText())
+        assert.equal("Buy 2 for 10s 20c", v.buyButton:GetText())
+      end)
+
+      it("drops the card when its order is unticked", function()
+        local env, _, _, v = running()
+        v:setOn(1, false)
+        assert.is_nil(v.cardId)
+        v.buyButton:Click()
+        env.runTimers()
+        assert.is_nil(env.quoted)
+      end)
+
+      it("waits on a buy with no answer, and books a late success once", function()
+        local env, _, _, v, o = running()
+        local confirm = env.C_AuctionHouse.ConfirmCommoditiesPurchase
+        env.C_AuctionHouse.ConfirmCommoditiesPurchase = function(id, n)
+          env.commodityBuys[#env.commodityBuys + 1] = { itemID = id, quantity = n } -- and no answer
+        end
+        v.buyButton:Click()
+        env.runTimers(11)
+        assert.equal(0, o.bought)
+        assert.matches("No answer from the auction house", v.logText:GetText())
+        assert.is_nil(v.cardId, "the order waits for the answer, so it has no card")
+        v:buy()
+        assert.equal(1, #env.commodityBuys)
+        env.C_AuctionHouse.ConfirmCommoditiesPurchase = confirm
+        env.fire("COMMODITY_PURCHASE_SUCCEEDED")
+        env.runTimers(1)
+        assert.equal(40, o.bought)
+        assert.equal(20700, o.spent)
+        assert.is_nil(v.unsure[o.id])
+      end)
+
+      -- The auction house's throttle closes once the quote is asked for, so the confirm waits.
+      local function throttleOnQuote(env)
+        local quote = env.quote
+        env.quote = function(...)
+          env.throttled = true
+          return quote(...)
+        end
+      end
+
+      it("cancels a quote whose new price no longer matches while its confirm waits", function()
+        local env, _, _, v, o = running()
+        throttleOnQuote(env)
+        v.buyButton:Click()
+        env.runTimers()
+        assert.same({}, env.commodityBuys)
+        env.fire("COMMODITY_PRICE_UPDATED", 700, 28000) -- dearer rows took the planned ones' place
+        env.throttled = false
+        env.runTimers(4)
+        assert.same({}, env.commodityBuys)
+        assert.equal(1, env.quoteCancelled)
+        assert.equal(0, o.bought)
+        assert.matches("now cost 2g 80s 0c, not 2g 7s 0c", v.logText:GetText())
+      end)
+
+      it("drops a quote not yet confirmed on Stop", function()
+        local env, _, _, v, o = running()
+        throttleOnQuote(env)
+        v.buyButton:Click()
+        env.runTimers()
+        v.startButton:Click()
+        env.throttled = false
+        env.runTimers(4)
+        assert.same({}, env.commodityBuys)
+        assert.equal(1, env.quoteCancelled)
+        assert.equal(0, o.bought)
+      end)
+
+      it("lets buying go on after a late refusal of a buy with no answer", function()
+        local env, _, ns, v, o = running()
+        local confirm = env.C_AuctionHouse.ConfirmCommoditiesPurchase
+        env.C_AuctionHouse.ConfirmCommoditiesPurchase = function(id, n)
+          env.commodityBuys[#env.commodityBuys + 1] = { itemID = id, quantity = n }
+        end
+        v.buyButton:Click()
+        env.runTimers(11)
+        assert.is_not_nil(ns.browseAPI.lateCommodity)
+        env.fire("COMMODITY_PURCHASE_FAILED")
+        assert.is_nil(ns.browseAPI.lateCommodity)
+        env.C_AuctionHouse.ConfirmCommoditiesPurchase = confirm
+        assert.equal(0, o.bought)
+      end)
+
+      it("scrolls instead of buying on a wheel notch while the form is open", function()
+        local env, _, _, v, o = running()
+        v.newButton:Click()
+        v.panel.scripts.OnMouseWheel(v.panel, -1)
+        env.runTimers()
+        assert.equal(0, o.bought)
+        assert.is_nil(env.quoted)
+      end)
+
+      it("holds checks while a full scan runs", function()
+        local env, _, _, v = running()
+        local searches = #env.searches
+        v.addon.auctionAPI.pending = true
+        env.runTimers(3)
+        assert.equal(searches, #env.searches)
+        v.addon.auctionAPI.pending = nil
+        env.runTimers(1)
+        assert.is_true(#env.searches > searches)
+      end)
+
+      it("stops once every ticked order is filled", function()
+        local env, _, _, v, o = running({ n = 40 })
+        v.buyButton:Click()
+        env.runTimers(1)
+        assert.is_true(o.bought == 40)
+        assert.is_false(v.running)
+        assert.matches("No ticked order is left to buy", v.status:GetText())
+      end)
+
+      it("can't run with Disenchant snipe, either way round", function()
+        local env, w, _, v = running()
+        local snipe = w.disenchantView.snipe
+        snipe:start()
+        assert.is_false(snipe.running == true)
+        assert.matches("Stop Buy orders first", snipe.message)
+        v:stop()
+        snipe.running = true
+        v.startButton:Click()
+        assert.is_falsy(v.running)
+        assert.matches("Stop Disenchant snipe first", v.status:GetText())
+        snipe.running = false
+        env.runTimers()
+      end)
+
+      it("stops when the auction house closes", function()
+        local env, _, _, v = running()
+        env.CloseAuctionHouse()
+        assert.is_false(v.running)
+        assert.matches("auction house closed", v.status:GetText())
+      end)
     end)
 
     it("clears the detail panel when another view is shown", function()

@@ -126,6 +126,17 @@ local function rowKey(g)
   return string.format("%s\0%05d\0%05d", tostring(t.name or "?"), tonumber(t.min) or 0, tonumber(t.max) or 0)
 end
 
+-- The pool a mat's units go in and how many pool units one of it is: an essence's lesser form and 3 for a
+-- greater (Disenchant.GREATER), else the mat itself and 1.
+local LESSER = {}
+local function pool(id)
+  if next(LESSER) == nil and ns.Disenchant then
+    for lesser, greater in pairs(ns.Disenchant.GREATER or {}) do LESSER[greater] = lesser end
+  end
+  if LESSER[id] then return LESSER[id], 3 end
+  return id, 1
+end
+
 -- What each target earned, for greens bought at or after from. sales: Ledger entries (only k = "sale" ones
 -- count: c = sold for, cut = the AH cut, n units, item or name). valueOf(matID): copper one unit brings
 -- when sold now (after the cut), or nil when unknown.
@@ -135,6 +146,9 @@ end
 -- bought mats). This runs over every green kept, so a period's greens get the sales their own mats made.
 -- A sale's time is when its gold was taken from the mail (all the Ledger knows), not when it sold, so a
 -- mat sold before a disenchant but collected after it can still be credited to it.
+-- A lesser essence and its greater are one pool, counted in lesser units (a greater is three), since three
+-- lesser combine into a greater and a greater splits into three lesser before they are posted: a greater
+-- sale uses up three lesser units each, a lesser sale a third of a greater (#330).
 -- Units left are valued with valueOf. A green not disenchanted yet counts as spent and as waiting, at the
 -- worth the sniper expected; that worth stays out of the profit (profit = earned + unsold - spent).
 --
@@ -143,23 +157,24 @@ end
 --   waiting = { n, worth }, profit, mats = { [matID] = { got, sold, held, earned, unsold } } }.
 function SnipeProfit:results(from, sales, valueOf)
   from = tonumber(from) or 0
-  -- Disenchanted units per mat, oldest disenchant first: { g, left, earned }.
+  -- Disenchanted units per pool, oldest disenchant first. left counts pool units (lesser essences).
   local queues = {}
   local done = {}
   for _, g in ipairs(self.store.greens) do
     if g.de then done[#done + 1] = g end
   end
   table.sort(done, function(a, b) return (a.de.t or 0) < (b.de.t or 0) end)
-  local units = {} -- [green][matID] = { got, left, earned, t }
+  local units = {} -- [green][matID] = { got, w, left (pool units), earned, t }
   for _, g in ipairs(done) do
     units[g] = {}
     for id, n in pairs(g.de.mats or {}) do
       id = tonumber(id)
-      local u = { got = n, left = n, earned = 0, t = g.de.t or 0 }
       if id then
+        local key, w = pool(id)
+        local u = { got = n, w = w, left = n * w, earned = 0, t = g.de.t or 0 }
         units[g][id] = u
-        queues[id] = queues[id] or { head = 1 }
-        table.insert(queues[id], u)
+        queues[key] = queues[key] or { head = 1 }
+        table.insert(queues[key], u)
       end
     end
   end
@@ -170,11 +185,14 @@ function SnipeProfit:results(from, sales, valueOf)
   table.sort(sold, function(a, b) return (a.t or 0) < (b.t or 0) end)
   for _, e in ipairs(sold) do
     local id, n = matOf(e), math.max(0, int(e.n))
-    local q = id and queues[id]
+    local key, w = pool(id)
+    local q = id and queues[key]
     if q and n > 0 then
       -- Units are used up front to back (sales come oldest first, the queue is oldest disenchant first), so
-      -- q.head skips the used ones, and the first unit disenchanted after the sale ends the walk.
-      local each = ((tonumber(e.c) or 0) - (tonumber(e.cut) or 0)) / n
+      -- q.head skips the used ones, and the first unit disenchanted after the sale ends the walk. n and each
+      -- are in pool units: a greater essence sold is three lesser.
+      local each = ((tonumber(e.c) or 0) - (tonumber(e.cut) or 0)) / (n * w)
+      n = n * w
       local i = q.head
       while n > 0 and q[i] and q[i].t <= (e.t or 0) do
         local u = q[i]
@@ -205,8 +223,9 @@ function SnipeProfit:results(from, sales, valueOf)
           m = { got = 0, sold = 0, held = 0, earned = 0, unsold = 0 }
           row.mats[id] = m
         end
-        m.got, m.sold, m.held = m.got + u.got, m.sold + u.got - u.left, m.held + u.left
-        m.earned, m.unsold = m.earned + u.earned, m.unsold + u.left * value(id)
+        local held = u.left / u.w
+        m.got, m.held = m.got + u.got, m.held + held
+        m.earned, m.unsold = m.earned + u.earned, m.unsold + held * value(id)
       end
     else
       row.waiting.n = row.waiting.n + 1
@@ -229,6 +248,9 @@ function SnipeProfit:results(from, sales, valueOf)
   table.sort(keys)
   local function finish(row)
     for _, m in pairs(row.mats) do
+      -- A greater essence partly split leaves a part held; held and sold show whole units.
+      m.held = int(m.held)
+      m.sold = m.got - m.held
       m.earned, m.unsold = int(m.earned), int(m.unsold)
       row.earned, row.unsold = row.earned + m.earned, row.unsold + m.unsold
     end

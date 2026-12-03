@@ -71,7 +71,7 @@ function ResultsView:build(p, width)
   local tips = {
     [2] = { "Greens", "Greens bought in the period, disenchanted or not." },
     [4] = { "Earned", "What the mats from these greens sold for, after the 5% cut. A sale counts once its gold "
-      .. "is taken from the mail." },
+      .. "is taken from the mail. Essences count whether you sold them lesser or greater." },
     [5] = { "Not sold", "Mats from these greens you still hold, at market value after the cut." },
     [6] = { "Waiting", "Greens not disenchanted yet. Their price is in Spent; their expected worth is not in "
       .. "Profit." },

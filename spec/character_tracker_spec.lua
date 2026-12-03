@@ -119,6 +119,37 @@ describe("CharacterTracker", function()
     assert.equal(3, env.ownedQueries)
   end)
 
+  it("asks again when one of the player's auctions sells, expires or is removed (#364)", function()
+    local env = setup()
+    env.fire("AUCTION_HOUSE_SHOW_NOTIFICATION", 4)
+    assert.is_nil(env.ownedQueries, "closed: nothing to ask")
+    env.openAuctionHouse()
+    assert.equal(1, env.ownedQueries)
+    env.fire("AUCTION_HOUSE_SHOW_NOTIFICATION", 4) -- sold
+    env.fire("AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", 4, "sold")
+    env.runTimers(1)
+    assert.equal(2, env.ownedQueries, "one ask for a burst of notices")
+    for _, notice in ipairs({ 5, 1 }) do -- expired, removed
+      env.fire("AUCTION_HOUSE_SHOW_NOTIFICATION", notice)
+      env.runTimers(1)
+    end
+    env.fire("AUCTION_HOUSE_AUCTIONS_EXPIRED")
+    env.runTimers(1)
+    assert.equal(5, env.ownedQueries)
+    env.fire("AUCTION_HOUSE_SHOW_NOTIFICATION", 3) -- outbid: not about the player's own auctions
+    env.fire("AUCTION_HOUSE_SHOW_NOTIFICATION", 0) -- bid placed
+    env.runTimers(1)
+    assert.equal(5, env.ownedQueries)
+    local ready = false
+    env.C_AuctionHouse.IsThrottledMessageSystemReady = function() return ready end
+    env.fire("AUCTION_HOUSE_SHOW_NOTIFICATION", 4)
+    env.runTimers(1)
+    assert.equal(5, env.ownedQueries, "waits while another message is out")
+    ready = true
+    env.runTimers(1)
+    assert.equal(6, env.ownedQueries)
+  end)
+
   it("does nothing before the game says who the player is or before the records exist", function()
     local env, tracker, ns = setup()
     env.playerName = nil

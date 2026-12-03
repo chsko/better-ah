@@ -13,6 +13,8 @@ CharacterTracker.__index = CharacterTracker
 CharacterTracker.BAGS = { 0, 1, 2, 3, 4, 5 }
 CharacterTracker.BANK = { 6, 7, 8, 9, 10, 11, 12, 13, 14 }
 local ACTIVE = 0 -- Enum.AuctionStatus.Active; sold auctions are no longer the player's items
+-- Enum.AuctionHouseNotification: the notices that mean one of the player's auctions left the list.
+CharacterTracker.LEFT = { [1] = true, [4] = true, [5] = true } -- AuctionRemoved, AuctionSold, AuctionExpired
 
 local function try(fn, ...)
   if type(fn) ~= "function" then return nil end
@@ -122,7 +124,38 @@ function CharacterTracker:update(place)
   return true
 end
 
-function CharacterTracker:onEvent(event)
+-- Whether an auction house notice says one of the player's auctions sold, expired or was removed.
+function CharacterTracker:auctionLeft(notice)
+  local enum = self.env.Enum and self.env.Enum.AuctionHouseNotification
+  if enum and enum.AuctionSold then
+    return notice == enum.AuctionSold or notice == enum.AuctionExpired or notice == enum.AuctionRemoved
+  end
+  return CharacterTracker.LEFT[notice] == true
+end
+
+CharacterTracker.ASK_DELAY = 1 -- seconds; a sale can bring two notices, and other messages may be out
+CharacterTracker.ASK_TRIES = 5
+
+-- Ask for the player's auctions shortly after one sells, expires or is removed while the auction house is
+-- open, so Post's limit has room again (#364). One ask for a burst of notices, and only once no other
+-- message is out (one sent on top of another loses an answer).
+function CharacterTracker:askSoon(tries)
+  local timer = self.env.C_Timer
+  if not (timer and timer.After) then return end
+  if self.asking and not tries then return end
+  self.asking = true
+  timer.After(CharacterTracker.ASK_DELAY, function()
+    local api = self.env.C_AuctionHouse
+    if not (self.ahOpen and api and api.QueryOwnedAuctions) then self.asking = nil return end
+    local ready = api.IsThrottledMessageSystemReady
+    local busy = type(ready) == "function" and try(ready) == false
+    if busy and (tries or 0) < CharacterTracker.ASK_TRIES then return self:askSoon((tries or 0) + 1) end
+    self.asking = nil
+    try(api.QueryOwnedAuctions, {})
+  end)
+end
+
+function CharacterTracker:onEvent(event, arg)
   if event == "PLAYER_ENTERING_WORLD" or event == "BAG_UPDATE_DELAYED" or event == "PLAYER_LOGOUT" then
     self:update("bags")
     -- Bank tabs are containers too: moving items in or out of the bank fires BAG_UPDATE_DELAYED.
@@ -136,6 +169,10 @@ function CharacterTracker:onEvent(event)
     -- Read once more on close: items moved in the last moment only show up in BAG_UPDATE.
     if self.bankOpen then self:update("bank") end
     self.bankOpen = false
+  elseif event == "AUCTION_HOUSE_AUCTIONS_EXPIRED"
+    or ((event == "AUCTION_HOUSE_SHOW_NOTIFICATION" or event == "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION")
+      and self:auctionLeft(arg)) then
+    self:askSoon()
   elseif event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_AUCTION_CREATED" or event == "AUCTION_CANCELED" then
     -- Ask for the player's auctions (again after posting or cancelling); OWNED_AUCTIONS_UPDATED brings them.
     if event == "AUCTION_HOUSE_SHOW" then self.ahOpen = true end
@@ -152,14 +189,15 @@ end
 CharacterTracker.EVENTS = {
   "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "PLAYER_LOGOUT", "BANKFRAME_OPENED", "BANKFRAME_CLOSED",
   "PLAYERBANKSLOTS_CHANGED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_AUCTION_CREATED",
-  "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED",
+  "AUCTION_CANCELED", "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_SHOW_NOTIFICATION",
+  "AUCTION_HOUSE_SHOW_FORMATTED_NOTIFICATION", "AUCTION_HOUSE_AUCTIONS_EXPIRED",
 }
 
 function CharacterTracker.install(env, addon)
   local tracker = CharacterTracker.new(env, addon)
   local events = env.CreateFrame("Frame")
   for _, event in ipairs(CharacterTracker.EVENTS) do pcall(events.RegisterEvent, events, event) end
-  events:SetScript("OnEvent", function(_, event) tracker:onEvent(event) end)
+  events:SetScript("OnEvent", function(_, event, arg) tracker:onEvent(event, arg) end)
   addon.tracker = tracker
   if addon.Probes then
     local suite = addon.Probes.suite()

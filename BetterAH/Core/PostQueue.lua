@@ -5,7 +5,8 @@
 --   "checking"  its listings are being looked up
 --   "ready"     it will post (plan is a Posting "post" plan)
 --   "skipped"   it stays in your bags (plan.reason says why, or skipped = "you" when you skipped it, or
---               "kept" when this visit already posted its Post at most limit)
+--               "kept" when the player already has its Post at most limit listed, or "waiting" while the
+--               owned auctions list that limit counts against hasn't come yet)
 --   "failed"    the lookup failed (reason says why)
 local _, ns = ...
 ns = ns or {}
@@ -17,13 +18,20 @@ PostQueue.__index = PostQueue
 --         step = price step (1 or 100),
 --         matFloor = function(item) -> a MatFloors.floor result for a disenchant material, or nil,
 --         ownAuctions = function(entry) -> the player's auctions of the entry's item, { unit, quantity }
---           each, or nil (#132: Post matches the player's own cheapest auction instead of undercutting it) }
+--           each, or nil (#132: Post matches the player's own cheapest auction instead of undercutting it),
+--         listed = function(entry) -> units of the entry's item the player has listed right now (active
+--           auctions, any price); false while the owned list hasn't come yet, nil when the client can't
+--           read it at all (#364),
+--         now = function() -> seconds, for how long a post the owned list doesn't show yet counts }
 function PostQueue.new(opts)
   return setmetatable({
     settings = opts.settings, key = opts.key, marketValue = opts.marketValue or function() return nil end,
     matFloor = opts.matFloor or function() return nil end,
     ownAuctions = opts.ownAuctions or function() return nil end,
-    step = opts.step or 1, entries = {}, all = {}, found = {}, skipped = {}, posted = {}, postedAt = {}, filter = "all",
+    listed = opts.listed or function() return nil end,
+    now = opts.now or function() return 0 end,
+    step = opts.step or 1, entries = {}, all = {}, found = {}, skipped = {}, posted = {}, postedAt = {}, unlisted = {},
+    filter = "all",
   }, PostQueue)
 end
 
@@ -76,13 +84,36 @@ function PostQueue:forget(item)
   self.found[item] = nil
 end
 
+-- How long a post the owned list doesn't show yet keeps counting toward the limit, at most (#364): a sale
+-- read in the same list can hide it, and it is better to hold the limit than to post over it.
+PostQueue.UNLISTED_TTL = 60
+
+-- Units of an item the player has listed by the owned list, or nil when it can't say yet.
+function PostQueue:listedNow(item)
+  -- The item may have left the bags with its last post.
+  local e = self:entry(item) or { item = item, itemID = tonumber(item:match("^i:(%d+)")) }
+  local units = self.listed(e)
+  return type(units) == "number" and units or nil
+end
+
 -- Record that units of an item were posted this visit (negative to take back a post the auction house
--- refused). They count toward the item's Post at most limit until the next visit.
+-- refused). They count toward the item's Post at most limit until the owned auctions list shows them.
 -- price: the unit price they went up at, so pricing knows they are the player's until the owned
 -- auctions list has them (#132).
 function PostQueue:sent(item, units, price)
   units = tonumber(units) or 0
   self.posted[item] = math.max(0, (self.posted[item] or 0) + units)
+  local u = self.unlisted[item]
+  if units > 0 then
+    -- base: what the owned list said before these posts, so a later list shows them once it has grown by
+    -- as many units, whatever other answers arrive in between.
+    u = u or { units = 0, base = self:listedNow(item) }
+    u.units, u.at = u.units + units, self.now()
+    self.unlisted[item] = u
+  elseif u then
+    u.units = u.units + units
+    if u.units <= 0 then self.unlisted[item] = nil end
+  end
   price = tonumber(price)
   if price and price > 0 then
     local at = self.postedAt[item] or {}
@@ -91,9 +122,33 @@ function PostQueue:sent(item, units, price)
   end
 end
 
--- The owned auctions list was read again: it now holds what this visit posted.
+-- The owned auctions list was read again: it now holds what this visit posted (for pricing, #132). For
+-- the limit, a post stops counting on its own once the list has grown by its units (an answer to an
+-- older query may not hold it yet), or after UNLISTED_TTL.
 function PostQueue:ownedRefreshed()
   self.postedAt = {}
+  local now = self.now()
+  for item, u in pairs(self.unlisted) do
+    local listed = self:listedNow(item)
+    if not u.base or (listed and listed - u.base >= u.units) or now - (u.at or now) > PostQueue.UNLISTED_TTL then
+      self.unlisted[item] = nil
+    end
+  end
+end
+
+-- Units of an entry's item that count toward its Post at most limit (#364): what the player has listed
+-- right now plus posts the owned list doesn't show yet, so units that sell, expire or are cancelled make
+-- room again. false while the owned list hasn't come yet; the units posted this visit when the client
+-- can't read it at all.
+function PostQueue:onAuction(e)
+  local listed = self.listed(e)
+  if listed == false then return false end
+  listed = tonumber(listed)
+  if not listed then return self.posted[e.item] or 0 end
+  local u = self.unlisted[e.item]
+  -- Past UNLISTED_TTL a post stops counting even without a new list, so the room comes back (#364).
+  local held = u and self.now() - (u.at or 0) <= PostQueue.UNLISTED_TTL and u.units or 0
+  return math.max(0, listed) + held
 end
 
 -- The player's auctions of an entry's item for pricing: the owned list's, plus units posted this visit
@@ -139,15 +194,21 @@ function PostQueue:row(e)
   local own = settings and settings:floor(self.key, e.item)
   row.own = own
   row.matFloor = self.matFloor(e.item)
+  local profile = settings and settings:profile(e.item)
+  local onAuction = self:onAuction(e)
+  local waiting = onAuction == false and ns.Posting.limit(profile and profile.limit) ~= nil
   row.plan = ns.Posting.plan({
     have = e.have, listings = found.listings, marketValue = self.marketValue(e.item),
-    floor = own, ruleFloor = row.matFloor and row.matFloor.floor, profile = settings and settings:profile(e.item),
-    commodity = e.commodity, stacks = stacks(e), maxStack = e.maxStack, posted = self.posted[e.item],
+    floor = own, ruleFloor = row.matFloor and row.matFloor.floor, profile = profile,
+    commodity = e.commodity, stacks = stacks(e), maxStack = e.maxStack, posted = onAuction or 0,
     step = self.step, defaultDuration = settings and settings:defaultDuration(), own = self:own(e),
   })
   row.swap = self:swap(e, row.plan)
   if self.skipped[e.item] then
     row.state, row.skipped = "skipped", "you"
+  elseif waiting and row.plan.action == "post" then
+    -- Until the owned list says what is listed, a limited item could go over its limit (#364).
+    row.state, row.skipped = "skipped", "waiting"
   elseif row.plan.reason == "limit" then
     row.state, row.skipped = "skipped", "kept"
   elseif row.plan.action == "post" then

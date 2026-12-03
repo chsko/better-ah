@@ -198,17 +198,24 @@ function InvestmentsView:layoutPanes(listWidth)
   self.footer:SetWidth(listWidth - 24)
 end
 
--- Edit and Delete under a selected investment's details.
+-- Post, Edit, Used or moved and Delete under a selected investment's details.
 function InvestmentsView:buildDetailButtons()
   local env, w = self.env, self.window
   local box = env.CreateFrame("Frame", nil, w.detailLayer)
   box:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 12)
-  box:SetSize(InvestmentsView.FORM_WIDTH, 22)
+  box:SetSize(InvestmentsView.FORM_WIDTH, 48)
   box:Hide()
   self.detailButtons = box
+  local post = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  post:SetSize(InvestmentsView.FORM_WIDTH, 22)
+  post:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
+  ns.Window.tooltip(env, post, "Post", "Open Post with this item selected, to post "
+    .. "it next. Post works out how many to put up from what is in your bags.")
+  post:SetScript("OnClick", function() self:postSelected() end)
+  self.postButton = post
   local edit = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
   edit:SetSize(50, 22)
-  edit:SetPoint("LEFT", box, "LEFT", 0, 0)
+  edit:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, 0)
   edit:SetText("Edit")
   edit:SetScript("OnClick", function() self:editSelected() end)
   self.editButton = edit
@@ -799,6 +806,18 @@ function InvestmentsView:renderDetail(selected, now)
   w.detailBody:SetText(table.concat(lines, "\n"))
   self.deleteButton:SetText(self.confirmDelete == inv.id and "Sure?" or "Delete")
   self.usedButton:SetShown(p.status ~= "done" and inv.n > 0)
+  local canPost = inv.item ~= nil and p.status ~= "done" and p.left > 0
+  self.postButton:SetShown(canPost)
+  if canPost then self.postButton:SetText(string.format("Post %d", p.left)) end
+end
+
+-- Hands the selected investment's item to the Post view (#313).
+function InvestmentsView:postSelected()
+  local inv = self.selected and self:book():get(self.selected)
+  local w = self.window
+  if not (inv and inv.item and w.postView) then return end
+  w.postView:focus(inv.item, inv.name)
+  w:select("post")
 end
 
 -- Money for a chat line: only the parts that aren't zero ("10s", "10s 20c", "1g 5c").

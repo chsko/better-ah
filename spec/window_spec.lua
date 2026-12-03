@@ -5645,6 +5645,65 @@ describe("Resizable detail panel (#236)", function()
       assert.equal("investments", w.model.view)
     end)
 
+    it("posts the units left from the detail pane, switching Post to All items (#313)", function()
+      local env, w, ns, v = openView()
+      ns.posting:setFilter("mats")
+      env.containers[0] = {
+        { itemID = 10940, count = 5, name = "Strange Dust" },
+        { itemID = 2452, count = 200, name = "Swiftthistle" },
+      }
+      env.listings[2452], env.listings[10940] = {}, {}
+      ns.investments:add({ name = "Swiftthistle", item = 2452, n = 200, cost = 520, low = 1000, high = 1400,
+        t = env.now })
+      v:render()
+      v.rows[1].button:Click()
+      assert.is_true(v.postButton:IsShown())
+      assert.equal("Post 200", v.postButton:GetText())
+      v.postButton:Click()
+      env.runTimers()
+      assert.equal("post", w.model.view)
+      assert.equal("all", w.postView.queue.filter)
+      assert.equal("mats", w.postView:filter(), "the saved filter stays")
+      assert.equal("i:2452", w.postView.selected)
+      assert.equal("Swiftthistle", w.detailTitle:GetText())
+      assert.matches("^Post next: Swiftthistle,", w.postView.postButton:GetText())
+      w.postView.postButton:Click()
+      assert.same({ bag = 0, slot = 2 }, env.posts[1].loc, "the Swiftthistle stack")
+    end)
+
+    it("says so in Post when the investment's item isn't in the bags", function()
+      local env, w, ns, v = openView()
+      env.containers[0] = { { itemID = 10940, count = 5, name = "Strange Dust" } }
+      env.listings[10940] = {}
+      ns.investments:add({ name = "Swiftthistle", item = 2452, n = 200, cost = 520, low = 1000, high = 1400,
+        t = env.now })
+      v:render()
+      v.rows[1].button:Click()
+      v.postButton:Click()
+      env.runTimers()
+      assert.is_nil(w.postView.selected)
+      assert.equal("Swiftthistle isn't in your bags.", w.postView.status:GetText())
+      w.postView:focus(10940, "Strange Dust")
+      w.postView:render()
+      assert.equal("i:10940", w.postView.selected)
+      assert.not_matches("isn't in your bags", w.postView.status:GetText())
+    end)
+
+    it("has no Post button without an item or units left", function()
+      local env, _, ns, v = openView()
+      ns.investments:add({ name = "Mystery Herb", n = 10, cost = 100, low = 200, high = 300, t = env.now })
+      v:render()
+      v.rows[1].button:Click()
+      assert.is_false(v.postButton:IsShown(), "no item id")
+      local sold = ns.investments:add({ name = "Swiftthistle", item = 2452, n = 10, cost = 100, low = 200,
+        high = 300, t = env.now })
+      ns.investments:update(sold.id, { used = 10 })
+      v.tab = "done"
+      v:render()
+      v.rows[1].button:Click()
+      assert.is_false(v.postButton:IsShown(), "nothing left")
+    end)
+
     it("opens the form pre-filled from another view", function()
       local _, w, _, v = openView()
       sidebarButton(w, "ledger"):Click()

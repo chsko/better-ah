@@ -1089,6 +1089,7 @@ function Window:renderView()
   if view ~= "settings" and self.settingsView then self.settingsView:hide() end
   if view ~= "browse" and self.browseView then self.browseView:hide() end
   if view ~= "post" then
+    self.postView.wanted = nil -- a hand-off (#313) not taken while Post was on screen is dropped
     self.postView.editor:Hide()
     if self.postView.ruleEditor then self.postView.ruleEditor:Hide() end
   end

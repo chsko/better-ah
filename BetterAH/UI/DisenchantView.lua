@@ -305,7 +305,7 @@ function DisenchantView:buildValues(p, width)
 end
 
 DisenchantView.TARGETS_HINT = "Greens to buy for disenchanting. A target's max price is what its band is "
-  .. "worth after the cut, minus your profit."
+  .. "worth after the cut, minus its target profit."
 -- While sniping runs, ticking a target or changing a ticked one changes what the sniper buys at once (#206).
 -- Shown on its own line under New target (#212).
 DisenchantView.TARGETS_LIVE_HINT = "|cffffd100Sniping is running.|r Ticking a target, or changing a ticked "
@@ -612,7 +612,7 @@ function DisenchantView:buildEditors()
     tip = "The item level of the greens this target snipes, and the required level they usually have." })
   self.bandDrop:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -139)
 
-  label("Profit you want", -168)
+  label("Target profit", -168)
   local profit = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
   profit:SetSize(70, 20)
   profit:SetPoint("TOPLEFT", box, "TOPLEFT", 6, -184)

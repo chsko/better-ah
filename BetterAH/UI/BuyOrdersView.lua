@@ -1,0 +1,524 @@
+-- The Buy orders view (#314, #315): commodities to buy up to a max price each, a quantity and a budget.
+-- Layout follows the mockup linked from #314. This file only draws and wires; the rules live in
+-- Core/BuyOrders.lua. Buying (Start, the Next buy card) comes with #316.
+local _, ns = ...
+ns = ns or {}
+
+local BuyOrdersView = {}
+BuyOrdersView.__index = BuyOrdersView
+
+-- Item takes the change as the pane is dragged (flex 2); the rest fit beside the narrowest list (420).
+BuyOrdersView.COLUMNS = {
+  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 50 }, { "Bought", 244, 50 },
+  { "Spent", 298, 84 }, { "Cheapest", 386, 52 }, { "Status", 442, 76 },
+}
+BuyOrdersView.TOP_ROWS = 28 -- the button row above the list
+BuyOrdersView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
+BuyOrdersView.COLORS = { dim = "ff9d9d9d", ready = "ff1eff00", filled = "ffffd100", bad = "ffff4040",
+  hint = "ffffcc33" }
+BuyOrdersView.ERRORS = {
+  item = "Type the name of an item your scans have seen, like Swiftthistle.",
+  max = "Type the most to pay each, like 5s 50c.",
+  quantity = "Type how many to buy, like 200.",
+  budget = "Type a budget that buys at least one at your max, like 10g.",
+  locked = "This order has bought some already. Make a new order for another item.",
+}
+
+local function color(code, text) return "|c" .. code .. text .. "|r" end
+local function money(c) return ns.Money.format(c) end
+
+function BuyOrdersView.statusText(order, ready)
+  local s = ns.BuyOrders.status(order, ready)
+  local c = BuyOrdersView.COLORS
+  if s == "Filled" then return color(c.filled, s) end
+  if s == "Waiting" or s == "Off" then return color(c.dim, s) end
+  return color(c.ready, s)
+end
+
+-- "The budget stops it first: about 181 at 5s 50c." or "Stops at 200: 11g at most."
+function BuyOrdersView.hintText(order)
+  local which, count = ns.BuyOrders.limitHint(order)
+  if which == "budget" then
+    return string.format("The budget stops it first: about %d at %s.", count, money(order.max))
+  end
+  return string.format("Stops at %d: %s at most.", count, money(count * order.max))
+end
+
+function BuyOrdersView.new(window, addon)
+  return setmetatable({ window = window, env = window.env, addon = addon, offset = 0, ready = {} }, BuyOrdersView)
+end
+
+-- The saved orders.
+function BuyOrdersView:book()
+  -- Init.lua makes it from BetterAHDB.buyOrders; this is for a client where that didn't happen.
+  local addon = self.addon
+  if not addon.buyOrders then addon.buyOrders = ns.BuyOrders.new({}) end
+  return addon.buyOrders
+end
+
+function BuyOrdersView:now()
+  local f = self.env.GetServerTime
+  return type(f) == "function" and f() or 0
+end
+
+function BuyOrdersView:marketKey()
+  return ns.AuctionAPI and ns.AuctionAPI.currentMarket and ns.AuctionAPI.currentMarket(self.env) or nil
+end
+
+-- The latest scan's cheapest per unit of an item, the scan's time, and the market value.
+function BuyOrdersView:prices(item)
+  local prices, key = self.addon.prices, self:marketKey()
+  if not (prices and key and item) then return nil end
+  local id = "i:" .. item
+  local current = prices.current and prices:current(key, id)
+  local value = prices.marketValue and prices:marketValue(key, id, self:now())
+  return current and current.lowest, current and current.seen, value
+end
+
+-- The item id and its name as the scans know it, for a typed name, or nil. The last answer is kept, so typing
+-- in the other fields doesn't walk every scanned item again.
+function BuyOrdersView:itemFor(name)
+  local wanted = name:lower()
+  local last = self.lastItem
+  if last and last.wanted == wanted then return last.item, last.name end
+  local item, known = self:findItem(wanted)
+  -- Only a hit is kept: a scan that finishes while the form is open may bring the item.
+  self.lastItem = item and { wanted = wanted, item = item, name = known } or nil
+  return item, known
+end
+
+function BuyOrdersView:findItem(wanted)
+  local prices, key = self.addon.prices, self:marketKey()
+  if not (prices and key and prices.items) then return nil end
+  local api = self.addon.auctionAPI
+  local nameOf = api and api.itemName and function(item) return api:itemName(item) end
+  for _, it in ipairs(prices:items(key, nameOf)) do
+    if it.name and it.name:lower() == wanted then
+      return tonumber((tostring(it.item):match("^i:(%d+)$"))), it.name
+    end
+  end
+  return nil
+end
+
+function BuyOrdersView:build(f, x, y, width, height)
+  local env, w = self.env, self.window
+  local panel = env.CreateFrame("Frame", nil, f)
+  panel:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
+  panel:SetSize(width, height)
+  panel:EnableMouseWheel(true)
+  panel:SetScript("OnMouseWheel", function(_, delta) self:scroll(-delta * 3) end)
+  self.panel, self.width = panel, width
+
+  local start = env.CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  start:SetSize(80, 22)
+  start:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+  start:SetText("Start")
+  start:Disable()
+  ns.Window.tooltip(env, start, "Start", "Checks your ticked orders and buys what is listed at or under your max. "
+    .. "Coming in the next update.")
+  self.startButton = start
+  local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("LEFT", start, "RIGHT", 8, 0)
+  status:SetJustifyH("LEFT")
+  if status.SetWordWrap then status:SetWordWrap(false) end
+  self.status = status
+  local new = env.CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  new:SetSize(100, 22)
+  new:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, 0)
+  new:SetText("New order")
+  ns.Window.tooltip(env, new, "New order", "Buy an item up to a max price each, a quantity and a budget, "
+    .. "cheapest first.")
+  new:SetScript("OnClick", function() self:newOrder() end)
+  self.newButton = new
+
+  local list = env.CreateFrame("Frame", nil, panel)
+  list:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -BuyOrdersView.TOP_ROWS)
+  list:SetSize(width, height - BuyOrdersView.TOP_ROWS)
+  list:EnableMouseWheel(true)
+  list:SetScript("OnMouseWheel", function(_, delta) self:scroll(-delta * 3) end)
+  self.list = list
+  self.rows = w:buildRows(list, BuyOrdersView.COLUMNS, function(i) self:selectRow(i) end,
+    function(offset) self.offset = offset; self:render() end)
+  for r, cells in ipairs(self.rows) do
+    local box = env.CreateFrame("CheckButton", nil, cells.button, "UICheckButtonTemplate")
+    box:SetSize(18, 18)
+    box:SetPoint("LEFT", cells.button, "LEFT", 2, 0)
+    box:SetScript("OnClick", function(b) self:setOn(r + self.offset, b:GetChecked()) end)
+    ns.Window.tooltip(env, box, "Buy this order", "Tick to buy this order while buying runs, untick to keep it "
+      .. "without buying.")
+    cells.check = box
+  end
+
+  local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -BuyOrdersView.TOP_ROWS - 40)
+  empty:SetWidth(width - 40)
+  empty:SetJustifyH("LEFT")
+  empty:SetText("No buy orders yet. Press New order to buy an item up to a max price each.")
+  self.empty = empty
+
+  local footer = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 6)
+  footer:SetWidth(width - 24)
+  footer:SetJustifyH("LEFT")
+  if footer.SetWordWrap then footer:SetWordWrap(false) end
+  footer:SetText("Buys stop at the quantity, the budget or your gold to keep, whichever comes first.")
+  self.footer = footer
+
+  self:buildDetailButtons()
+  self:buildForm()
+  return panel
+end
+
+-- Lays the list out for a width, as the divider beside the detail panel is dragged.
+function BuyOrdersView:layoutPanes(listWidth)
+  self.width = listWidth
+  self.panel:SetWidth(listWidth)
+  self.list:SetWidth(listWidth)
+  ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(BuyOrdersView.COLUMNS, listWidth, true, 2),
+    listWidth)
+  self.empty:SetWidth(listWidth - 40)
+  self.footer:SetWidth(listWidth - 24)
+end
+
+-- Renew, Edit and Delete under a selected order's details.
+function BuyOrdersView:buildDetailButtons()
+  local env, w = self.env, self.window
+  local box = env.CreateFrame("Frame", nil, w.detailLayer)
+  box:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 12)
+  box:SetSize(BuyOrdersView.FORM_WIDTH, 22)
+  box:Hide()
+  self.detailButtons = box
+  local third = math.floor((BuyOrdersView.FORM_WIDTH - 8) / 3)
+  local renew = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  renew:SetSize(third, 22)
+  renew:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, 0)
+  renew:SetText("Renew")
+  ns.Window.tooltip(env, renew, "Renew", "Start this order over with the same limits: bought and spent go back "
+    .. "to 0, and it is ticked to buy again.")
+  renew:SetScript("OnClick", function() self:renewSelected() end)
+  self.renewButton = renew
+  local edit = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  edit:SetSize(third, 22)
+  edit:SetPoint("LEFT", renew, "RIGHT", 4, 0)
+  edit:SetText("Edit")
+  ns.Window.tooltip(env, edit, "Edit", "Change the max each, quantity or budget. Bought and spent stay.")
+  edit:SetScript("OnClick", function() self:editSelected() end)
+  self.editButton = edit
+  local delete = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  delete:SetSize(third, 22)
+  delete:SetPoint("LEFT", edit, "RIGHT", 4, 0)
+  delete:SetText("Delete")
+  ns.Window.tooltip(env, delete, "Delete", "Remove this order. Your Ledger keeps its buys.")
+  delete:SetScript("OnClick", function() self:deleteSelected() end)
+  self.deleteButton = delete
+end
+
+-- The New order / Edit form, on the detail panel.
+function BuyOrdersView:buildForm()
+  local env, w = self.env, self.window
+  local box = env.CreateFrame("Frame", nil, w.detailLayer)
+  box:SetPoint("TOPLEFT", w.detailTitle, "BOTTOMLEFT", 0, -8)
+  box:SetSize(BuyOrdersView.FORM_WIDTH, 300)
+  box:Hide()
+  self.form = box
+  local half = math.floor((BuyOrdersView.FORM_WIDTH - 12) / 2)
+  self.inputs = {}
+  local function field(key, label, x, y, width, tip)
+    local l = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    l:SetPoint("TOPLEFT", box, "TOPLEFT", x, y)
+    l:SetText(label)
+    local e = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
+    e:SetSize(width - 6, 20)
+    e:SetPoint("TOPLEFT", box, "TOPLEFT", x + 6, y - 14)
+    e:SetAutoFocus(false)
+    e:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)
+    e:SetScript("OnEscapePressed", function(b) b:ClearFocus() end)
+    e:SetScript("OnTextChanged", function(_, user) if user then self:renderPreview() end end)
+    if tip then ns.Window.tooltip(env, e, label, tip) end
+    self.inputs[key] = e
+    return e
+  end
+  field("name", "Item", 0, 0, BuyOrdersView.FORM_WIDTH)
+  local prices = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  prices:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -38)
+  prices:SetWidth(BuyOrdersView.FORM_WIDTH)
+  prices:SetJustifyH("LEFT")
+  self.itemPrices = prices
+  field("max", "Max each", 0, -56, half, "The most to pay for one. Listings above it are never bought.")
+  field("n", "Quantity", half + 12, -56, half, "How many to buy in all.")
+  field("budget", "Budget", 0, -96, half, "The most to spend in all.")
+
+  local preview = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  preview:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -140)
+  preview:SetWidth(BuyOrdersView.FORM_WIDTH)
+  preview:SetJustifyH("LEFT")
+  preview:SetSpacing(3)
+  self.preview = preview
+
+  local save = env.CreateFrame("Button", nil, w.detailLayer, "UIPanelButtonTemplate")
+  save:SetSize(100, 22)
+  save:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 12)
+  save:SetText("Save order")
+  save:SetScript("OnClick", function() self:save() end)
+  save:Hide()
+  self.saveButton = save
+  local cancel = env.CreateFrame("Button", nil, w.detailLayer, "UIPanelButtonTemplate")
+  cancel:SetSize(100, 22)
+  cancel:SetPoint("LEFT", save, "RIGHT", 6, 0)
+  cancel:SetText("Cancel")
+  cancel:SetScript("OnClick", function() self:closeForm() end)
+  cancel:Hide()
+  self.cancelButton = cancel
+end
+
+function BuyOrdersView:show()
+  self:render()
+end
+
+-- Hides what this view put on the shared detail panel, when another view is shown.
+function BuyOrdersView:hide()
+  self:dropFocus()
+  self.confirmDelete = nil
+  if self.form then self.form:Hide() end
+  if self.saveButton then self.saveButton:Hide(); self.cancelButton:Hide() end
+  if self.detailButtons then self.detailButtons:Hide() end
+end
+
+function BuyOrdersView:dropFocus()
+  for _, e in pairs(self.inputs or {}) do
+    if e.HasFocus and e:HasFocus() then e:ClearFocus() end
+  end
+end
+
+function BuyOrdersView:scroll(by)
+  self.offset = math.max(0, self.offset + by)
+  self:render()
+end
+
+function BuyOrdersView:selectRow(r)
+  local order = self.shown and self.shown[r + self.offset]
+  -- While the form is open it keeps the detail panel: Save or Cancel first, so a draft isn't lost.
+  if not order or self.editing then return end
+  self.confirmDelete = nil
+  self.selected = (self.selected ~= order.id) and order.id or nil
+  self:render()
+end
+
+function BuyOrdersView:setOn(index, on)
+  local order = self.shown and self.shown[index]
+  if order then self:book():tick(order.id, on) end
+  self:render()
+end
+
+function BuyOrdersView:newOrder()
+  -- An open form keeps the detail panel until Save or Cancel, so a draft isn't lost.
+  if self.editing then return end
+  self.lastItem = nil
+  self.editing = { id = nil }
+  self.message, self.confirmDelete = nil, nil
+  for _, e in pairs(self.inputs) do e:SetText("") end
+  self:render()
+end
+
+function BuyOrdersView:editSelected()
+  local o = self.selected and self:book():get(self.selected)
+  if not o then return end
+  self.lastItem = nil
+  self.editing = { id = o.id }
+  self.message, self.confirmDelete = nil, nil
+  local values = { name = o.name, max = money(o.max), n = tostring(o.n), budget = money(o.budget) }
+  for k, e in pairs(self.inputs) do e:SetText(values[k] or "") end
+  self:render()
+end
+
+function BuyOrdersView:renewSelected()
+  local o = self.selected and self:book():get(self.selected)
+  if not o then return end
+  self:book():renew(o.id)
+  self.confirmDelete = nil
+  self:render()
+end
+
+function BuyOrdersView:deleteSelected()
+  local o = self.selected and self:book():get(self.selected)
+  if not o then return end
+  if self.confirmDelete ~= o.id then
+    self.confirmDelete = o.id
+    return self:render()
+  end
+  self:book():remove(o.id)
+  self.selected, self.confirmDelete = nil, nil
+  self:render()
+end
+
+function BuyOrdersView:closeForm()
+  self:dropFocus()
+  self.editing, self.message = nil, nil
+  self:render()
+end
+
+-- What the form holds, as BuyOrders fields (a field that can't be read is nil, so BuyOrders names it).
+function BuyOrdersView:readForm()
+  local i = self.inputs
+  local name = (i.name:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local item, known = nil, nil
+  if name ~= "" then item, known = self:itemFor(name) end
+  local count = (i.n:GetText() or ""):gsub("%s", "")
+  return { name = known or name, item = item, max = ns.Money.parse(i.max:GetText() or ""),
+    n = count:match("^%d+$") and tonumber(count) or nil, budget = ns.Money.parse(i.budget:GetText() or "") }
+end
+
+function BuyOrdersView:save()
+  local editing = self.editing
+  if not editing then return end
+  self:dropFocus()
+  local f = self:readForm()
+  local o, err
+  local book = self:book()
+  if editing.id then
+    local old = book:get(editing.id)
+    -- A name the scans don't know keeps no item: refused, rather than the old item under a new name.
+    if old and not f.item and f.name:lower() ~= old.name:lower() then
+      err = old.bought > 0 and "locked" or "item"
+    else
+      o, err = book:update(editing.id, f)
+      if not o and err == "item" and old and f.item and f.item ~= old.item and old.bought > 0 then err = "locked" end
+    end
+  else
+    f.t = self:now()
+    o, err = book:add(f)
+  end
+  if not o then
+    self.message = BuyOrdersView.ERRORS[err] or BuyOrdersView.ERRORS.item
+    return self:render()
+  end
+  self.editing, self.message, self.selected = nil, nil, o.id
+  self:render()
+end
+
+function BuyOrdersView:render()
+  if not self.panel then return end
+  local orders = self:book():list()
+  self.shown = orders
+  local visible = #self.rows
+  self.offset = math.max(0, math.min(self.offset, math.max(0, #orders - visible)))
+  ns.Window.syncScrollBar(self.rows.scrollBar, self.offset, #orders)
+  local selected
+  for r = 1, visible do
+    local cells, o = self.rows[r], orders[r + self.offset]
+    if o then
+      local filled = ns.BuyOrders.filled(o)
+      local price = self:prices(o.item)
+      cells[1]:SetText("")
+      cells[2]:SetText(o.on and not filled and o.name or color(BuyOrdersView.COLORS.dim, o.name))
+      cells[3]:SetText(money(o.max))
+      cells[4]:SetText(string.format("%d/%d", o.bought, o.n))
+      cells[5]:SetText(string.format("%s / %s", ns.Money.short(o.spent), ns.Money.short(o.budget)))
+      cells[6]:SetText(price and money(price) or color(BuyOrdersView.COLORS.dim, "-"))
+      cells[7]:SetText(BuyOrdersView.statusText(o, self.ready[o.id]))
+      cells.check:SetChecked(o.on)
+      cells.check:Show()
+      cells.button:Show()
+    else
+      for _, cell in ipairs(cells) do cell:SetText("") end
+      cells.check:Hide()
+      cells.button:Hide()
+    end
+    cells.button.selectedTexture:SetShown(o ~= nil and o.id == self.selected)
+  end
+  for _, o in ipairs(orders) do
+    if o.id == self.selected then selected = o end
+  end
+  if not selected then self.selected = nil end
+  local running = 0
+  for _, o in ipairs(orders) do
+    if o.on and not ns.BuyOrders.filled(o) then running = running + 1 end
+  end
+  self.status:SetText(#orders == 0 and "" or color(BuyOrdersView.COLORS.dim,
+    string.format("%d of %d order%s still buying.", running, #orders, #orders == 1 and "" or "s")))
+  self.empty:SetShown(#orders == 0)
+  self.newButton:SetEnabled(self.editing == nil)
+  if self.window.model.view == "orders" then self:renderDetail(selected) end
+end
+
+-- Under the form: the item's prices, which limit stops the order first, and what is wrong.
+function BuyOrdersView:renderPreview()
+  if not self.editing then return end
+  local f = self:readForm()
+  local c = BuyOrdersView.COLORS
+  if f.item then
+    local price, _, value = self:prices(f.item)
+    local parts = {}
+    parts[#parts + 1] = "Cheapest " .. (price and money(price) or "not in your latest scan")
+    if value then parts[#parts + 1] = "market value " .. money(value) end
+    self.itemPrices:SetText(color(c.dim, table.concat(parts, ", ")))
+  else
+    self.itemPrices:SetText("")
+  end
+  local lines = {}
+  if f.max and f.max > 0 and f.n and f.n > 0 and f.budget and f.budget >= f.max then
+    lines[#lines + 1] = color(c.hint, BuyOrdersView.hintText(f))
+  end
+  if self.message then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = color(c.bad, self.message)
+  end
+  self.preview:SetText(table.concat(lines, "\n"))
+end
+
+function BuyOrdersView:renderDetail(o)
+  local w = self.window
+  local editing = self.editing ~= nil
+  self.form:SetShown(editing)
+  self.saveButton:SetShown(editing)
+  self.cancelButton:SetShown(editing)
+  self.detailButtons:SetShown(not editing and o ~= nil)
+  if editing then
+    w.detailTitle:SetText(self.editing.id and "Edit order" or "New order")
+    w.detailBody:SetText("")
+    self:renderPreview()
+    return
+  end
+  if not o then
+    w.detailTitle:SetText("Buy orders")
+    w.detailBody:SetText("Click an order to see it.\n\nA buy order buys an item, cheapest first, up to a max "
+      .. "price each, a quantity and a budget.")
+    return
+  end
+  local c = BuyOrdersView.COLORS
+  w.detailTitle:SetText(o.name)
+  local lines = {}
+  local function add(text) lines[#lines + 1] = text end
+  local function kv(label, value) add(color(c.dim, label .. ": ") .. value) end
+  local filled = ns.BuyOrders.filled(o)
+  if filled then
+    local units = ns.BuyOrders.left(o)
+    add(color(c.filled, units <= 0 and "Filled: quantity reached" or "Filled: budget reached"))
+  else
+    add(BuyOrdersView.statusText(o, self.ready[o.id]))
+  end
+  add("")
+  kv("Bought", string.format("%d of %d", o.bought, o.n))
+  kv("Spent", string.format("%s of %s", money(o.spent), money(o.budget)))
+  local average = ns.BuyOrders.average(o)
+  if average then kv("Average each", money(average)) end
+  kv("Max each", money(o.max))
+  if o.first then
+    local day = function(t) return ns.InvestmentsView and ns.InvestmentsView.dayText(self.env, t) or "" end
+    local first, last = day(o.first), day(o.last)
+    if first ~= "" then kv("Buys", first == last and first or (first .. " to " .. last)) end
+  end
+  if not filled then
+    local price, seen, value = self:prices(o.item)
+    add("")
+    kv("Cheapest now", price and money(price) or "not in your latest scan")
+    if value then kv("Market value", money(value)) end
+    if seen then kv("Scanned", ns.Time.ago(seen, self:now())) end
+  end
+  w.detailBody:SetText(table.concat(lines, "\n"))
+  self.renewButton:SetEnabled(o.bought > 0 or o.spent > 0)
+  self.deleteButton:SetText(self.confirmDelete == o.id and "Sure?" or "Delete")
+end
+
+ns.BuyOrdersView = BuyOrdersView
+return BuyOrdersView

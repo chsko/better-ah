@@ -34,6 +34,11 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.investments = ns.Investments.new(BetterAHDB.investments)
       BetterAHDB.investments = ns.investments.store
     end
+    -- Buy orders (#314), account-wide. BuyOrders.new drops broken orders.
+    if ns.BuyOrders then
+      ns.buyOrders = ns.BuyOrders.new(BetterAHDB.buyOrders)
+      BetterAHDB.buyOrders = ns.buyOrders.store
+    end
     BetterAHDB.tooltip = BetterAHDB.tooltip or {}
     ns.tooltipSettings = BetterAHDB.tooltip
     BetterAHDB.disenchant = BetterAHDB.disenchant or {}

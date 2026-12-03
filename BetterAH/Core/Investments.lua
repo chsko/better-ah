@@ -2,7 +2,8 @@
 -- the saved-variables table (BetterAHDB.investments in the client); prices and times are passed in.
 -- An investment is account-wide: { id, name, item, t = when it started, n = units bought, cost = copper
 -- each, low = start selling at, high = sell the rest at, sellBy = time or nil, note, used = units marked
--- used or moved }.
+-- used or moved, buys = { { t, n, c = paid in all }, ... } the buys it was made from or that a buy order
+-- added (#310) }. n may be 0 for an investment a buy order will fill: it is "buying" until then.
 local _, ns = ...
 ns = ns or {}
 
@@ -11,6 +12,7 @@ Investments.__index = Investments
 
 Investments.DAY = 86400
 Investments.SOON_DAYS = 3 -- "Sell by soon" from this many days before the sell-by date
+Investments.BUY_MATCH = 120 -- seconds: a Ledger buy this close to a kept buy of the same count is that buy
 
 -- A whole number; NaN and infinity count as 0, so they never reach the saved variables.
 local function int(v)
@@ -54,8 +56,10 @@ local function settle(inv)
   inv.name = bare(inv.name)
   if not inv.name then return "item" end
   inv.item = tonumber(inv.item)
-  inv.n = int(inv.n)
-  if inv.n < 1 then return "quantity" end
+  local raw = tonumber(inv.n)
+  if not raw or raw ~= raw or raw == math.huge or raw == -math.huge then return "quantity" end
+  inv.n = int(raw)
+  if inv.n < 0 then return "quantity" end
   inv.cost = int(inv.cost)
   if inv.cost < 0 then return "cost" end
   local low, high = inv.low and int(inv.low), inv.high and int(inv.high)
@@ -67,10 +71,15 @@ local function settle(inv)
   inv.sellBy = tonumber(inv.sellBy) and int(inv.sellBy) or nil
   inv.note = type(inv.note) == "string" and inv.note ~= "" and inv.note or nil
   inv.used = math.max(0, int(inv.used))
+  local buys = {}
+  for _, b in ipairs(type(inv.buys) == "table" and inv.buys or {}) do
+    if type(b) == "table" and int(b.n) > 0 then buys[#buys + 1] = { t = int(b.t), n = int(b.n), c = int(b.c) } end
+  end
+  inv.buys = buys
   return nil
 end
 
-local FIELDS = { "name", "item", "n", "cost", "low", "high", "sellBy", "note", "t", "used" }
+local FIELDS = { "name", "item", "n", "cost", "low", "high", "sellBy", "note", "t", "used", "buys" }
 
 -- Adds an investment from f = { name, item, n, cost, low, high, sellBy, note, t }. Returns it, or nil and
 -- what is wrong (see settle).
@@ -138,7 +147,9 @@ function Investments.position(inv, price, now)
     p.profit = p.worth - p.cost
   end
   if inv.sellBy then p.daysLeft = math.floor((inv.sellBy - now) / Investments.DAY) end
-  if left == 0 then
+  if inv.n == 0 then
+    p.status = "buying"
+  elseif left == 0 then
     p.status = "done"
   elseif p.daysLeft and p.daysLeft <= Investments.SOON_DAYS then
     p.status = "sellby"
@@ -150,6 +161,93 @@ function Investments.position(inv, price, now)
     p.status = "waiting"
   end
   return p
+end
+
+-- Whether an investment still has units to sell, or is waiting for its first buys.
+function Investments.isOpen(inv)
+  return inv.n == 0 or inv.n - (inv.used or 0) > 0
+end
+
+-- The open investments of an item id, oldest first (a buy order picks one to fill).
+function Investments:openFor(itemID)
+  local out = {}
+  for _, inv in ipairs(self.store.list) do
+    if inv.item == tonumber(itemID) and Investments.isOpen(inv) then out[#out + 1] = inv end
+  end
+  table.sort(out, function(a, b)
+    if a.t ~= b.t then return a.t < b.t end
+    return a.id < b.id
+  end)
+  return out
+end
+
+-- Adds n units that cost copper in all, bought at time t (a buy order's buy): the quantity grows, cost each
+-- becomes the average, and the buy is kept so the Ledger's record of it isn't offered again. Returns the
+-- investment, or nil and "missing" or "quantity".
+function Investments:addBuy(id, n, copper, t)
+  local inv = self:get(id)
+  if not inv then return nil, "missing" end
+  n, copper = int(n), math.max(0, int(copper))
+  if n < 1 then return nil, "quantity" end
+  local total = inv.n + n
+  inv.cost = int((inv.n * inv.cost + copper) / total)
+  inv.n = total
+  inv.buys = inv.buys or {}
+  inv.buys[#inv.buys + 1] = { t = int(t), n = n, c = copper }
+  return inv
+end
+
+-- The items bought in Ledger entries (newest first, as Ledger:entries gives them), once each, newest buy
+-- first: { { name, item, t }, ... }.
+function Investments.boughtItems(entries)
+  local out, seen = {}, {}
+  for _, e in ipairs(entries) do
+    if e.k == "buy" and e.name and e.name ~= "?" and not seen[e.name] then
+      seen[e.name] = true
+      out[#out + 1] = { name = e.name, item = e.item, t = e.t }
+    end
+  end
+  return out
+end
+
+-- An item's buys in Ledger entries, on every character, in the entries' order: { { entry, used }, ... } where
+-- used = an investment of the item already holds that buy. Each kept buy uses up one Ledger buy: the one of
+-- the same count nearest in time, within BUY_MATCH.
+function Investments:buysOf(entries, name)
+  name = bare(name)
+  local mine = {}
+  for _, e in ipairs(entries) do
+    if e.k == "buy" and e.name == name then mine[#mine + 1] = e end
+  end
+  local claimed = {}
+  for _, inv in ipairs(self.store.list) do
+    if inv.name == name then
+      for _, b in ipairs(inv.buys or {}) do
+        local best, gap
+        for _, e in ipairs(mine) do
+          local d = math.abs(b.t - e.t)
+          if not claimed[e] and e.n == b.n and d <= Investments.BUY_MATCH and (not gap or d < gap) then
+            best, gap = e, d
+          end
+        end
+        if best then claimed[best] = true end
+      end
+    end
+  end
+  local out = {}
+  for _, e in ipairs(mine) do out[#out + 1] = { entry = e, used = claimed[e] == true } end
+  return out
+end
+
+-- Ticked Ledger buys added up: units, average cost each and the earliest buy's time (0, 0, nil for none).
+function Investments.sum(buys)
+  local n, c, first = 0, 0, nil
+  for _, e in ipairs(buys) do
+    n, c = n + e.n, c + e.c
+    if not first or e.t < first then first = e.t end
+  end
+  if n == 0 then return 0, 0, nil end
+  return n, int(c / n), first
 end
 
 -- Totals over positions: { cost, worth, profit } where worth and profit count only positions with a price,

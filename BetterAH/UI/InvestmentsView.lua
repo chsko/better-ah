@@ -12,13 +12,21 @@ InvestmentsView.COLUMNS = {
   { "Item", 4, 150, "LEFT" }, { "Left", 158, 34 }, { "Avg cost", 196, 56 }, { "Now", 256, 56 },
   { "Target", 316, 74 }, { "Sell by", 394, 44 }, { "Status", 442, 76 },
 }
+-- The New investment form's list of Ledger buys (#310), in the list's place.
+InvestmentsView.BUY_COLUMNS = {
+  { "", 4, 20, "LEFT" }, { "When", 28, 100, "LEFT" }, { "Character", 132, 130, "LEFT" }, { "Qty", 266, 50 },
+  { "Each", 320, 80 }, { "Paid", 404, 110 },
+}
+InvestmentsView.BUY_DAYS = 30 -- how far back the form's Ledger buys go
+InvestmentsView.TICK_DAYS = 7 -- buys this recent start ticked, unless an investment has them
+InvestmentsView.TICK = "|TInterface\\Buttons\\UI-CheckBox-Check:16:16:0:0|t"
 InvestmentsView.TOP_ROWS = 46 -- the tab row and the totals line above the list
 InvestmentsView.ROWS = 13 -- one fewer than other lists, for the totals line
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
-  low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933" }
+  low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933", buying = "ff8fd0ff" }
 InvestmentsView.STATUS = { waiting = "Waiting", low = "Start selling", high = "Sell the rest",
-  sellby = "Sell by soon", done = "Done" }
+  sellby = "Sell by soon", done = "Done", buying = "Buying" }
 InvestmentsView.MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 InvestmentsView.ERRORS = {
   item = "Type the item's name.",
@@ -144,6 +152,15 @@ function InvestmentsView:build(f, x, y, width, height)
   self.list = list
   self.rows = w:buildRows(list, InvestmentsView.COLUMNS, function(i) self:selectRow(i) end,
     function(offset) self.offset = offset; self:render() end, nil, InvestmentsView.ROWS)
+  local buyList = env.CreateFrame("Frame", nil, panel)
+  buyList:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -InvestmentsView.TOP_ROWS)
+  buyList:SetSize(width, height - InvestmentsView.TOP_ROWS)
+  buyList:EnableMouseWheel(true)
+  buyList:SetScript("OnMouseWheel", function(_, delta) self:scrollBuys(-delta * 3) end)
+  buyList:Hide()
+  self.buyList, self.buyOffset = buyList, 0
+  self.buyRows = w:buildRows(buyList, InvestmentsView.BUY_COLUMNS, function(i) self:toggleBuy(i) end,
+    function(offset) self.buyOffset = offset; self:render() end, nil, InvestmentsView.ROWS)
 
   local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -InvestmentsView.TOP_ROWS - 40)
@@ -171,6 +188,9 @@ function InvestmentsView:layoutPanes(listWidth)
   self.list:SetWidth(listWidth)
   ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(InvestmentsView.COLUMNS, listWidth, true, 1),
     listWidth)
+  self.buyList:SetWidth(listWidth)
+  ns.Window.layoutRows(self.buyRows, self.buyList,
+    ns.Window.fitColumns(InvestmentsView.BUY_COLUMNS, listWidth, true, 3), listWidth)
   self.totals:SetWidth(listWidth - 24)
   self.empty:SetWidth(listWidth - 40)
   self.footer:SetWidth(listWidth - 24)
@@ -223,16 +243,29 @@ function InvestmentsView:buildForm()
     self.inputs[key] = e
     return e
   end
-  field("name", "Item", 0, 0, InvestmentsView.FORM_WIDTH)
-  field("n", "Quantity", 0, -40, half)
-  field("cost", "Cost each", half + 12, -40, half)
-  field("low", "Start selling at", 0, -80, half)
-  field("high", "Sell the rest at", half + 12, -80, half)
-  field("sellBy", "Sell by", 0, -120, half)
-  field("note", "Note", half + 12, -120, half)
+  -- Items bought in the last 30 days (#310): picking one fills the item and lists its buys to tick.
+  local from = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  from:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
+  from:SetText("From your buys")
+  self.buysLabel = from
+  self.buysDrop = ns.Dropdown.radio(env, box, { width = InvestmentsView.FORM_WIDTH, height = 20,
+    options = function() return self:boughtOptions() end,
+    get = function() return self.editing and self.editing.buysName end,
+    set = function(name) self:pickBought(name) end, empty = "Pick an item you bought",
+    title = "From your buys", tip = "Items you bought in the last 30 days, on any character. Pick one to tick "
+      .. "the buys that make up this investment." })
+  self.buysDrop:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -14)
+  local top = -40
+  field("name", "Item", 0, top, InvestmentsView.FORM_WIDTH)
+  field("n", "Quantity", 0, top - 40, half)
+  field("cost", "Cost each", half + 12, top - 40, half)
+  field("low", "Start selling at", 0, top - 80, half)
+  field("high", "Sell the rest at", half + 12, top - 80, half)
+  field("sellBy", "Sell by", 0, top - 120, half)
+  field("note", "Note", half + 12, top - 120, half)
 
   local preview = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  preview:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -168)
+  preview:SetPoint("TOPLEFT", box, "TOPLEFT", 0, top - 168)
   preview:SetWidth(InvestmentsView.FORM_WIDTH)
   preview:SetJustifyH("LEFT")
   preview:SetSpacing(3)
@@ -296,9 +329,12 @@ local function moneyText(c) return c and c > 0 and money(c) or "" end
 
 -- Opens the New investment form, filled from f = { item, name, n, cost } when given (another view's hand-off,
 -- such as a filled buy order), and switches to this view.
-function InvestmentsView:newFrom(f)
+-- onSaved(id), when given, is called once after Save (a buy order keeps the link); such a form may be saved
+-- with no units yet, for the order to fill.
+function InvestmentsView:newFrom(f, onSaved)
   f = f or {}
-  self.editing = { id = nil, name = f.name }
+  self.editing = { id = nil, name = f.name, onSaved = onSaved, ticked = {} }
+  self.buyOffset = 0
   self.message, self.confirmDelete = nil, nil
   self.tab = "open"
   local values = { name = f.name or "", n = f.n and tostring(f.n) or "", cost = moneyText(f.cost), low = "",
@@ -315,7 +351,8 @@ end
 function InvestmentsView:editSelected()
   local inv = self.selected and self:book():get(self.selected)
   if not inv then return end
-  self.editing = { id = inv.id, item = inv.item, name = inv.name }
+  -- A buy order's investment may have no units yet: it can be edited without making some up.
+  self.editing = { id = inv.id, item = inv.item, name = inv.name, ticked = {}, allowEmpty = inv.n == 0 }
   self.message, self.confirmDelete = nil, nil
   -- The sell-by date with its year, so saving keeps it the same day.
   local sellBy = inv.sellBy and type(self.env.date) == "function" and self.env.date("%Y-%m-%d", inv.sellBy) or ""
@@ -361,10 +398,15 @@ function InvestmentsView:readForm()
   local i = self.inputs
   local name = (i.name:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if name == "" then return nil, "item" end
+  local editing = self.editing
+  -- A buy order fills it: it may start with no units, and then no cost.
+  local empty = editing and (editing.onSaved ~= nil or editing.allowEmpty)
   local count = (i.n:GetText() or ""):gsub("%s", "")
+  if empty and count == "" then count = "0" end
   local n = count:match("^%d+$") and tonumber(count)
-  if not n or n < 1 then return nil, "quantity" end
-  local cost = ns.Money.parse(i.cost:GetText() or "")
+  if not n or n < (empty and 0 or 1) then return nil, "quantity" end
+  local costText = (i.cost:GetText() or ""):gsub("%s", "")
+  local cost = (n == 0 and costText == "") and 0 or ns.Money.parse(costText)
   if not cost then return nil, "cost" end
   local low = ns.Money.parse(i.low:GetText() or "")
   if not low or low <= 0 then return nil, "target" end
@@ -377,7 +419,6 @@ function InvestmentsView:readForm()
   -- The item id from the scans; else the one the form was opened with, while the name is still its name.
   -- A renamed item with no scan has no id (false clears it on update).
   local item, known = self:itemFor(name)
-  local editing = self.editing
   if not item and editing and editing.item and editing.name and editing.name:lower() == name:lower() then
     item = editing.item
   end
@@ -395,7 +436,13 @@ function InvestmentsView:save()
     if editing.id then
       inv, err = self:book():update(editing.id, f)
     else
-      f.t = self:now()
+      -- From ticked Ledger buys: it starts at the earliest, so later sales count, and keeps them.
+      -- Only while the item is still the one picked: a retyped item has none of those buys.
+      local ticked = editing.buysName and editing.buysName:lower() == f.name:lower() and self:tickedBuys() or {}
+      local _, _, first = ns.Investments.sum(ticked)
+      f.t = first or self:now()
+      f.buys = {}
+      for _, e in ipairs(ticked) do f.buys[#f.buys + 1] = { t = e.t, n = e.n, c = e.c } end
       if f.item == false then f.item = nil end
       if f.sellBy == false then f.sellBy = nil end
       if f.note == false then f.note = nil end
@@ -409,6 +456,113 @@ function InvestmentsView:save()
   self.editing, self.message = nil, nil
   self.tab, self.selected = "open", inv.id
   self:render()
+  if editing.onSaved and not editing.id then
+    local ok, why = pcall(editing.onSaved, inv.id)
+    if not ok and ns.debugLog then ns.debugLog:add("investments", "onSaved failed: %s", tostring(why)) end
+  end
+end
+
+-- The Ledger entries the form's buys come from: the last BUY_DAYS days, every character.
+-- Read once per open form: the drop-down and the buy list redraw on every tick.
+function InvestmentsView:ledgerEntries()
+  local editing = self.editing
+  if editing and editing.entries then return editing.entries end
+  local ledger = self.addon.ledger
+  local entries = ledger and ledger:entries(self:now() - InvestmentsView.BUY_DAYS * ns.Investments.DAY) or {}
+  if editing then editing.entries = entries end
+  return entries
+end
+
+function InvestmentsView:boughtOptions()
+  local out = {}
+  for _, it in ipairs(ns.Investments.boughtItems(self:ledgerEntries())) do out[#out + 1] = { it.name, it.name } end
+  return out
+end
+
+-- Picks an item from the buys drop-down: fills the item and ticks its recent buys no investment has.
+function InvestmentsView:pickBought(name)
+  local editing = self.editing
+  if not editing then return end
+  editing.buysName, editing.ticked, self.buyOffset = name, {}, 0
+  editing.item = nil -- a new item: the id comes from its own buys or the scans
+  local since = self:now() - InvestmentsView.TICK_DAYS * ns.Investments.DAY
+  for _, b in ipairs(self:book():buysOf(self:ledgerEntries(), name)) do
+    if not b.used and b.entry.t >= since then editing.ticked[b.entry] = true end
+    if not editing.item and b.entry.item then editing.item = b.entry.item end
+  end
+  editing.name = name
+  self.inputs.name:SetText(name)
+  self:applyTicks()
+end
+
+-- The ticked buys, oldest first.
+function InvestmentsView:tickedBuys()
+  local out = {}
+  local editing = self.editing
+  if not (editing and editing.ticked) then return out end
+  for e in pairs(editing.ticked) do out[#out + 1] = e end
+  table.sort(out, function(a, b) return a.t < b.t end)
+  return out
+end
+
+-- Quantity and cost each from the ticked buys (typed values stay until the ticks change).
+function InvestmentsView:applyTicks()
+  local n, each = ns.Investments.sum(self:tickedBuys())
+  self.inputs.n:SetText(n > 0 and tostring(n) or "")
+  self.inputs.cost:SetText(n > 0 and money(each) or "")
+  self:render()
+end
+
+function InvestmentsView:toggleBuy(r)
+  local editing = self.editing
+  local b = self.buys and self.buys[r + self.buyOffset]
+  if not (editing and b) then return end
+  editing.ticked[b.entry] = not editing.ticked[b.entry] or nil
+  self:applyTicks()
+end
+
+function InvestmentsView:scrollBuys(by)
+  self.buyOffset = math.max(0, self.buyOffset + by)
+  self:render()
+end
+
+function InvestmentsView:charName(key)
+  local chars = self.addon.characters and self.addon.characters.store and self.addon.characters.store.chars
+  local c = chars and key and chars[key]
+  return c and c.name or key or "?"
+end
+
+-- The form's list of the picked item's Ledger buys, in the main list's place.
+function InvestmentsView:renderBuys()
+  local editing = self.editing
+  local buys = self:book():buysOf(self:ledgerEntries(), editing.buysName)
+  self.buys = buys
+  local visible = InvestmentsView.ROWS
+  self.buyOffset = math.max(0, math.min(self.buyOffset, math.max(0, #buys - visible)))
+  ns.Window.syncScrollBar(self.buyRows.scrollBar, self.buyOffset, #buys)
+  local now = self:now()
+  local offset = ns.LedgerView and ns.LedgerView.utcOffset(self.env, now) or 0
+  for r = 1, visible do
+    local cells, b = self.buyRows[r], buys[r + self.buyOffset]
+    if b then
+      local e, dim = b.entry, b.used and InvestmentsView.COLORS.dim or "ffffffff"
+      cells[1]:SetText(editing.ticked[e] and InvestmentsView.TICK or "")
+      cells[2]:SetText(color(dim, ns.LedgerView and ns.LedgerView.when(self.env, e.t, now, offset) or ""))
+      cells[3]:SetText(color(dim, self:charName(e.char)))
+      cells[4]:SetText(color(dim, tostring(e.n)))
+      cells[5]:SetText(color(dim, money(math.floor(e.c / e.n + 0.5))))
+      cells[6]:SetText(color(dim, money(e.c)))
+      cells.button:Show()
+    else
+      for _, cell in ipairs(cells) do cell:SetText("") end
+      cells.button:Hide()
+    end
+    cells.button.selectedTexture:SetShown(false)
+  end
+  self.totals:SetText("Your buys of " .. editing.buysName .. ". Ticked buys make up the investment. "
+    .. color(InvestmentsView.COLORS.dim, "Grey: another investment has it."))
+  self.empty:SetText(#buys == 0 and "No buys of this item in the last 30 days." or "")
+  self.empty:SetShown(#buys == 0)
 end
 
 -- Every investment of the tab with its position, soonest sell-by first, then by name.
@@ -417,7 +571,7 @@ function InvestmentsView:data()
   for _, inv in ipairs(self:book():all()) do
     local price, seen, value = self:prices(inv)
     local p = ns.Investments.position(inv, price, now)
-    if (self.tab == "done") == (p.status == "done") then
+    if (self.tab == "done") == not ns.Investments.isOpen(inv) then
       list[#list + 1] = { inv = inv, pos = p, price = price, seen = seen, value = value }
     end
   end
@@ -437,8 +591,7 @@ function InvestmentsView:render()
     local b = self.tabButtons[t[1]]
     local count = 0
     for _, inv in ipairs(self:book():all()) do
-      local done = inv.n - (inv.used or 0) <= 0
-      if (t[1] == "done") == done then count = count + 1 end
+      if (t[1] == "done") == not ns.Investments.isOpen(inv) then count = count + 1 end
     end
     b:SetText(string.format("%s (%d)", t[2], count))
     ns.Window.markSelected(b, t[1] == self.tab)
@@ -487,10 +640,14 @@ function InvestmentsView:render()
     if latest then parts[#parts + 1] = color(InvestmentsView.COLORS.dim, "Scan " .. ns.Time.ago(latest, now)) end
     self.totals:SetText(table.concat(parts, "   "))
   end
+  local picking = self.editing ~= nil and self.editing.buysName ~= nil
+  self.list:SetShown(not picking)
+  self.buyList:SetShown(picking)
   local empty = #list == 0
   self.empty:SetText(empty and (self.tab == "open" and "No open investments. Press New investment to "
     .. "track stock you bought to sell later." or "Investments you have sold out of show here.") or "")
   self.empty:SetShown(empty)
+  if picking then self:renderBuys() end
   if self.window.model.view == "investments" then self:renderDetail(selected, now) end
 end
 
@@ -532,6 +689,11 @@ function InvestmentsView:renderDetail(selected, now)
   if editing then
     w.detailTitle:SetText(self.editing.id and "Edit investment" or "New investment")
     w.detailBody:SetText("")
+    -- Buys are picked for a new investment only; an edit changes its numbers directly.
+    local new = self.editing.id == nil
+    self.buysLabel:SetShown(new)
+    self.buysDrop:SetShown(new)
+    if new then self.buysDrop.refresh() end
     self:renderPreview()
     return
   end

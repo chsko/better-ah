@@ -804,6 +804,7 @@ function Window:scanMaterials()
         -- The values' changes (#106) are measured from one finished scan to the next.
         if scan.found > 0 then
           ns.DisenchantView.snapshot(addon, key, addon.auctionAPI and addon.auctionAPI:now() or 0, "materials")
+          self:priceAlerts()
         end
         self.statusText = string.format("Materials: %d updated, %d not listed by others", scan.found, scan.empty)
         if scan.failed > 0 then
@@ -818,6 +819,11 @@ function Window:scanMaterials()
   end
   for _, m in ipairs(mats) do lookup(m, 1) end
   self:renderMaterials()
+end
+
+-- The investments' price alerts (#312), only once a scan has brought new prices: never from older ones.
+function Window:priceAlerts()
+  if ns.InvestmentsView then ns.InvestmentsView.checkAlerts(self.env, self.addon, "price") end
 end
 
 -- Redraws the views that show prices, after a scan or materials scan step.
@@ -842,7 +848,10 @@ function Window:startScan(opts)
   self.statusText = listen and "Reading another addon's full scan." or "Scanning the auction house (a minute or two)."
   self.materialStatus = nil -- a full scan supersedes the last materials scan's message
   local started, why = ns.AuctionAPI.scanIntoPrices(addon, function(ok, message)
-    if ok then ns.DisenchantView.snapshot(addon, self.statusMarket, addon.auctionAPI:now(), "full") end
+    if ok then
+      ns.DisenchantView.snapshot(addon, self.statusMarket, addon.auctionAPI:now(), "full")
+      self:priceAlerts()
+    end
     if self.materialStatus == Window.MATERIALS_WAIT then self.materialStatus = nil end
     self.statusText = message
     self.offset = 0
@@ -1248,6 +1257,7 @@ function Window:render()
     self.cache = nil -- rebuild the price list on open, with any item names loaded since
     self:build():Show()
     self:concealBlizzard()
+    if ns.InvestmentsView then ns.InvestmentsView.checkAlerts(self.env, self.addon, "date") end
     self:renderView()
     self:renderScanState()
   else
@@ -1275,7 +1285,10 @@ function Window:toggle()
 end
 
 function Window:onEvent(event)
-  if event == "AUCTION_HOUSE_SHOW" then
+  if event == "PLAYER_LOGIN" then
+    -- Investments close to their sell-by date (#312), said in chat once per investment.
+    if ns.InvestmentsView then ns.InvestmentsView.checkAlerts(self.env, self.addon, "date") end
+  elseif event == "AUCTION_HOUSE_SHOW" then
     self.model:auctionOpened()
     -- A new visit (maybe another market): earlier failures don't carry over.
     self.scanFailures, self.scanFailedAt, self.scanWhy = 0, nil, nil
@@ -1337,6 +1350,7 @@ function Window.install(env, addon)
   local events = env.CreateFrame("Frame")
   events:RegisterEvent("AUCTION_HOUSE_SHOW")
   events:RegisterEvent("AUCTION_HOUSE_CLOSED")
+  events:RegisterEvent("PLAYER_LOGIN")
   events:SetScript("OnEvent", function(_, event) w:onEvent(event) end)
   addon.window = w
   if addon.auctionAPI then

@@ -117,6 +117,12 @@ function Investments:update(id, f)
   if err then return nil, err end
   -- New numbers: its sales are worked out again on the next sync.
   if copy.n ~= inv.n or copy.used ~= inv.used then inv.closed = nil end
+  -- A changed target or date can alert again (#312).
+  if type(inv.fired) == "table" then
+    -- Either end of the range re-arms both: "start selling" must not follow a passed "sell the rest".
+    if copy.low ~= inv.low or copy.high ~= inv.high then inv.fired.low, inv.fired.high = nil, nil end
+    if copy.sellBy ~= inv.sellBy then inv.fired.sellby = nil end
+  end
   for _, k in ipairs(FIELDS) do inv[k] = copy[k] end
   return inv
 end
@@ -348,6 +354,58 @@ function Investments.totals(positions)
     end
   end
   return t
+end
+
+-- Alerts (#312). rows = { { inv, pos = Investments.position, price }, ... } for the investments to check;
+-- which = "price" (after a scan), "date" (on login) or nil for both. Each alert fires once per investment:
+-- "low" when the price reaches the start-selling price, "high" at the sell-the-rest price (which also
+-- counts as low), "sellby" with SOON_DAYS or fewer days left. Returns the new alerts, { { kind, inv, pos,
+-- price }, ... }, and adds them to the count not seen yet.
+function Investments:checkAlerts(rows, which)
+  local out = {}
+  for _, r in ipairs(rows) do
+    local inv, p, price = r.inv, r.pos, tonumber(r.price)
+    if type(inv.fired) ~= "table" then inv.fired = {} end
+    local f = inv.fired
+    local open = inv.n > 0 and p.left > 0
+    if open and which ~= "date" and price then
+      if price >= inv.high and not f.high then
+        f.high, f.low = true, true
+        out[#out + 1] = { kind = "high", inv = inv, pos = p, price = price }
+      elseif price >= inv.low and not f.low then
+        f.low = true
+        out[#out + 1] = { kind = "low", inv = inv, pos = p, price = price }
+      end
+    end
+    if open and which ~= "price" and p.daysLeft and p.daysLeft <= Investments.SOON_DAYS and not f.sellby then
+      f.sellby = true
+      out[#out + 1] = { kind = "sellby", inv = inv, pos = p, price = price }
+    end
+  end
+  self.store.unseen = math.max(0, int(self.store.unseen)) + #out
+  return out
+end
+
+-- How many alerts haven't been seen in the Investments view.
+function Investments:unseen()
+  return math.max(0, int(self.store.unseen))
+end
+
+function Investments:markSeen()
+  self.store.unseen = 0
+end
+
+-- An alert's chat line. money(c) formats copper; day(t) a date like "Dec 21".
+function Investments.alertText(a, money, day)
+  local inv, p = a.inv, a.pos
+  local target = inv.low == inv.high and money(inv.low) or (money(inv.low) .. " to " .. money(inv.high))
+  if a.kind == "sellby" then
+    local d = p.daysLeft
+    local left = d < 0 and "passed" or (d == 0 and "today" or (d == 1 and "1 day left" or (d .. " days left")))
+    return string.format("%s: sell by %s, %s (%d left).", inv.name, day(inv.sellBy), left, p.left)
+  end
+  local what = a.kind == "high" and "sell the rest" or "start selling"
+  return string.format("%s is %s: %s (target %s, %d left).", inv.name, money(a.price), what, target, p.left)
 end
 
 local MONTHS = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" }

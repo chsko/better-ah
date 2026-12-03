@@ -2895,7 +2895,8 @@ describe("Window", function()
       env.listings[10940] = { { unitPrice = 1800, quantity = 60 } }
       ns.prices:importPrices("/1/Horde", env.now, { ["i:10940"] = { value = 2000 } })
       ns.posting:setProfile("i:10940", 20, 3)
-      -- Two greens of 10 dust each: 1g 50c paid, 30s target, so 18s each covers paid + target.
+      -- Two greens of 10 dust each, worth 2g, bought for 1g 50c with a 30s target: each dust costs 75% of its
+      -- 19s after the cut and carries 15% of it as target, so 18s (90% of market value) makes the target.
       local armor = { name = "Armor", min = 21, max = 25, profit = "30s", worth = 20000 }
       ns.snipeProfit:bought(5001, nil, 15000, env.now - 100, armor)
       ns.snipeProfit:disenchanted(5001, nil, "A", env.now - 90, { [10940] = 10 })
@@ -2904,7 +2905,7 @@ describe("Window", function()
       env.openAuctionHouse()
       local pv = w.postView
       pv.filterButtons.mats:Click()
-      -- 17s 99c is 17s 9c after the cut: under the 18s 95c target price, above the 15s paid.
+      -- 17s 99c is a copper under the 18s target price, well above the 14s 25c paid.
       assert.equal("|cffff9a2e17s 99c|r", cells(w, 1)[3])
       pv.rows[1].button:Click()
       local function sum()
@@ -2919,11 +2920,11 @@ describe("Window", function()
       assert.same({ "Your snipe target",
         "Sell 20 x 17s 99c | 3g 59s 80c",
         "- 5% auction house cut | -17s 99c",
-        "- Snipes paid (15s 0c each) | -3g 0s 0c",
-        "= Profit | |cffff9a2e+41s 81c|r (rule)",
-        "- Target profit | -60s 0c",
-        "= Short of your target | |cffff9a2e-18s 19c|r (rule)",
-        "Hits your target at 18s 95c each." }, sum())
+        "- Snipe cost (14s 25c each) | -2g 85s 0c",
+        "= Profit | |cffff9a2e+56s 81c|r (rule)",
+        "- Target profit | -57s 0c",
+        "= Short of your target | |cffff9a2e-19c|r (rule)",
+        "Hits your target at 18s 0c each." }, sum())
       -- The explanation scrolls in its own area above the posting profile, so it never runs into the fields.
       assert.is_true(pv.detailFrame:IsShown())
       assert.equal("", w.detailBody:GetText())
@@ -2948,7 +2949,7 @@ describe("Window", function()
         paid = 3000, target = 1000, profit = 800, targetPrice = 12632, status = "short" })
       assert.equal("Your snipe target, 1/3 of 1 from snipes", part.title)
       assert.equal("Sell 1/3 x 1g 20s 0c", part.rows[1].label)
-      assert.equal("- Snipes paid (90s 0c each)", part.rows[3].label)
+      assert.equal("- Snipe cost (90s 0c each)", part.rows[3].label)
       assert.is_nil(ns.PostView.targetSum(nil))
     end)
 

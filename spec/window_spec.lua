@@ -5704,6 +5704,20 @@ describe("Resizable detail panel (#236)", function()
       assert.is_false(v.postButton:IsShown(), "nothing left")
     end)
 
+    it("keeps the list's column headings on the list after laying it out (#323)", function()
+      local _, _, _, v = openView()
+      for _, pair in ipairs({ { v.rows, v.list }, { v.buyRows, v.buyList } }) do
+        local rows, list = pair[1], pair[2]
+        for c = 1, #rows.header do
+          local point = rows.header[c].points.TOPLEFT
+          assert.equal(list, point and point.rel, "heading " .. c)
+          assert.is_nil(rows.header[c].points.LEFT, "not laid out as a row")
+        end
+        local last = rows[#rows]
+        assert.equal(last.button, last[1].points.LEFT.rel, "the last row is laid out too")
+      end
+    end)
+
     it("opens the form pre-filled from another view", function()
       local _, w, _, v = openView()
       sidebarButton(w, "ledger"):Click()

@@ -419,8 +419,9 @@ end
 function Window.layoutRows(rows, panel, columns, listWidth)
   local width = rows.scrollBar and (listWidth - SCROLL_ROOM) or listWidth
   rows.width = width
-  for r = 0, ROWS do
-    local row = r > 0 and rows[r] or rows.header
+  -- Up to the rows this list was built with (buildRows' count): past them is no row, not the header.
+  for r = 0, #rows do
+    local row = r == 0 and rows.header or rows[r]
     if row then
       if row.button then row.button:SetWidth(width) end
       for c, col in ipairs(columns) do

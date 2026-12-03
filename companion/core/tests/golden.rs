@@ -101,3 +101,12 @@ fn page_files_index_and_items() {
         &serde_json::to_string_pretty(&files[2].1).unwrap(),
     );
 }
+
+#[test]
+fn price_history_file() {
+    let (s, now) = fixture();
+    check(
+        "PriceHistory.lua",
+        &bah_core::history::lua_data(&s, now, "/Normal/Horde"),
+    );
+}

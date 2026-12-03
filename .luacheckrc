@@ -1,6 +1,7 @@
 std = "lua51"
 max_line_length = 120
-exclude_files = { ".luarocks", "lua_modules" }
+-- PriceHistory.lua: generated data (#332), one long line per item.
+exclude_files = { ".luarocks", "lua_modules", "BetterAH/PriceHistory.lua", "companion/core/tests/golden/PriceHistory.lua" }
 
 -- WoW client globals the addon writes.
 globals = { "BetterAHDB", "SLASH_BETTERAH1", "SlashCmdList" }

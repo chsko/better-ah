@@ -1,8 +1,12 @@
 # Companion app on your PC
 
-The companion app keeps Better AH's sell times data fresh on your PC. It downloads `SellTimes.lua`
-from the sell times site into the BetterAH addon folder every hour and at logon, so the in-game hint
-is up to date after a `/reload`. Spec #215, ticket #220.
+The companion app keeps Better AH's sell times and price history data fresh on your PC. It downloads
+`SellTimes.lua` and `PriceHistory.lua` from the sell times site into the BetterAH addon folder every
+hour and at logon, so the in-game hint and the Browse price history are up to date after a `/reload`.
+Spec #215, tickets #220 and #332.
+
+Updating from an older version: install the new release the same way (step 2 again). Versions
+before 0.2.0 only download `SellTimes.lua`.
 
 ## Install
 
@@ -26,9 +30,11 @@ command from a terminal opened with "Run as administrator".
 ## Check it
 
 - Task Scheduler › Task Scheduler Library shows **Better AH sync** with its last run result.
-- `%LOCALAPPDATA%\better-ah-companion\sync.log` gets one line per run: `updated`, `unchanged` or
-  `error: …`.
-- `BetterAH\SellTimes.lua` exists. It is gitignored, so `git status` stays clean.
+- `%LOCALAPPDATA%\better-ah-companion\sync.log` gets one line per file per run:
+  `updated SellTimes.lua (… bytes)`, `PriceHistory.lua unchanged` or `error: PriceHistory.lua: …`.
+  Only a `SellTimes.lua` error makes the task's last run result a failure.
+- `BetterAH\SellTimes.lua` and `BetterAH\PriceHistory.lua` exist. They are gitignored, so
+  `git status` stays clean.
 - In game, `/reload` picks up the new file.
 
 ## Sync by hand or remove

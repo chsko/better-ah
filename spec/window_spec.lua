@@ -6455,10 +6455,21 @@ describe("Resizable detail panel (#236)", function()
         local _, _, ns, v, inv = withInvestments()
         local o = ns.buyOrders:add({ name = "Swiftthistle", item = 2452, max = 550, n = 200, budget = 100000 })
         ns.buyOrders:link(o.id, inv.id)
-        ns.investments:addBuy(inv.id, 10, 5000, v:now())
-        inv.closed = true -- all 10 sold
+        ns.investments:addBuy(inv.id, 10, 5000, v:now() - 120)
+        -- All 10 sold since the last redraw: the buy syncs the sale first.
+        ns.ledger:sale({ t = v:now() - 60, char = "Me", name = "Swiftthistle", n = 10, money = 12000, cut = 600 })
         v:booked(o, 5, 2500)
         assert.equal(10, inv.n)
+        assert.is_nil(o.investment)
+        assert.matches("sold out or for another item", table.concat(v.log, "\n"))
+      end)
+
+      it("unlinks when Investments refuses the buy", function()
+        local _, _, ns, v, inv = withInvestments()
+        local o = ns.buyOrders:add({ name = "Swiftthistle", item = 2452, max = 550, n = 200, budget = 100000 })
+        ns.buyOrders:link(o.id, inv.id)
+        ns.investments.addBuy = function() return nil, "closed" end
+        v:booked(o, 5, 2500)
         assert.is_nil(o.investment)
         assert.matches("sold out or for another item", table.concat(v.log, "\n"))
       end)

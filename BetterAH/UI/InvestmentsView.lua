@@ -20,7 +20,8 @@ InvestmentsView.BUY_COLUMNS = {
 InvestmentsView.BUY_DAYS = 30 -- how far back the form's Ledger buys go
 InvestmentsView.TICK_DAYS = 7 -- buys this recent start ticked, unless an investment has them
 InvestmentsView.TICK = "|TInterface\\Buttons\\UI-CheckBox-Check:16:16:0:0|t"
-InvestmentsView.TOP_ROWS = 46 -- the tab row and the totals line above the list
+-- The tab row and the totals line above the list, as in the Ledger; the column headings sit 32 below.
+InvestmentsView.TOP_ROWS = 30
 InvestmentsView.ROWS = 13 -- one fewer than other lists, for the totals line
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
@@ -164,7 +165,7 @@ function InvestmentsView:build(f, x, y, width, height)
     function(offset) self.buyOffset = offset; self:render() end, nil, InvestmentsView.ROWS)
 
   local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -InvestmentsView.TOP_ROWS - 40)
+  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -InvestmentsView.TOP_ROWS - 62) -- below the column headings
   empty:SetWidth(width - 40)
   empty:SetJustifyH("LEFT")
   self.empty = empty

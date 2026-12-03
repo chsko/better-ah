@@ -358,7 +358,8 @@ local CUT = 0.05
 -- held: from SnipeProfit:held. listed: how many of the mat are on the auction house now; they are the
 -- oldest held units, so the post sells the ones after them. valueOf(matID): one unit's market value.
 -- Only units from sniped greens count. Returns nil when none of the post's units came from snipes, else
--- { quantity, units (from snipes; a fraction when part of a greater essence was), paid, target,
+-- { quantity, units (from snipes; a fraction when part of a greater essence was), price, sale (price x units),
+--   cut (the auction house's 5% of it), paid, target,
 --   profit (after the 5% cut, on those units), targetPrice (each, the least that makes the target),
 --   status = "target" | "short" | "loss" }.
 function SnipeProfit.outlook(held, item, quantity, price, listed, valueOf)
@@ -385,11 +386,15 @@ function SnipeProfit.outlook(held, item, quantity, price, listed, valueOf)
   if sniped <= 0 then return nil end
   -- In the posted item's units, so a part of a greater essence stays a fraction. The cut is on the sale.
   local units = sniped / w
-  local profit = int(price * units * (1 - CUT) - paid)
+  local sale = int(price * units)
+  -- Rounded down, so the cut rounds up and the target price below is never a copper too high.
+  local net = math.floor(price * units * (1 - CUT) + 1e-6)
   paid, target = int(paid), int(target)
+  local profit = net - paid
   local status = profit >= target and "target" or profit >= 0 and "short" or "loss"
   local targetPrice = math.ceil((paid + target) / units / (1 - CUT) - 1e-6)
-  return { quantity = quantity, units = units, paid = paid, target = target, profit = profit,
+  return { quantity = quantity, units = units, price = price, sale = sale, cut = sale - net, paid = paid,
+    target = target, profit = profit,
     targetPrice = targetPrice, status = status }
 end
 

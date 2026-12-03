@@ -85,10 +85,10 @@ function PostView.matFloorSource(mf)
   if mf.source == "breakeven" then
     -- Selling at this, after the cut, gets back the most a snipe target pays for these mats.
     if percent(mf.profit) == "0%" then
-      return string.format("the least that covers what your snipes paid, the %s market value",
+      return string.format("the least that covers a snipe at its max price, the %s market value",
         money(mf.marketValue))
     end
-    return string.format("the least that covers what your snipes paid, %s under the %s market value",
+    return string.format("the least that covers a snipe at its max price, %s under the %s market value",
       percent(mf.profit), money(mf.marketValue))
   end
   return string.format("%s of the %s market value, the floor rule for all mats", percent(mf.share),
@@ -150,35 +150,38 @@ local function signed(copper)
   return "+" .. ns.Money.format(copper)
 end
 
--- The "Your snipe target" lines for the detail panel (#352), or nil when the mats didn't come from snipes.
-function PostView.targetLines(outlook)
+-- The "Your snipe target" sum for the detail panel (#352), set out like a sum on paper: the sale, less
+-- the cut and what the snipes paid, makes the profit; less the target profit, how far over or short of
+-- the target it is. nil when the mats didn't come from snipes. Returns { title, rows = { { label, amount,
+-- colour (or nil), total (a result line, drawn under a rule) } }, note }.
+function PostView.targetSum(outlook)
   if not outlook then return nil end
   local o = outlook
   local colour = PostView.TARGET_COLOURS[o.status]
-  -- Part of a greater essence can come from snipes: a fraction then, to one decimal.
-  local units = math.floor(o.units) == o.units and tostring(o.units) or string.format("%.1f", o.units)
-  local lines = {
-    "|cffffd100Your snipe target|r",
-    string.format("Snipes paid %s each, target price %s.", money(math.floor(o.paid / o.units + 0.5)),
-      money(o.targetPrice)),
-    string.format("Expected profit on %s: |c%s%s|r (target %s).", units, colour, signed(o.profit),
-      signed(o.target)),
-  }
+  -- Part of a greater essence can come from snipes: thirds then, as three lesser make one.
+  local units = math.floor(o.units) == o.units and tostring(o.units)
+    or string.format("%d/3", math.floor(o.units * 3 + 0.5))
   local gap = o.profit - o.target
-  if gap >= 0 then
-    lines[#lines + 1] = string.format("%s over your target, after the 5%% cut.", money(gap))
-  else
-    lines[#lines + 1] = string.format("%s short of your target, after the 5%% cut.", money(-gap))
-  end
-  if o.units < o.quantity then
-    lines[#lines + 1] = string.format("Only %s of the %d came from snipes.", units, o.quantity)
-  end
-  return lines
+  return {
+    title = o.units < o.quantity and string.format("Your snipe target, %s of %d from snipes", units, o.quantity)
+      or "Your snipe target",
+    rows = {
+      { label = string.format("Sell %s x %s", units, money(o.price)), amount = money(o.sale) },
+      { label = "- 5% auction house cut", amount = "-" .. money(o.cut) },
+      { label = string.format("- Snipes paid (%s each)", money(math.floor(o.paid / o.units + 0.5))),
+        amount = "-" .. money(o.paid) },
+      { label = "= Profit", amount = signed(o.profit), colour = colour, total = true },
+      { label = "- Target profit", amount = "-" .. money(o.target) },
+      { label = gap >= 0 and "= Over your target" or "= Short of your target", amount = signed(gap),
+        colour = colour, total = true },
+    },
+    note = string.format("Hits your target at %s each.", money(o.targetPrice)),
+  }
 end
 
 -- The detail panel text for a row. ownFloor and marketValue explain where the floor came from; step is
 -- the client's price step (100 when prices go in whole silver).
-function PostView.detailText(row, ownFloor, marketValue, step, outlook)
+function PostView.detailText(row, ownFloor, marketValue, step)
   local plan = row.plan
   if row.state == "checking" then return "Looking up the current listings..." end
   if row.state == "failed" then return "Couldn't check the price: " .. tostring(row.reason) .. "." end
@@ -236,11 +239,6 @@ function PostView.detailText(row, ownFloor, marketValue, step, outlook)
           total < plan.limit and ", minus what you posted this visit" or ""))
       end
     end
-  end
-  local target = row.state == "ready" and PostView.targetLines(outlook)
-  if target then
-    add("")
-    for _, l in ipairs(target) do add(l) end
   end
   local swap = PostView.swapLines(row)
   if swap then
@@ -314,6 +312,7 @@ function PostView:build(f, x, y, width, height)
   self.skipButton = skip
 
   self:buildEditor()
+  self:buildDetail()
   self.events = env.CreateFrame("Frame")
   self.events:SetScript("OnEvent", function(_, event, itemID)
     if event == "OWNED_AUCTIONS_UPDATED" then
@@ -355,6 +354,161 @@ function PostView:layoutPanes(listWidth, detailWidth)
   ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(PostView.COLUMNS, listWidth, true), listWidth)
   self.postButton:SetWidth(listWidth - 96)
   if self.sellTimeLine then self.sellTimeLine:SetWidth(detailWidth - 24) end
+  if self.detailFrame then
+    local width = detailWidth - 24 - 16 -- room on the right for the bar
+    self.detailFrame:SetWidth(width)
+    self.detailChild:SetWidth(width)
+    self.detailText:SetWidth(width)
+    if self.sumBox then self.sumBox:SetWidth(width) end
+    if self.detailFrame:IsShown() then self:scrollDetail(self.detailScroll) end
+  end
+end
+
+PostView.DETAIL_STEP = 30 -- pixels a mouse wheel notch scrolls the detail text
+PostView.DETAIL_HEIGHT = 200 -- the scroll area's height until the client has laid it out
+
+-- The selected item's explanation, in a scroll area between the panel title and the sell time line
+-- above the posting profile, so a long one (snipe target, combine advice) never runs into the fields.
+function PostView:buildDetail()
+  local env, w = self.env, self.window
+  local layer = w.detailLayer
+  local width = ns.Window.DETAIL - 24 - 16 -- room on the right for the bar
+  local frame = env.CreateFrame("ScrollFrame", nil, layer)
+  frame:SetPoint("TOPLEFT", w.detailTitle, "BOTTOMLEFT", 0, -8)
+  frame:SetPoint("BOTTOMLEFT", self.editor, "TOPLEFT", 0, 52)
+  frame:SetWidth(width)
+  frame:EnableMouseWheel(true)
+  frame:SetScript("OnMouseWheel", function(_, delta)
+    self:scrollDetail(self.detailScroll - delta * PostView.DETAIL_STEP)
+  end)
+  local child = env.CreateFrame("Frame", nil, frame)
+  child:SetSize(width, 200)
+  frame:SetScrollChild(child)
+  local text = child:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  text:SetPoint("TOPLEFT", child, "TOPLEFT", 0, 0)
+  text:SetWidth(width)
+  text:SetJustifyH("LEFT")
+  text:SetSpacing(3)
+  self:buildSum(child, text, width)
+  local bar = env.CreateFrame("EventFrame", nil, layer, "MinimalScrollBar")
+  bar:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, 0)
+  bar:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 6, 0)
+  bar:SetHideIfUnscrollable(true)
+  bar:RegisterCallback("OnScroll", function(_, percentage)
+    if self.detailSyncing then return end
+    self:scrollDetail(percentage * self:detailRange(), true)
+  end, bar)
+  -- The frame's height is known only once the client lays it out: sync the bar again then.
+  frame:SetScript("OnSizeChanged", function(f)
+    if f:IsShown() then self:scrollDetail(self.detailScroll) end
+  end)
+  frame:Hide()
+  bar:Hide()
+  self.detailFrame, self.detailChild, self.detailText, self.detailBar, self.detailScroll = frame, child, text, bar, 0
+end
+
+PostView.SUM_LINE = 16 -- pixels a line of the snipe target sum takes
+
+-- The snipe target sum (#352) under the detail text: a title, label and amount lines with the amounts
+-- right-aligned like a sum on paper, a rule over each result line, and a note.
+function PostView:buildSum(child, text, width)
+  local box = self.env.CreateFrame("Frame", nil, child)
+  box:SetPoint("TOPLEFT", text, "BOTTOMLEFT", 0, -10)
+  box:SetWidth(width)
+  local function font(template, justify)
+    local f = box:CreateFontString(nil, "OVERLAY", template)
+    f:SetJustifyH(justify)
+    return f
+  end
+  local title = font("GameFontNormalSmall", "LEFT")
+  title:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
+  title:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, 0)
+  local rows = {}
+  for i = 1, 6 do
+    local y = -i * PostView.SUM_LINE
+    local left, right = font("GameFontHighlightSmall", "LEFT"), font("GameFontHighlightSmall", "RIGHT")
+    right:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, y)
+    left:SetPoint("TOPLEFT", box, "TOPLEFT", 0, y)
+    left:SetPoint("TOPRIGHT", right, "TOPLEFT", -6, 0) -- a long label shortens instead of running into the amount
+    if left.SetWordWrap then left:SetWordWrap(false) end
+    local rule = box:CreateTexture(nil, "ARTWORK")
+    rule:SetColorTexture(0.42, 0.31, 0.19, 1)
+    rule:SetHeight(1)
+    rule:SetPoint("TOPLEFT", box, "TOPLEFT", 0, y + 3)
+    rule:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, y + 3)
+    rows[i] = { left = left, right = right, rule = rule }
+  end
+  local note = font("GameFontDisableSmall", "LEFT")
+  note:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -7 * PostView.SUM_LINE - 2)
+  box:SetHeight(8 * PostView.SUM_LINE)
+  box:Hide()
+  self.sumBox, self.sumTitle, self.sumRows, self.sumNote = box, title, rows, note
+end
+
+-- Fills the sum box from PostView.targetSum, or hides it for nil. Returns the height it adds below the text.
+function PostView:renderSum(sum)
+  if not self.sumBox then return 0 end
+  self.sumBox:SetShown(sum ~= nil)
+  if not sum then return 0 end
+  self.sumTitle:SetText(sum.title)
+  for i, r in ipairs(self.sumRows) do
+    local line = sum.rows[i]
+    local colour = line and line.colour
+    r.left:SetText(line and line.label or "")
+    r.right:SetText(line and (colour and ("|c" .. colour .. line.amount .. "|r") or line.amount) or "")
+    r.rule:SetShown(line ~= nil and line.total == true)
+  end
+  self.sumNote:SetText(sum.note or "")
+  return 10 + self.sumBox:GetHeight()
+end
+
+-- How far the detail text can scroll: its height past the scroll area.
+function PostView:detailRange()
+  local visible = tonumber(self.detailFrame:GetHeight()) or 0
+  if visible <= 0 then visible = PostView.DETAIL_HEIGHT end
+  local height = (tonumber(self.detailText:GetStringHeight()) or 0) + (self.sumHeight or 0)
+  return math.max(0, height - visible), visible, height
+end
+
+-- Scrolls the detail text to offset pixels from the top, kept in range, and moves the bar with it
+-- (unless the bar itself moved it).
+function PostView:scrollDetail(offset, fromBar)
+  local range, visible, height = self:detailRange()
+  offset = math.max(0, math.min(range, offset or 0))
+  self.detailScroll = offset
+  self.detailFrame:SetVerticalScroll(offset)
+  self.detailChild:SetHeight(math.max(height, visible, 1))
+  local bar = self.detailBar
+  bar:SetShown(range > 0)
+  self.detailSyncing = true
+  local ok, err = pcall(function()
+    bar:SetVisibleExtentPercentage(range > 0 and visible / height or 1)
+    bar:SetPanExtentPercentage(range > 0 and PostView.DETAIL_STEP / range or 0)
+    if not fromBar then bar:SetScrollPercentage(range > 0 and offset / range or 0) end
+  end)
+  self.detailSyncing = nil
+  if not ok then error(err, 0) end
+end
+
+-- Shows text in the scroll area, with the snipe target sum under it (nil: none), or hides the area for
+-- a nil text. It goes back to the top when the item changed.
+function PostView:setDetail(text, item, sum)
+  if not self.detailFrame then return end
+  if text == nil then
+    self.sumHeight = 0
+    self:renderSum(nil)
+    self.detailFrame:Hide()
+    self.detailBar:Hide()
+    self.detailItem = nil
+    return
+  end
+  self.window.detailBody:SetText("")
+  self.detailText:SetText(text)
+  self.sumHeight = self:renderSum(sum)
+  self.detailFrame:Show()
+  local top = item ~= self.detailItem
+  self.detailItem = item
+  self:scrollDetail(top and 0 or self.detailScroll)
 end
 
 -- Posting profile and floor price fields, under the detail text.
@@ -507,7 +661,7 @@ function PostView:buildRuleEditor()
     return c
   end
   self.ruleBreakEven = check(0, "Break-even for my snipes", function() self:saveRule("kind", "breakeven") end,
-    "Never sell a material for less than your snipes paid for it: the share of market value your "
+    "Never sell a material for less than a snipe at its max price pays for it: the share of market value your "
     .. "smallest snipe profit leaves.")
   self.rulePercent = check(-26, "", function()
     -- A percent typed but not entered yet counts too.
@@ -780,6 +934,7 @@ function PostView:reset()
   self.queue, self.busy, self.pending, self.emptyTries, self.wanted, self.focused = nil, nil, {}, nil, nil, nil
   if self.editor then self.editor:Hide() end
   if self.ruleEditor then self.ruleEditor:Hide() end
+  self:setDetail(nil)
 end
 
 -- Forget a post the client asked to confirm: the item, its price or the settings changed.
@@ -1194,17 +1349,19 @@ function PostView:render()
 
   local w, selected = self.window, self:selectedRow()
   if not selected and self:renderRule() then
+    self:setDetail(nil)
     self.editor:Hide()
     return
   end
   if selected then
     w.detailTitle:SetText(selected.name or selected.item)
     local own = self.addon.posting and self.addon.posting:floor(self.key, selected.item)
-    w.detailBody:SetText(PostView.detailText(selected, own, self:marketValue(selected.item), self.queue.step,
-      self:outlook(selected)))
+    self:setDetail(PostView.detailText(selected, own, self:marketValue(selected.item), self.queue.step),
+      selected.item, PostView.targetSum(self:outlook(selected)))
     self.ruleEditor:Hide()
   else
     self.selected = nil
+    self:setDetail(nil)
     w.detailTitle:SetText("")
     w.detailBody:SetText(total > 0 and "Select an item to see how its price was worked out, or to change its "
       .. "limit, duration and floor price." or "")

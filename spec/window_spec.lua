@@ -2831,6 +2831,16 @@ describe("Window", function()
       assert.equal("45c", ns.PostView.gainText(45))
     end)
 
+    it("words the break-even floor as what covers the snipes (#326)", function()
+      local _, _, ns = postSetup()
+      local mf = { source = "breakeven", share = 0.89, profit = 0.11, marketValue = 4750 }
+      assert.equal("the least that covers what your snipes paid, 11% under the 47s 50c market value",
+        ns.PostView.matFloorSource(mf))
+      mf.share, mf.profit = 1, 0
+      assert.equal("the least that covers what your snipes paid, the 47s 50c market value",
+        ns.PostView.matFloorSource(mf), "no '0% under'")
+    end)
+
     it("shows only disenchant materials with their floors from the rule (#71)", function()
       local env, w, ns = postSetup()
       env.containers[1] = { { itemID = 10938, count = 9, name = "Lesser Magic Essence" },
@@ -2860,7 +2870,8 @@ describe("Window", function()
       assert.matches("a third of Greater Magic Essence's floor of 21s 0c", w.detailBody:GetText(), 1, true)
       assert.matches("Posting as is earns 2s 70c more, after the 5% cut.", w.detailBody:GetText(), 1, true)
       pv.rows[2].button:Click()
-      assert.matches("75% of the 20s 0c market value: break-even for your snipes at a 25% profit",
+      assert.matches("Your floor is 15s 0c (the least that covers what your snipes paid, 25% under the 20s 0c "
+        .. "market value).",
         w.detailBody:GetText(), 1, true)
 
       assert.is_true(pv.ruleButton:IsShown())

@@ -13,7 +13,7 @@ MyBidsView.COLUMNS = {
   { "Buyout", 444, 74 },
 }
 MyBidsView.TOP = 26
-MyBidsView.ROWS = 14
+MyBidsView.ROWS = 20 -- Window.ROWS (Window.lua loads after the views)
 -- Outbid in orange, highest in light blue: they differ in lightness too, as My auctions' colours do.
 MyBidsView.COLORS = { outbid = "ffff9a3c", highest = "ff8fd0ff", dim = "ff9d9d9d" }
 MyBidsView.RETRY, MyBidsView.RETRIES = 1, 30 -- while the auction house is busy: try each second, for 30 s

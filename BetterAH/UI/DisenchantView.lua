@@ -312,7 +312,7 @@ DisenchantView.TARGETS_LIVE_HINT = "|cffffd100Sniping is running.|r Ticking a ta
   .. "one, takes effect right away."
 
 DisenchantView.LIVE_ROOM = 16 -- how far the target list moves down for the "Sniping is running" line
-DisenchantView.TARGET_ROWS = 13 -- one row fewer than other lists, so the moved list clears Start sniping
+DisenchantView.TARGET_ROWS = 19 -- one row fewer than other lists, so the moved list clears Start sniping
 
 function DisenchantView:buildTargets(p, width)
   local env = self.env

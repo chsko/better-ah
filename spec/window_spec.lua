@@ -811,7 +811,7 @@ describe("Window", function()
     it("scrolls through more items than fit", function()
       local env, w, ns = setup()
       local listings = {}
-      for i = 1, 20 do
+      for i = 1, 26 do
         listings[i] = { item = "i:" .. i, name = string.format("Item %02d", i), count = 1, buyout = i }
       end
       ns.prices:recordScan("/1/Horde", env.now, listings)
@@ -821,10 +821,10 @@ describe("Window", function()
       assert.equal("Item 04", rowText(w, 1)[1])
       for _ = 1, 10 do w.pricesPanel.scripts.OnMouseWheel(w.pricesPanel, -1) end
       assert.equal("Item 07", rowText(w, 1)[1], "stops at the last full page")
-      assert.equal("Item 20", rowText(w, 14)[1])
+      assert.equal("Item 26", rowText(w, 20)[1])
       local bar = w.rows.scrollBar
       assert.is_true(bar:IsShown())
-      assert.same({ 1, 14 / 20 }, { bar:GetScrollPercentage(), bar:GetVisibleExtentPercentage() },
+      assert.same({ 1, 20 / 26 }, { bar:GetScrollPercentage(), bar:GetVisibleExtentPercentage() },
         "the wheel moves the scroll bar too")
       bar:drag(0.5)
       assert.equal("Item 04", rowText(w, 1)[1], "dragging halfway shows the middle page")
@@ -886,7 +886,7 @@ describe("Window", function()
     it("scrolls through more items than fit", function()
       local env, w, ns = setup()
       local items = {}
-      for i = 1, 20 do items[i] = { item = "i:" .. i, count = i, name = string.format("Item %02d", i) } end
+      for i = 1, 26 do items[i] = { item = "i:" .. i, count = i, name = string.format("Item %02d", i) } end
       ns.characters:setPlace("Me-1", "bags", items, 1)
       env.openAuctionHouse()
       w:select("alts")
@@ -1267,17 +1267,17 @@ describe("Window", function()
       local _, w, ns = deSetup()
       local v = w.disenchantView
       v.tabButtons.targets:Click()
-      for _ = 1, 16 do v.newButton:Click() end
+      for _ = 1, 22 do v.newButton:Click() end
       assert.is_true(v.targetRows.scrollBar:IsShown())
-      assert.equal(13, #v.targetRows, "a row fewer, to clear Start sniping (#212)")
+      assert.equal(19, #v.targetRows, "a row fewer, to clear Start sniping (#212)")
       v.targetRows.scrollBar:drag(1)
       assert.equal(3, v.targetOffset)
-      v.targetRows[13].button:Click()
-      assert.equal(16, v.target)
-      v.targetRows[13].check:Click()
-      assert.is_true(ns.disenchant.targets[16].enabled)
+      v.targetRows[19].button:Click()
+      assert.equal(22, v.target)
+      v.targetRows[19].check:Click()
+      assert.is_true(ns.disenchant.targets[22].enabled)
       v.deleteButton:Click()
-      assert.equal(15, #ns.disenchant.targets)
+      assert.equal(21, #ns.disenchant.targets)
     end)
 
     it("makes a target from a band on Values", function()
@@ -1699,7 +1699,7 @@ describe("Window", function()
         s.startButton:Click()
         env.runTimers()
         assert.equal(20, #s.nearList, "the 20 closest are kept")
-        assert.equal(5, #s.nearRows, "the list keeps its five-row height")
+        assert.equal(11, #s.nearRows, "the list keeps its eleven-row height")
         assert.equal("Piece 6001", s.nearRows[1][1]:GetText())
         assert.is_true(s.nearBar:IsShown(), "more than fit: the bar shows")
         local barAt = s.nearBar.points.TOPLEFT
@@ -1714,11 +1714,11 @@ describe("Window", function()
           if after then assert.is_true(col[2] + col[3] <= after[2], col[1] .. " doesn't overlap the next") end
         end
         s.nearBar:drag(1)
-        assert.equal(15, s.nearOffset)
-        assert.equal("Piece 6016", s.nearRows[1][1]:GetText())
-        assert.equal("Piece 6020", s.nearRows[5][1]:GetText())
+        assert.equal(9, s.nearOffset)
+        assert.equal("Piece 6010", s.nearRows[1][1]:GetText())
+        assert.equal("Piece 6020", s.nearRows[11][1]:GetText())
         s.nearBar:wheel(1)
-        assert.equal("Piece 6015", s.nearRows[1][1]:GetText(), "wheeling over the bar scrolls a row")
+        assert.equal("Piece 6009", s.nearRows[1][1]:GetText(), "wheeling over the bar scrolls a row")
         for _, row in ipairs(s.nearRows) do assert.is_false(row.flash:IsShown(), "the first list doesn't blink") end
         -- The next check: one listing got cheaper. Only its row blinks, and it scrolls with the list.
         env.browseResults[16].minPrice = 1290
@@ -6129,7 +6129,7 @@ describe("Resizable detail panel (#236)", function()
 
     it("ticks the right order when the list is scrolled", function()
       local _, _, ns, v = openView()
-      for i = 1, 20 do
+      for i = 1, 26 do
         ns.buyOrders:add({ name = "Item " .. i, item = 3356, max = 100, n = 1, budget = 100 })
       end
       v:render()

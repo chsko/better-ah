@@ -165,9 +165,9 @@ describe("Window resize grip", function()
       local env, w, ns = setup({ window = { left = 900, top = -8 } })
       local f = env.BetterAHFrame
       assert.same({ 1365 - W, 760 }, { corner(f) })
-      env.screenWidth, env.screenHeight = 1200, 500
+      env.screenWidth, env.screenHeight = 1200, 600
       w.resize.grip.scripts.OnShow(w.resize.grip)
-      assert.same({ 1200 - W, 492 }, { corner(f) }, "pulled in from the right")
+      assert.same({ 1200 - W, 592 }, { corner(f) }, "pulled in from the right")
       assert.same({ 900, -8 }, { ns.db.window.left, ns.db.window.top })
     end)
 

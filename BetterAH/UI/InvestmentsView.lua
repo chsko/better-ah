@@ -22,7 +22,7 @@ InvestmentsView.TICK_DAYS = 7 -- buys this recent start ticked, unless an invest
 InvestmentsView.TICK = "|TInterface\\Buttons\\UI-CheckBox-Check:16:16:0:0|t"
 -- The tab row and the totals line above the list, as in the Ledger; the column headings sit 32 below.
 InvestmentsView.TOP_ROWS = 30
-InvestmentsView.ROWS = 13 -- one fewer than other lists, for the totals line
+InvestmentsView.ROWS = 19 -- one fewer than other lists, for the totals line
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
   low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933", buying = "ff8fd0ff" }

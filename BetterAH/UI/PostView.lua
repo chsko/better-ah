@@ -686,7 +686,7 @@ end
 -- The auction house closed: the next visit starts a new queue (and forgets skipped items).
 function PostView:reset()
   self:dropConfirm()
-  self.queue, self.busy, self.pending, self.emptyTries = nil, nil, {}, nil
+  self.queue, self.busy, self.pending, self.emptyTries, self.wanted, self.focused = nil, nil, {}, nil, nil, nil
   if self.editor then self.editor:Hide() end
   if self.ruleEditor then self.ruleEditor:Hide() end
 end
@@ -822,9 +822,61 @@ function PostView:scroll(by)
   self:render()
 end
 
+-- Another view hands over an item to post (#313). Once the bags are read it is selected and is what the
+-- Post button posts next, after showing All items for this visit if Disenchant mats would hide it.
+function PostView:focus(itemID, name)
+  self.wanted = { item = "i:" .. itemID, itemID = itemID, name = name }
+  self.focused, self.message = nil, nil
+end
+
+-- Selects the handed-over item, scrolled into view, or says it isn't in the bags. Waits while the bags
+-- are being reread or the item's data is still loading (it is left out of a read until then).
+function PostView:takeWanted(rows)
+  local wanted = self.wanted
+  if not wanted or self.unavailable or (self.emptyTries or 0) > 0 then return false end
+  if self.asked and self.asked[wanted.itemID] and self.known and self.known[wanted.item] == nil then
+    return false
+  end
+  local mat = ns.Disenchant and ns.Disenchant.BY_ID and ns.Disenchant.BY_ID[wanted.itemID]
+  if not mat and self.queue.filter == "mats" then
+    -- Only this visit's list: the saved choice of filter stays as it is.
+    self.queue:setFilter("all")
+    self:dropConfirm()
+    rows = self.queue:rows()
+    self.shown = rows
+  end
+  self.wanted = nil
+  for i, row in ipairs(rows) do
+    if row.item == wanted.item then
+      self.offset = math.max(0, math.min(i - 1, #rows - #self.rows))
+      self:selectRow(i - self.offset)
+      self.focused = wanted.item
+      self:render()
+      return true
+    end
+  end
+  self.offset = 0
+  self.message = string.format("%s isn't in your bags.", wanted.name or wanted.item)
+  return false
+end
+
+-- The row the Post button posts next: the handed-over item while it is ready, else the queue's next.
+function PostView:nextRow()
+  if self.focused then
+    for _, e in ipairs(self.queue.entries or {}) do
+      if e.item == self.focused then
+        local row = self.queue:row(e)
+        if row.state == "ready" then return row end
+      end
+    end
+  end
+  return self.queue:nextPost()
+end
+
 function PostView:selectRow(r)
   local row = self.shown and self.shown[r + self.offset]
   if not row then return end
+  if row.item ~= self.focused then self.focused = nil end
   self.selected = row.item
   self.ruleShown = nil
   self.duration = nil
@@ -895,7 +947,7 @@ function PostView:postNext()
     result, why, units = api:confirm()
     self.confirming = nil
   else
-    row = self.queue:nextPost()
+    row = self:nextRow()
     if not row then return end
     result, why, units = api:post(row.entry, row.plan)
     if result == "confirm" then self.confirming = row end
@@ -931,7 +983,7 @@ function PostView:postNext()
 end
 
 function PostView:skipNext()
-  local row = self.confirming or (self.queue and self.queue:nextPost())
+  local row = self.confirming or (self.queue and self:nextRow())
   if not row then return end
   self.confirming = nil
   self.queue:skip(row.item)
@@ -980,6 +1032,7 @@ function PostView:render()
   if not (self.panel and self.queue and self.panel:IsShown()) then return end
   local rows = self.queue:rows()
   self.shown = rows
+  if self.wanted and self:takeWanted(rows) then return end
   local done, total = self.queue:progress()
   if not self.unavailable and done < total then self.loading:show(done, total) else self.loading:clear() end
   if self.unavailable then
@@ -1029,7 +1082,7 @@ function PostView:render()
       self:dropConfirm()
     end
   end
-  local nextRow = self.confirming or self.queue:nextPost()
+  local nextRow = self.confirming or self:nextRow()
   if self.busy then
     self.postButton:SetText("Posting...")
     self.postButton:Disable()

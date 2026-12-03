@@ -30,7 +30,8 @@ describe("Investments", function()
     end)
 
     it("drops broken entries and keeps new ids above the ones kept", function()
-      local store = { nextId = 1, list = { 7, { id = 4, name = "Swiftthistle", n = 1, cost = 1, low = 2, high = 2 },
+      local store = { nextId = 1, list = { 7,
+        { id = 4, t = 0, name = "Swiftthistle", n = 1, cost = 1, low = 2, high = 2 },
         { id = "x" } } }
       local b = Investments.new(store)
       assert.equal(1, #b:all())
@@ -310,6 +311,103 @@ describe("Investments", function()
       book:addBuy(a.id, 10, 5000, NOW)
       assert.same({ 10, 500 }, { a.n, a.cost })
       assert.equal("waiting", Investments.position(a, 780, NOW).status)
+    end)
+  end)
+
+  describe("sales", function()
+    local function sale(t, n, c, name, char)
+      return { t = t, k = "sale", char = char or "Main", name = name or "Swiftthistle", n = n, c = c,
+        cut = math.floor(c * 0.05 + 0.5) }
+    end
+
+    it("counts sales of the item after the start, on any character, with realized profit", function()
+      local a = book:add(swift({ n = 80, cost = 2200, name = "Kingsblood" }))
+      book:sync({ sale(NOW + 60, 20, 62000, "Kingsblood"), sale(NOW + 120, 20, 62000, "Kingsblood", "Bankalt"),
+        sale(NOW - 60, 10, 30000, "Kingsblood"), sale(NOW + 60, 5, 9000, "Swiftthistle") })
+      local p = Investments.position(a, 3000, NOW)
+      assert.same({ 40, 40, 117800 }, { p.left, p.sold, p.soldNet })
+      assert.equal(117800 - 40 * 2200, p.realized) -- +2g 98s
+      assert.equal(114000 - 88000, p.unrealized) -- 40 x 30s after the cut - cost
+      assert.equal(p.realized + p.unrealized, p.profit)
+    end)
+
+    it("never counts more than the units left, and fills the oldest investment first", function()
+      local old = book:add(swift({ n = 10, t = NOW - DAY }))
+      local new = book:add(swift({ n = 10, t = NOW }))
+      book:sync({ sale(NOW + 60, 15, 15000), sale(NOW + 120, 30, 30000) })
+      assert.same({ 10, 10 }, { old.sold.n, new.sold.n })
+      assert.equal(0, Investments.left(old))
+      assert.is_false(Investments.isOpen(old))
+    end)
+
+    it("shares a sale's gold between investments by units", function()
+      local old = book:add(swift({ n = 10, t = NOW - DAY }))
+      local new = book:add(swift({ n = 10, t = NOW }))
+      book:sync({ sale(NOW + 60, 15, 15000) })
+      assert.equal(14250, old.sold.net + new.sold.net)
+      assert.equal(9500, old.sold.net)
+    end)
+
+    it("drops a sale no investment has room for", function()
+      local a = book:add(swift({ n = 10 }))
+      book:sync({ sale(NOW + 60, 25, 25000) })
+      assert.equal(10, a.sold.n)
+      assert.equal(9500, a.sold.net)
+    end)
+
+    it("gives a sale between two starts to the older investment only", function()
+      local old = book:add(swift({ n = 10, t = NOW - DAY }))
+      local new = book:add(swift({ n = 10, t = NOW }))
+      book:sync({ sale(NOW - 60, 5, 5000) })
+      assert.same({ 5, 0 }, { old.sold.n, new.sold.n })
+    end)
+
+    it("matches names ignoring case", function()
+      local a = book:add(swift({ n = 10, name = "swiftthistle" }))
+      book:sync({ sale(NOW + 60, 4, 4000) })
+      assert.equal(4, a.sold.n)
+    end)
+
+    it("keeps a sold-out investment done after the Ledger drops its sales, until its numbers change", function()
+      local a = book:add(swift({ n = 10, cost = 500 }))
+      local newer = book:add(swift({ n = 10, t = NOW + 30 }))
+      book:sync({ sale(NOW + 60, 10, 10000) })
+      assert.is_true(a.closed)
+      book:sync({})
+      assert.same({ 10, 9500 }, { a.sold.n, a.sold.net })
+      assert.equal("done", Investments.position(a, nil, NOW).status)
+      book:sync({ sale(NOW + 60, 10, 10000) })
+      assert.equal(0, newer.sold.n, "the closed one still takes its own sales")
+      book:update(a.id, { n = 12 })
+      book:sync({})
+      assert.equal(0, a.sold.n)
+    end)
+
+    it("starts a buy order's investment at its first buy", function()
+      local a = book:add(swift({ n = 0, cost = 0, t = NOW - DAY }))
+      book:addBuy(a.id, 50, 25000, NOW)
+      book:sync({ sale(NOW - 60, 20, 20000) })
+      assert.equal(0, a.sold.n)
+    end)
+
+    it("leaves out units used or moved, and works sales out again on every sync", function()
+      local a = book:add(swift({ n = 10 }))
+      a.used = 6
+      book:sync({ sale(NOW + 60, 10, 10000) })
+      assert.equal(4, a.sold.n)
+      book:update(a.id, { used = 0 })
+      book:sync({ sale(NOW + 60, 10, 10000) })
+      assert.equal(10, a.sold.n)
+    end)
+
+    it("is done with the final profit when everything is sold", function()
+      local a = book:add(swift({ n = 10, cost = 500 }))
+      book:sync({ sale(NOW + 60, 10, 10000) })
+      local p = Investments.position(a, nil, NOW)
+      assert.equal("done", p.status)
+      assert.equal(9500 - 5000, p.profit)
+      local t = Investments.totals({ p })
+      assert.same({ 0, 4500, 0 }, { t.cost, t.profit, t.unpriced })
     end)
   end)
 end)

@@ -34,6 +34,7 @@ InvestmentsView.ERRORS = {
   cost = "Type what each cost, like 5s 20c.",
   target = "Type the price to start selling at, like 10s.",
   sellBy = "Type a date like Dec 21, or leave it empty.",
+  used = "Type how many you used or moved, up to the number not sold.",
 }
 
 local function color(code, text) return "|c" .. code .. text .. "|r" end
@@ -205,14 +206,22 @@ function InvestmentsView:buildDetailButtons()
   box:Hide()
   self.detailButtons = box
   local edit = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
-  edit:SetSize(90, 22)
+  edit:SetSize(50, 22)
   edit:SetPoint("LEFT", box, "LEFT", 0, 0)
   edit:SetText("Edit")
   edit:SetScript("OnClick", function() self:editSelected() end)
   self.editButton = edit
+  local used = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  used:SetSize(108, 22)
+  used:SetPoint("LEFT", edit, "RIGHT", 4, 0)
+  used:SetText("Used or moved")
+  ns.Window.tooltip(env, used, "Used or moved", "Units that left another way: crafted with, sent to a character "
+    .. "you don't track, or sold outside the auction house. They come off Left without counting as a sale.")
+  used:SetScript("OnClick", function() self:editSelected("used") end)
+  self.usedButton = used
   local delete = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
-  delete:SetSize(120, 22)
-  delete:SetPoint("LEFT", edit, "RIGHT", 6, 0)
+  delete:SetSize(50, 22)
+  delete:SetPoint("LEFT", used, "RIGHT", 4, 0)
   delete:SetText("Delete")
   ns.Window.tooltip(env, delete, "Delete", "Stop tracking this investment. Your Ledger keeps its buys and sales.")
   delete:SetScript("OnClick", function() self:deleteSelected() end)
@@ -228,9 +237,10 @@ function InvestmentsView:buildForm()
   box:Hide()
   self.form = box
   local half = math.floor((InvestmentsView.FORM_WIDTH - 12) / 2)
-  self.inputs = {}
+  self.inputs, self.labels = {}, {}
   local function field(key, label, x, y, width)
     local l = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    self.labels[key] = l
     l:SetPoint("TOPLEFT", box, "TOPLEFT", x, y)
     l:SetText(label)
     local e = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
@@ -255,6 +265,8 @@ function InvestmentsView:buildForm()
     title = "From your buys", tip = "Items you bought in the last 30 days, on any character. Pick one to tick "
       .. "the buys that make up this investment." })
   self.buysDrop:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -14)
+  -- In an edit, units used or moved (#311) take the drop-down's place.
+  field("used", "Used or moved", 0, 0, half)
   local top = -40
   field("name", "Item", 0, top, InvestmentsView.FORM_WIDTH)
   field("n", "Quantity", 0, top - 40, half)
@@ -348,7 +360,8 @@ function InvestmentsView:newFrom(f, onSaved)
   end
 end
 
-function InvestmentsView:editSelected()
+-- focus = "used" puts the cursor in Used or moved (the detail panel's button).
+function InvestmentsView:editSelected(focus)
   local inv = self.selected and self:book():get(self.selected)
   if not inv then return end
   -- A buy order's investment may have no units yet: it can be edited without making some up.
@@ -358,9 +371,13 @@ function InvestmentsView:editSelected()
   local sellBy = inv.sellBy and type(self.env.date) == "function" and self.env.date("%Y-%m-%d", inv.sellBy) or ""
   local values = { name = inv.name, n = tostring(inv.n), cost = money(inv.cost), low = money(inv.low),
     high = inv.high ~= inv.low and money(inv.high) or "", sellBy = sellBy,
-    note = inv.note or "" }
+    note = inv.note or "", used = tostring(inv.used or 0) }
   for k, e in pairs(self.inputs) do e:SetText(values[k] or "") end
   self:render()
+  if focus and self.inputs[focus].SetFocus then
+    self.inputs[focus]:SetFocus()
+    if self.inputs[focus].HighlightText then self.inputs[focus]:HighlightText() end
+  end
 end
 
 function InvestmentsView:deleteSelected()
@@ -416,6 +433,16 @@ function InvestmentsView:readForm()
   local sellBy = self:sellByTime(i.sellBy:GetText())
   if sellBy == nil then return nil, "sellBy" end
   local note = (i.note:GetText() or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  -- Up to the units not sold: used units come off before sales are counted.
+  local used
+  if editing and editing.id then
+    local usedText = (i.used:GetText() or ""):gsub("%s", "")
+    if usedText == "" then usedText = "0" end
+    used = usedText:match("^%d+$") and tonumber(usedText)
+    local inv = self:book():get(editing.id)
+    local sold = inv and type(inv.sold) == "table" and inv.sold.n or 0
+    if not used or used > n - sold then return nil, "used" end
+  end
   -- The item id from the scans; else the one the form was opened with, while the name is still its name.
   -- A renamed item with no scan has no id (false clears it on update).
   local item, known = self:itemFor(name)
@@ -423,7 +450,7 @@ function InvestmentsView:readForm()
     item = editing.item
   end
   return { name = known or name, item = item or false, n = n, cost = cost, low = low, high = high, sellBy = sellBy,
-    note = note ~= "" and note or false }
+    note = note ~= "" and note or false, used = used }
 end
 
 function InvestmentsView:save()
@@ -566,7 +593,26 @@ function InvestmentsView:renderBuys()
 end
 
 -- Every investment of the tab with its position, soonest sell-by first, then by name.
+-- Counts Ledger sales against the investments (#311): every sale since the oldest one started.
+-- Walks the Ledger's store for sales only, without copying and sorting it (this runs on every redraw).
+function InvestmentsView:syncSales()
+  local book, ledger = self:book(), self.addon.ledger
+  local first
+  for _, inv in ipairs(book:all()) do
+    if not first or inv.t < first then first = inv.t end
+  end
+  local sales = {}
+  local list = ledger and ledger.store and ledger.store.entries
+  if first and list then
+    for _, e in ipairs(list) do
+      if e.k == "sale" and e.t >= first then sales[#sales + 1] = e end
+    end
+  end
+  book:sync(sales)
+end
+
 function InvestmentsView:data()
+  self:syncSales()
   local now, list = self:now(), {}
   for _, inv in ipairs(self:book():all()) do
     local price, seen, value = self:prices(inv)
@@ -618,7 +664,8 @@ function InvestmentsView:render()
       local by = InvestmentsView.dayText(self.env, inv.sellBy)
       cells[6]:SetText(by ~= "" and (p.status == "sellby" and color(InvestmentsView.COLORS.sellby, by) or by)
         or color(dim, "-"))
-      cells[7]:SetText(InvestmentsView.statusText(p.status))
+      cells[7]:SetText(p.status == "done" and InvestmentsView.signed(p.profit)
+        or InvestmentsView.statusText(p.status))
       cells.button:Show()
     else
       for _, cell in ipairs(cells) do cell:SetText("") end
@@ -631,12 +678,14 @@ function InvestmentsView:render()
   local t = ns.Investments.totals(positions)
   if #list == 0 then
     self.totals:SetText("")
+  elseif self.tab == "done" then
+    self.totals:SetText("Profit " .. InvestmentsView.signed(t.profit))
   else
     local parts = { "Cost " .. money(t.cost) }
-    if t.unpriced < #list then
-      parts[#parts + 1] = "Worth now " .. money(t.worth)
-      parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit)
-    end
+    local priced = t.unpriced < #list
+    if priced then parts[#parts + 1] = "Worth now " .. money(t.worth) end
+    -- Unpriced rows add only what they sold; with no price at all, that is all the profit known.
+    if priced or t.realized ~= 0 then parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit) end
     if latest then parts[#parts + 1] = color(InvestmentsView.COLORS.dim, "Scan " .. ns.Time.ago(latest, now)) end
     self.totals:SetText(table.concat(parts, "   "))
   end
@@ -693,6 +742,8 @@ function InvestmentsView:renderDetail(selected, now)
     local new = self.editing.id == nil
     self.buysLabel:SetShown(new)
     self.buysDrop:SetShown(new)
+    self.labels.used:SetShown(not new)
+    self.inputs.used:SetShown(not new)
     if new then self.buysDrop.refresh() end
     self:renderPreview()
     return
@@ -711,13 +762,19 @@ function InvestmentsView:renderDetail(selected, now)
   add(InvestmentsView.statusText(p.status) .. "  " .. color(c.dim, "target " .. InvestmentsView.targetText(inv)))
   add("")
   kv("Bought", string.format("%d at %s each", inv.n, money(inv.cost)))
+  if p.sold > 0 then kv("Sold", string.format("%d for %s", p.sold, money(p.soldNet))) end
   if (inv.used or 0) > 0 then kv("Used or moved", tostring(inv.used)) end
   kv("Left", tostring(p.left))
+  if p.left > 0 then
+    add("")
+    kv("Cheapest now", selected.price and money(selected.price) or "not in your latest scan")
+    if selected.value then kv("Market value", money(selected.value)) end
+    if selected.seen then kv("Scanned", ns.Time.ago(selected.seen, now)) end
+    if p.worth then kv("Left is worth", money(p.worth)) end
+  end
   add("")
-  kv("Cheapest now", selected.price and money(selected.price) or "not in your latest scan")
-  if selected.value then kv("Market value", money(selected.value)) end
-  if selected.seen then kv("Scanned", ns.Time.ago(selected.seen, now)) end
-  if p.worth then kv("Left is worth", money(p.worth)) end
+  if p.sold > 0 then kv("Realized", InvestmentsView.signed(p.realized)) end
+  if p.left > 0 and p.sold > 0 then kv("Unrealized", InvestmentsView.signed(p.unrealized)) end
   kv("Profit", InvestmentsView.signed(p.profit))
   add("")
   if inv.sellBy then
@@ -731,7 +788,8 @@ function InvestmentsView:renderDetail(selected, now)
     add(color(c.dim, "No scan has seen this item on this realm yet, so it has no price."))
   end
   w.detailBody:SetText(table.concat(lines, "\n"))
-  self.deleteButton:SetText(self.confirmDelete == inv.id and "Click to delete" or "Delete")
+  self.deleteButton:SetText(self.confirmDelete == inv.id and "Sure?" or "Delete")
+  self.usedButton:SetShown(p.status ~= "done" and inv.n > 0)
 end
 
 ns.InvestmentsView = InvestmentsView

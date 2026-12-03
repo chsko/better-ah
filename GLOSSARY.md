@@ -51,7 +51,8 @@ How long an item without its own duration in a posting profile is posted for. 24
 hours on the Settings view.
 
 **Post limit**:
-The most of an item to post per visit to the auction house ("Post at most"); the rest stay in your bags.
+The most of an item to have listed on the auction house at once ("Post at most"); the rest stay in your bags.
+Units that sell, expire or are cancelled make room again (#364).
 Empty means everything. A commodity posts as one listing of any size; other items post one auction per bag stack.
 _Avoid_: stack size
 

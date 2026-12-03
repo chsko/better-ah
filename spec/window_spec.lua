@@ -3149,7 +3149,7 @@ describe("Window", function()
       env.runTimers()
       env.fire("BAG_UPDATE_DELAYED")
       env.runTimers()
-      assert.equal("Leftover", cells(w, 1)[5])
+      assert.equal("At limit", cells(w, 1)[5])
       assert.equal(2, #env.posts)
     end)
 
@@ -3226,6 +3226,8 @@ describe("Window", function()
       w.postView.limitInput:SetText("5")
       fake.pick(w.postView.durationDrop, "2 hours")
       w.postView.saveButton:Click()
+      assert.equal("Checking auctions", cells(w, 2)[5], "a limit waits for what is already listed (#364)")
+      env.runTimers()
       assert.same({ limit = 5, duration = 1 }, ns.posting:profile("i:4306"))
       assert.equal("Ready: 5", cells(w, 2)[5])
       assert.matches("Posts 5 in one go.\nThe other 5 stay in your bags (Post at most 5).", postDetail(w), 1,
@@ -3249,6 +3251,7 @@ describe("Window", function()
       w.postView.floorInput:SetText("4s")
       w.postView.floorButton:Click()
       assert.equal(400, ns.posting:floor("/1/Horde", "i:2592"))
+      env.runTimers() -- Post at most 20: the owned list says none are listed yet (#364)
       assert.same({ "Wool Cloth", "3", "4s 99c", "4s 0c", "Ready: 3" }, cells(w, 3))
       w.postView.floorInput:SetText("lots")
       w.postView.floorButton:Click()
@@ -3315,8 +3318,52 @@ describe("Window", function()
       env.runTimers()
       env.fire("BAG_UPDATE_DELAYED")
       env.runTimers()
-      assert.equal("Leftover", cells(w, 1)[5])
+      assert.equal("At limit", cells(w, 1)[5])
       assert.equal(1, #env.posts)
+    end)
+
+    it("posts again under the limit when some of the listed units sell, without reopening (#364)", function()
+      local env, w, ns = postSetup()
+      env.containers[0][2] = { itemID = 2589, count = 15, name = "Linen Cloth" }
+      ns.posting:setProfile("i:2589", 20, 2)
+      env.owned = { { id = 3, itemID = 2589, quantity = 5, buyout = 990 } } -- left from an earlier visit
+      env.openAuctionHouse()
+      env.runTimers()
+      assert.equal("Ready: 15", cells(w, 1)[5], "the 5 already listed count toward the 20")
+      w.postView.postButton:Click()
+      env.containers[0][1], env.containers[0][2] = false, { itemID = 2589, count = 20, name = "Linen Cloth" }
+      env.owned[2] = { id = 4, itemID = 2589, quantity = 15, buyout = 949 }
+      env.runTimers()
+      env.fire("BAG_UPDATE_DELAYED")
+      env.runTimers()
+      assert.equal("At limit", cells(w, 1)[5])
+      env.fire("OWNED_AUCTIONS_UPDATED")
+      assert.equal("At limit", cells(w, 1)[5], "the owned list now has the 15")
+      -- 8 of the 15 sell while the auction house stays open.
+      env.owned[2].quantity = 7
+      env.owned[3] = { id = 4, itemID = 2589, quantity = 8, buyout = 7592, status = 1 }
+      env.fire("OWNED_AUCTIONS_UPDATED") -- the character tracker asks after the sale notice
+      assert.equal("Ready: 8", cells(w, 1)[5])
+    end)
+
+    it("holds a limited item until the owned list says what is listed, and asks again if it got lost (#364)",
+      function()
+      local env, w, ns = postSetup()
+      ns.posting:setProfile("i:2589", 20, 2)
+      env.owned = { { id = 3, itemID = 2589, quantity = 5, buyout = 990 } }
+      local ask = env.C_AuctionHouse.QueryOwnedAuctions
+      env.C_AuctionHouse.QueryOwnedAuctions = function() env.ownedQueries = (env.ownedQueries or 0) + 1 end
+      env.openAuctionHouse()
+      env.runTimers()
+      assert.equal("Checking auctions", cells(w, 1)[5])
+      w.postView.rows[1].button:Click()
+      assert.matches("Checking how many you already have listed", postDetail(w), 1, true)
+      assert.equal("Post next: Silk Cloth, 10 for 20s 0c each", w.postView.postButton:GetText(), "not Linen yet")
+      assert.equal(1, env.ownedQueries, "the answer is lost")
+      env.C_AuctionHouse.QueryOwnedAuctions = ask
+      env.runTimers(3)
+      assert.equal(2, env.ownedQueries, "asked again")
+      assert.equal("Ready: 15", cells(w, 1)[5])
     end)
 
     it("doesn't count a refused post toward the limit", function()
@@ -3348,7 +3395,7 @@ describe("Window", function()
         "a later error is not about that post")
       env.fire("AUCTION_HOUSE_AUCTION_CREATED", 1)
       env.runTimers()
-      assert.equal("Leftover", cells(w, 1)[5], "it went up after all")
+      assert.equal("At limit", cells(w, 1)[5], "it went up after all")
     end)
 
     it("hides the editor on other views and says when nothing can be posted", function()

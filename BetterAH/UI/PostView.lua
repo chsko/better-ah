@@ -56,7 +56,8 @@ function PostView.statusText(row)
     return string.format("Ready: %d x %d", plan.posts, plan.quantity)
   end
   if row.skipped == "you" then return "Skipped" end
-  if row.skipped == "kept" then return "Leftover" end
+  if row.skipped == "kept" then return "At limit" end
+  if row.skipped == "waiting" then return "Checking auctions" end
   if plan.reason == "below-floor" then return "Below floor" end
   if plan.reason == "no-floor" then return "No market value" end
   return "None left"
@@ -190,9 +191,12 @@ function PostView.detailText(row, ownFloor, marketValue, step)
   local under = step and step >= 100 and "a silver" or "1 copper"
   if row.skipped == "you" then
     add("You skipped this item. It stays in your bags until you next open the auction house.")
+  elseif row.skipped == "waiting" then
+    add("Checking how many you already have listed, so this doesn't post over your Post at most limit. If "
+      .. "this doesn't clear, close and reopen the auction house.")
   elseif row.skipped == "kept" then
-    add(string.format("You posted your Post at most limit of %d this visit, so the rest stay in your bags "
-      .. "until you next open the auction house.", row.plan and row.plan.limit or 0))
+    add(string.format("You already have your Post at most limit of %d listed, so the rest stay in your bags "
+      .. "until some of them sell, expire or are cancelled.", row.plan and row.plan.limit or 0))
   elseif plan.reason == "none-left" then
     add("None left in your bags.")
   elseif plan.reason == "no-floor" then
@@ -236,7 +240,7 @@ function PostView.detailText(row, ownFloor, marketValue, step)
       end
       if plan.remainder > 0 then
         add(string.format("The other %d stay in your bags (Post at most %d%s).", plan.remainder, plan.limit,
-          total < plan.limit and ", minus what you posted this visit" or ""))
+          total < plan.limit and ", minus what you have listed" or ""))
       end
     end
   end
@@ -315,9 +319,15 @@ function PostView:build(f, x, y, width, height)
   self:buildDetail()
   self.events = env.CreateFrame("Frame")
   self.events:SetScript("OnEvent", function(_, event, itemID)
+    if event == "AUCTION_HOUSE_SHOW" or event == "AUCTION_HOUSE_CLOSED" then
+      -- Until the client answers the owned list again, an empty one may only mean nobody asked yet (#364).
+      self.ownedFresh, self.owned = false, nil
+      return
+    end
     if event == "OWNED_AUCTIONS_UPDATED" then
-      -- A fresh owned auctions list: read it again, and it now holds this visit's posts (#132).
-      self.owned = nil
+      -- A fresh owned auctions list: read it again, and it now holds this visit's posts (#132) and no
+      -- longer the ones that sold, so the Post at most limit has room again (#364).
+      self.owned, self.ownedFresh = nil, true
       if self.queue then self.queue:ownedRefreshed() end
       return self:render()
     end
@@ -335,6 +345,8 @@ function PostView:build(f, x, y, width, height)
   end)
   pcall(self.events.RegisterEvent, self.events, "BAG_UPDATE_DELAYED")
   pcall(self.events.RegisterEvent, self.events, "OWNED_AUCTIONS_UPDATED")
+  pcall(self.events.RegisterEvent, self.events, "AUCTION_HOUSE_SHOW")
+  pcall(self.events.RegisterEvent, self.events, "AUCTION_HOUSE_CLOSED")
   -- An item's data arriving can bring an item into the list that a read left out (#82).
   pcall(self.events.RegisterEvent, self.events, "ITEM_DATA_LOAD_RESULT")
   return panel
@@ -555,7 +567,8 @@ function PostView:buildEditor()
   self.limitInput:SetNumeric(true)
   self.limitInput:SetScript("OnEnterPressed", function() self:saveProfile() end)
   ns.Window.tooltip(env, self.limitInput, "Post at most",
-    "The most of this item to post per visit; the rest stay in your bags. Leave it empty to post everything.")
+    "The most of this item to have listed at once; the rest stay in your bags until some sell. Leave it empty "
+      .. "to post everything.")
   local durations = {}
   for i = 1, 3 do durations[i] = { i, PostView.durationLabel(env, i) } end
   self.durationDrop = ns.Dropdown.radio(env, box, { width = 130, height = 20, options = durations,
@@ -852,20 +865,43 @@ PostView.OWNED_TTL = 1 -- seconds one read of the owned auctions list is reused 
 -- (Game/MyAuctionsAPI.lua), and a stack total could match another seller's single item.
 function PostView:ownAuctions(entry)
   if not (ns.MyAuctionsAPI and entry and entry.commodity) then return nil end
-  local t = self.env.GetTime and self.env.GetTime()
-  local cache = self.owned
-  if not (cache and t and cache.time and t - cache.time < PostView.OWNED_TTL) then
-    cache = { time = t, auctions = ns.MyAuctionsAPI.readOwned(self.env) }
-    self.owned = cache
-  end
-  if not cache.auctions then return nil end
+  local auctions = self:ownedList()
+  if not auctions then return nil end
   local out = {}
-  for _, a in ipairs(cache.auctions) do
+  for _, a in ipairs(auctions) do
     if a.itemID == entry.itemID and not a.sold and a.unit then
       out[#out + 1] = { unit = a.unit, quantity = a.quantity }
     end
   end
   return out
+end
+
+-- The owned auctions list (MyAuctionsAPI.readOwned), read at most once per OWNED_TTL, plus whether the
+-- client has all of it.
+function PostView:ownedList()
+  local t = self.env.GetTime and self.env.GetTime()
+  local cache = self.owned
+  if not (cache and t and cache.time and t - cache.time < PostView.OWNED_TTL) then
+    local auctions, complete = ns.MyAuctionsAPI.readOwned(self.env)
+    cache = { time = t, auctions = auctions, complete = complete }
+    self.owned = cache
+  end
+  return cache.auctions, cache.complete
+end
+
+-- Units of an entry's item the player has listed right now, items and commodities alike, for its Post at
+-- most limit (#364). false until the client has answered the owned list since the auction house opened,
+-- or while it holds only part of it; nil when the client can't read it at all.
+function PostView:listed(entry)
+  if not (ns.MyAuctionsAPI and entry) then return nil end
+  local auctions, complete = self:ownedList()
+  if not auctions then return nil end
+  if not (self.ownedFresh and complete) then return false end
+  local units = 0
+  for _, a in ipairs(auctions) do
+    if a.itemID == entry.itemID and not a.sold then units = units + (a.quantity or 0) end
+  end
+  return units
 end
 
 PostView.HELD_TTL = 10 -- seconds
@@ -922,11 +958,13 @@ function PostView:open()
     marketValue = function(item) return self:marketValue(item) end,
     matFloor = function(item) return self:matFloor(item) end,
     ownAuctions = function(entry) return self:ownAuctions(entry) end,
+    listed = function(entry) return self:listed(entry) end,
+    now = function() return self:now() end,
   })
   self.queue.filter = self:filter()
   self.ruleShown = nil
   self.selected, self.offset, self.message, self.searching, self.busy = nil, 0, nil, {}, nil
-  self.unanswered = nil
+  self.unanswered, self.ownedAsked, self.ownedTries = nil, nil, nil
   self.recorded, self.known, self.asked, self.tries, self.pending, self.emptyTries = {}, {}, {}, {}, {}, nil
   self:dropConfirm()
   if api then
@@ -1291,11 +1329,34 @@ function PostView:renderEditor(row)
   self.durationDrop.refresh()
 end
 
+PostView.OWNED_RETRY = 3 -- seconds between asks for the owned list while a limited item waits on it
+PostView.OWNED_TRIES = 5 -- asks per visit, so a list that never comes doesn't keep the pipe busy
+
+-- Asks the client for the owned auctions list while a limited item waits on it (#364): the character
+-- tracker asks on opening, but the auction house can drop that answer when another message is out.
+-- Never while a message is out, and at most once per OWNED_RETRY.
+function PostView:askOwned(rows)
+  local waiting
+  for _, row in ipairs(rows) do
+    if row.skipped == "waiting" then waiting = true end
+  end
+  local ah, t = self.env.C_AuctionHouse, self:now()
+  if not (waiting and ah and ah.QueryOwnedAuctions) then return end
+  if (self.ownedTries or 0) >= PostView.OWNED_TRIES then return end
+  self:later(PostView.OWNED_RETRY, "owned")
+  if self.ownedAsked and t - self.ownedAsked < PostView.OWNED_RETRY then return end
+  local api = self.addon.postingAPI
+  if self.busy or (api and not api:ready()) then return end
+  self.ownedAsked, self.ownedTries = t, (self.ownedTries or 0) + 1
+  pcall(ah.QueryOwnedAuctions, {})
+end
+
 function PostView:render()
   -- The detail panel is shared with the other views: draw only while the Post view is on screen.
   if not (self.panel and self.queue and self.panel:IsShown()) then return end
   local rows = self.queue:rows()
   self.shown = rows
+  self:askOwned(rows)
   if self.wanted and self:takeWanted(rows) then return end
   local done, total = self.queue:progress()
   if not self.unavailable and done < total then self.loading:show(done, total) else self.loading:clear() end

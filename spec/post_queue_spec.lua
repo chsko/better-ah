@@ -135,6 +135,53 @@ describe("PostQueue", function()
     assert.equal(5, q:rows()[1].plan.quantity, "a refused post is taken back")
   end)
 
+  it("counts what the player has listed toward the limit, so a sale makes room again (#364)", function()
+    local settings = ns.Posting.Settings.new({})
+    settings:setProfile("i:1", 20, 2)
+    local listed = 0
+    local q = ns.PostQueue.new({ settings = settings, key = "/1/Horde", marketValue = function() return 1000 end,
+      listed = function(e) assert.equal("i:1", e.item) return listed end })
+    q:setEntries({ { item = "i:1", name = "Apple", have = 60 } })
+    q:setListings("i:1", { { unit = 990, count = 20 } })
+    q:sent("i:1", 20)
+    assert.same({ "skipped", "kept" }, { q:rows()[1].state, q:rows()[1].skipped }, "the owned list lags the post")
+    listed = 20
+    q:ownedRefreshed()
+    assert.equal("kept", q:rows()[1].skipped, "the owned list now has all 20")
+    listed = 12 -- 8 sold
+    q:ownedRefreshed()
+    assert.same({ "ready", 8 }, { q:rows()[1].state, q:rows()[1].plan.quantity }, "the 8 sold make room")
+  end)
+
+  it("counts listings left from an earlier visit toward the limit (#364)", function()
+    local settings = ns.Posting.Settings.new({})
+    settings:setProfile("i:1", 20, 2)
+    local q = ns.PostQueue.new({ settings = settings, key = "/1/Horde", marketValue = function() return 1000 end,
+      listed = function() return 15 end })
+    q:setEntries({ { item = "i:1", name = "Apple", have = 60 } })
+    q:setListings("i:1", { { unit = 990, count = 20 } })
+    assert.equal(5, q:rows()[1].plan.quantity)
+  end)
+
+  it("keeps a post counted until the owned list grows by its units (#364)", function()
+    local settings = ns.Posting.Settings.new({})
+    settings:setProfile("i:1", 20, 2)
+    local clock = 0
+    local q = ns.PostQueue.new({ settings = settings, key = "/1/Horde", marketValue = function() return 1000 end,
+      listed = function() return 0 end, now = function() return clock end })
+    q:setEntries({ { item = "i:1", name = "Apple", have = 60 } })
+    q:setListings("i:1", { { unit = 990, count = 20 } })
+    q:sent("i:1", 20)
+    q:ownedRefreshed()
+    assert.equal("kept", q:rows()[1].skipped, "an answer that doesn't hold the post yet")
+    q:sent("i:1", -20) -- refused after all
+    assert.equal(20, q:rows()[1].plan.quantity)
+    q:sent("i:1", 20)
+    clock = 61
+    q:ownedRefreshed()
+    assert.equal(20, q:rows()[1].plan.quantity, "a list that never grows stops holding it after a minute")
+  end)
+
   it("prices in the client's step", function()
     local settings = ns.Posting.Settings.new({ profiles = { ["i:1"] = { limit = 1, duration = 2 } } })
     local q = ns.PostQueue.new({ settings = settings,

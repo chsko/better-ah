@@ -113,12 +113,12 @@ end
 --         defaultDuration = the duration for an item whose profile has none (DEFAULT_DURATION if nil),
 --         stacks = the counts of the item's bag stacks in bag order (a non-commodity posts one per click),
 --         maxStack = the item's stack size or nil (caps a non-commodity post when stacks is nil),
---         posted = units of the item already posted this visit (they count toward the limit), or nil,
+--         posted = units of the item the player already has listed (they count toward the limit), or nil,
 --         step = the smallest price step the client takes, 1 copper (default) or 100 (whole silver),
 --         own = the player's own auctions of the item, { unit, quantity } each (see markOwn), or nil }
 -- Returns a plan, one of
 --   { action = "skip", reason = why, price, floor }      stays in the bags, where why is
---     "none-left", "limit" (this visit already posted the profile's limit), "no-floor" (no market value
+--     "none-left", "limit" (the profile's limit is already listed), "no-floor" (no market value
 --     and no own floor) or "below-floor"
 --   { action = "post", price, floor, undercut, matched, quantity, posts, remainder, duration, limit }
 -- price is per unit. Posting makes posts auctions of quantity units each (the last of a non-commodity

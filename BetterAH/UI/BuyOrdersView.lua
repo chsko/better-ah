@@ -7,12 +7,15 @@ ns = ns or {}
 local BuyOrdersView = {}
 BuyOrdersView.__index = BuyOrdersView
 
--- Item takes the change as the pane is dragged (flex 2); the rest fit beside the narrowest list (420).
+-- Item takes the change as the pane is dragged (flex 2); the rest fit beside the narrowest list (420), 4 apart,
+-- each wide enough for its heading on one line.
 BuyOrdersView.COLUMNS = {
-  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 50 }, { "Bought", 244, 50 },
-  { "Spent", 298, 84 }, { "Cheapest", 386, 52 }, { "Status", 442, 76 },
+  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 60 }, { "Bought", 254, 50 },
+  { "Spent", 308, 84 }, { "Cheapest", 396, 60 }, { "Status", 460, 58 },
 }
-BuyOrdersView.TOP_ROWS = 28 -- the button row above the list
+-- The button row above the list; the column headings sit 32 below this, just under the buttons, with no status
+-- line between (the status sits beside Start).
+BuyOrdersView.TOP_ROWS = 4
 BuyOrdersView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 BuyOrdersView.COLORS = { dim = "ff9d9d9d", ready = "ff1eff00", filled = "ffffd100", bad = "ffff4040",
   hint = "ffffcc33" }
@@ -150,7 +153,7 @@ function BuyOrdersView:build(f, x, y, width, height)
   end
 
   local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -BuyOrdersView.TOP_ROWS - 40)
+  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -BuyOrdersView.TOP_ROWS - 62) -- below the column headings
   empty:SetWidth(width - 40)
   empty:SetJustifyH("LEFT")
   empty:SetText("No buy orders yet. Press New order to buy an item up to a max price each.")

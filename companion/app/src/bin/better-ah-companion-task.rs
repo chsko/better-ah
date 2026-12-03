@@ -20,15 +20,21 @@ fn main() -> ExitCode {
         Some("sync") => &args[1..],
         _ => &args[..],
     };
-    let result =
-        sync::parse_sync_args(rest).and_then(|a| sync::sync(&sync::Http, &a.url, &a.target));
-    let line = match &result {
-        Ok(sync::Outcome::Written(n)) => format!("updated {} ({n} bytes)", sync::FILE_NAME),
-        Ok(sync::Outcome::Unchanged) => "unchanged".to_string(),
-        Err(e) => format!("error: {e}"),
+    let results = match sync::parse_sync_args(rest) {
+        Ok(a) => sync::sync_all(&sync::Http, &a.url, &a.target),
+        Err(e) => vec![("arguments", Err(e))],
     };
-    log(&line);
-    if result.is_ok() {
+    for (name, result) in &results {
+        let line = match result {
+            Ok(sync::Outcome::Written(n)) => format!("updated {name} ({n} bytes)"),
+            Ok(sync::Outcome::Unchanged) => format!("{name} unchanged"),
+            Err(e) => format!("error: {name}: {e}"),
+        };
+        log(&line);
+    }
+    // The run counts as failed only when the sell times file failed: price history is extra,
+    // and an error there (say before Pages has the file) is in the log.
+    if results.first().is_some_and(|(_, r)| r.is_ok()) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

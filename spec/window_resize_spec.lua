@@ -4,8 +4,9 @@ local fake = require("spec.fake_client")
 local W = 1060
 
 -- The files that need the real client at load time.
--- SellTimes.lua is the optional data file the companion app downloads (#220).
-local CLIENT_ONLY = { ["Core/Init.lua"] = true, ["Core/Commands.lua"] = true, ["SellTimes.lua"] = true }
+-- SellTimes.lua and PriceHistory.lua are the optional data files the companion app downloads (#220, #332).
+local CLIENT_ONLY = { ["Core/Init.lua"] = true, ["Core/Commands.lua"] = true, ["SellTimes.lua"] = true,
+  ["PriceHistory.lua"] = true }
 
 -- Loads every addon file the .toc lists (but those), so this spec keeps up with
 -- new views, and installs the game adapters on the fake client.

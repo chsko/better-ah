@@ -4,6 +4,7 @@
 //! The `better-ah-companion` binary wraps it with HTTP and files.
 
 pub mod export;
+pub mod history;
 pub mod infer;
 pub mod rank;
 pub mod snapshot;

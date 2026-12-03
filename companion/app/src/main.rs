@@ -38,12 +38,17 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("collect") => Collect::from_args(&args[1..]).and_then(|c| c.run()),
         Some("sync") => sync::parse_sync_args(&args[1..]).and_then(|a| {
-            let out = sync::sync(&sync::Http, &a.url, &a.target)?;
-            match out {
-                sync::Outcome::Written(n) => println!("updated {} ({n} bytes)", a.target.join(sync::FILE_NAME).display()),
-                sync::Outcome::Unchanged => println!("{} is up to date", a.target.join(sync::FILE_NAME).display()),
+            // Only a sell times failure fails the run; a price history error is reported.
+            let mut result = Ok(());
+            for (i, (name, out)) in sync::sync_all(&sync::Http, &a.url, &a.target).into_iter().enumerate() {
+                match out {
+                    Ok(sync::Outcome::Written(n)) => println!("updated {} ({n} bytes)", a.target.join(name).display()),
+                    Ok(sync::Outcome::Unchanged) => println!("{} is up to date", a.target.join(name).display()),
+                    Err(e) if i == 0 => result = Err(format!("{name}: {e}")),
+                    Err(e) => eprintln!("warning: {name}: {e}"),
+                }
             }
-            Ok(())
+            result
         }),
         Some("install") => sync::parse_sync_args(&args[1..]).and_then(|a| {
             install::install(&a.url, &a.target)?;
@@ -72,7 +77,7 @@ const USAGE: &str =
        better-ah-companion install [--target <BetterAH folder>] [--url <data file url>]
        better-ah-companion uninstall
 
-sync copies the sell times data file into the BetterAH folder (default
+sync copies the sell times and price history data files into the BetterAH folder (default
 %USERPROFILE%\\better-ah\\BetterAH). install copies the app to
 %LOCALAPPDATA%\\better-ah-companion and adds a scheduled task that syncs hourly and at logon.
 
@@ -188,10 +193,14 @@ impl Collect {
         let lua = lua_data(&stats, now, &self.market);
         fs::write(self.out.join("SellTimes.lua"), &lua)
             .map_err(|e| format!("SellTimes.lua: {e}"))?;
+        let history = bah_core::history::lua_data(&stats, now, &self.market);
+        fs::write(self.out.join("PriceHistory.lua"), &history)
+            .map_err(|e| format!("PriceHistory.lua: {e}"))?;
         println!(
-            "page items={} bytes={page_bytes} addon file bytes={}",
+            "page items={} bytes={page_bytes} addon file bytes={} price history bytes={}",
             files.len() - 1,
-            lua.len()
+            lua.len(),
+            history.len()
         );
         fs::write(self.out.join("index.html"), INDEX_HTML).map_err(|e| format!("index: {e}"))?;
         fs::write(self.out.join(".nojekyll"), "").map_err(|e| format!(".nojekyll: {e}"))?;

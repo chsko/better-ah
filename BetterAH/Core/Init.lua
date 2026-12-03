@@ -29,6 +29,11 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.ledger = ns.Ledger.new(BetterAHDB.ledger)
       BetterAHDB.ledger = ns.ledger.store
     end
+    -- Investments (#307), account-wide. Investments.new starts a broken store over.
+    if ns.Investments then
+      ns.investments = ns.Investments.new(BetterAHDB.investments)
+      BetterAHDB.investments = ns.investments.store
+    end
     BetterAHDB.tooltip = BetterAHDB.tooltip or {}
     ns.tooltipSettings = BetterAHDB.tooltip
     BetterAHDB.disenchant = BetterAHDB.disenchant or {}

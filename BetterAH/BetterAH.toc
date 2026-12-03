@@ -39,6 +39,7 @@ Core/Purchases.lua
 Core/SnipeProfit.lua
 Core/DisenchantTracker.lua
 Core/Ledger.lua
+Core/Investments.lua
 Core/Mailbox.lua
 Core/MailCollect.lua
 Core/MailSend.lua
@@ -74,6 +75,7 @@ UI/BrowseView.lua
 UI/MyAuctionsView.lua
 UI/MyBidsView.lua
 UI/LedgerView.lua
+UI/InvestmentsView.lua
 UI/Divider.lua
 UI/WindowResize.lua
 UI/Window.lua

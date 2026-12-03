@@ -2,6 +2,8 @@ local helper = require("spec.helper")
 
 describe("PriceHistory (#333)", function()
   local ns = helper.load("BetterAH/Core/MarketValue.lua")
+  helper.load("BetterAH/Core/Money.lua", ns)
+  helper.load("BetterAH/Core/Time.lua", ns)
   helper.load("BetterAH/Core/PriceHistory.lua", ns)
   local PriceHistory = ns.PriceHistory
   local DAY, H = 86400, 3600
@@ -328,6 +330,53 @@ describe("PriceHistory (#333)", function()
       assert.equal(1, PriceHistory.nearest(l, 0.3).low)
       assert.equal(2, PriceHistory.nearest(l, 0.7).low)
       assert.is_nil(PriceHistory.nearest(nil, 0.5))
+    end)
+  end)
+
+  describe("words", function()
+    local function when(p) return "day " .. p.slot end
+    local companion = { source = "companion", range = 30, start = 1, slots = 3, generated = 1000, points = {
+      { slot = 1, low = 10000, supply = 4, sold = 20 }, { slot = 2, low = 8000, supply = 6, sold = 10 },
+      { slot = 3, low = 12000, supply = 8, sold = 0 } } }
+
+    it("sums up the companion's range for the detail pane", function()
+      local title, lines = PriceHistory.detail(companion, PriceHistory.summary(companion), when)
+      assert.equal("Last 30 days", title)
+      assert.same({
+        "Lowest price now: 1g 20s 0c",
+        "Cheapest: 80s 0c (day 2)",
+        "Dearest: 1g 20s 0c (day 3)",
+        "Change: +20%",
+        "Sold a day: about 10 (estimate)",
+        "Listed now: 8 (usually 6)",
+      }, lines)
+    end)
+
+    it("words own scans as market values", function()
+      local scans = { source = "scans", range = 7, start = 1, slots = 7, generated = 0, points = {
+        { slot = 3, low = 500 } } }
+      local _, lines = PriceHistory.detail(scans, PriceHistory.summary(scans), when)
+      assert.same({ "Market value now: not scanned today (5s 0c, day 3)", "Lowest: 5s 0c (day 3)",
+        "Highest: 5s 0c (day 3)" }, lines)
+      assert.equal("From your own scans: each day's market value. Latest scan: yesterday.",
+        PriceHistory.sourceText(scans, "Horde Normal", 86400 + 10))
+    end)
+
+    it("says where the data comes from and when it was updated", function()
+      assert.equal("Horde Normal, from the companion app: one point per day. Updated 5 min ago.",
+        PriceHistory.sourceText(companion, "Horde Normal", 1300))
+      local _, lines = PriceHistory.detail({ range = 7, points = {} }, {}, when)
+      assert.same({ "No price history for this item yet." }, lines)
+      assert.truthy(PriceHistory.sourceText({ points = {} }, "x", 0):find("Scan the auction house", 1, true))
+    end)
+
+    it("gives a hover tip per point", function()
+      local title, lines = PriceHistory.tip({ slot = 2, low = 8000, mv = 9000, supply = 6, sold = 10 }, companion,
+        when)
+      assert.equal("day 2", title)
+      assert.same({ "Lowest price: 80s 0c", "Market value: 90s 0c", "Listed: 6   Sold: 10" }, lines)
+      local _, notListed = PriceHistory.tip({ slot = 2, supply = 0, sold = 3 }, companion, when)
+      assert.equal("Lowest price: not listed", notListed[1])
     end)
   end)
 end)

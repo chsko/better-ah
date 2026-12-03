@@ -16,7 +16,11 @@ ItemView.ITEM_COLUMNS = {
 ItemView.COMMODITY_COLUMNS = {
   { "Price each", 4, 100 }, { "Available", 108, 80 }, { "Running total", 192, 180 }, { "Of market", 380, 70 },
 }
-ItemView.LIST_TOP = -26 -- the lists sit under the top line (back, name, market value, refresh)
+ItemView.TABS_TOP = -26 -- the Auctions / Price history tabs (#334) sit under the top line
+ItemView.LIST_TOP = -50 -- the lists sit under the tabs
+ItemView.LIST_ROWS = 13
+ItemView.TABS = { { "auctions", "Auctions" }, { "history", "Price history" } }
+ItemView.RANGES = { 7, 30 }
 ItemView.GOLD, ItemView.GREY = { 1, 0.82, 0 }, { 0.6, 0.6, 0.6 }
 
 local function money(v) return v and ns.Money.format(v) or "-" end
@@ -88,12 +92,16 @@ function ItemView:build(parent, width, height)
     local frame = env.CreateFrame("Frame", nil, panel)
     frame:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, ItemView.LIST_TOP)
     frame:SetSize(width, height + ItemView.LIST_TOP)
-    local rows = w:buildRows(frame, columns, onClick, function(offset) self.offset = offset; self:render() end)
+    -- 13 rows, not 14: the tabs push the list down, and a 14th row would run into the status line.
+    local rows = w:buildRows(frame, columns, onClick, function(offset) self.offset = offset; self:render() end,
+      nil, ItemView.LIST_ROWS)
     frame:Hide()
     return frame, rows
   end
   self.itemList, self.itemRows = list(ItemView.ITEM_COLUMNS, function(i) self:selectAuction(i) end)
   self.commodityList, self.commodityRows = list(ItemView.COMMODITY_COLUMNS, function(i) self:takeTo(i) end)
+  self:buildTabs(panel)
+  self:buildHistory(panel, width, height)
 
   local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 4, 4)
@@ -132,6 +140,8 @@ function ItemView:layoutPanes(listWidth, detailWidth)
     part[1]:SetWidth(listWidth)
     ns.Window.layoutRows(part[2], part[1], ns.Window.fitColumns(part[3], listWidth, true, part[4]), listWidth)
   end
+  self.history:SetWidth(listWidth)
+  self.chart:setSize(listWidth, self.chart.height)
   self.status:SetWidth(listWidth - 8)
   -- With the spinner showing, the status line starts right of it: Loading places it.
   if self.loading and self.loading.at then
@@ -516,11 +526,17 @@ function ItemView:render()
   if api and row.quality then self.nameText:SetTextColor(api:qualityColor(row.quality))
   else self.nameText:SetTextColor(1, 0.82, 0) end
   self.valueText:SetText("Market value " .. money(row.value) .. (commodity and " each" or ""))
-  self.itemList:SetShown(self.list ~= nil and not commodity)
-  self.commodityList:SetShown(commodity == true)
-  if self.loadJob then self.loading:spin() else self.loading:clear() end
-  self.status:SetText(self:statusText())
+  local history = self:tab() == "history"
+  self.itemList:SetShown(self.list ~= nil and not commodity and not history)
+  self.commodityList:SetShown(commodity == true and not history)
+  self.history:SetShown(history)
+  for id, b in pairs(self.tabButtons) do
+    if id == self:tab() then b:LockHighlight() else b:UnlockHighlight() end
+  end
+  if self.loadJob and not history then self.loading:spin() else self.loading:clear() end
+  self.status:SetText(history and "" or self:statusText())
   if commodity then self:renderLadder() elseif self.list then self:renderAuctions() end
+  if history then self:renderHistory() end
   self:renderDetail()
 end
 
@@ -579,8 +595,26 @@ function ItemView:renderLadder()
   end
 end
 
--- The detail panel: what is selected, and the controls to buy it.
+-- The detail panel: what is selected, and the controls to buy it. On the Price history tab the range's
+-- numbers go above that, so the buy controls still make sense.
 function ItemView:renderDetail()
+  self:renderBuyDetail()
+  local h = self.historyDetail
+  if not (h and self:tab() == "history") then return end
+  local w = self.window
+  local lines = {}
+  for i, line in ipairs(h.lines) do lines[i] = line end
+  local buyTitle, buyBody = w.detailTitle:GetText(), w.detailBody:GetText()
+  if buyTitle and buyTitle ~= "" then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "|cffffd100" .. buyTitle .. "|r"
+  end
+  if buyBody and buyBody ~= "" then lines[#lines + 1] = buyBody end
+  w.detailTitle:SetText(h.title)
+  w.detailBody:SetText(table.concat(lines, "\n"))
+end
+
+function ItemView:renderBuyDetail()
   local w, api = self.window, self:api()
   local commodity = self.list and self.list.commodity
   showAll(self.itemControls, self.list ~= nil and not commodity)
@@ -652,6 +686,146 @@ function ItemView:renderCommodityDetail(have)
     end
     c.confirm:SetText("Buy for " .. money(q.total))
   end
+end
+
+-- The Auctions / Price history tabs (#334) under the top line.
+function ItemView:buildTabs(panel)
+  local env = self.env
+  self.tabButtons = {}
+  local x = 0
+  for _, t in ipairs(ItemView.TABS) do
+    local b = button(env, panel, t[2], t[1] == "history" and 100 or 80)
+    b:SetHeight(20)
+    b:SetPoint("TOPLEFT", panel, "TOPLEFT", x, ItemView.TABS_TOP)
+    b:SetScript("OnClick", function() self:setTab(t[1]) end)
+    x = x + (t[1] == "history" and 100 or 80) + 4
+    self.tabButtons[t[1]] = b
+  end
+  ns.Window.tooltip(env, self.tabButtons.history, "Price history",
+    "How this item's price and the number listed moved over the last 7 or 30 days.")
+end
+
+-- The price history page: legend and range buttons, the chart, and (in the status line) the source.
+function ItemView:buildHistory(panel, width, height)
+  local env = self.env
+  local f = env.CreateFrame("Frame", nil, panel)
+  f:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, ItemView.LIST_TOP)
+  f:SetSize(width, height + ItemView.LIST_TOP)
+  f:Hide()
+  self.history = f
+  local legend = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  legend:SetPoint("TOPLEFT", f, "TOPLEFT", 2, -4)
+  legend:SetJustifyH("LEFT")
+  self.legend = legend
+  self.rangeButtons = {}
+  for i, days in ipairs(ItemView.RANGES) do
+    local b = button(env, f, days .. " days", 62)
+    b:SetHeight(18)
+    b:SetPoint("TOPRIGHT", f, "TOPRIGHT", -(#ItemView.RANGES - i) * 64, 0)
+    b:SetScript("OnClick", function() self:setRange(days) end)
+    ns.Window.tooltip(env, b, "Last " .. days .. " days", days == 7
+      and "One point per hour from the companion app, one per day from your own scans."
+      or "One point per day.")
+    self.rangeButtons[days] = b
+  end
+  -- Room for the legend above and the status line (the source) below.
+  self.chart = ns.PriceChart.new(env, f, width, height + ItemView.LIST_TOP - 22 - 20)
+  self.chart.frame:SetPoint("TOPLEFT", f, "TOPLEFT", 0, -22)
+end
+
+-- The legend for where the points come from: own scans have one market value a day and no supply.
+function ItemView.legendText(source)
+  if source == "scans" then
+    return "|cffffd100Market value that day|r   |cff80b3ffSmoothed market value|r"
+  elseif source == "companion" then
+    return "|cffffd100Lowest price|r   |cff80b3ffMarket value|r   |cff9c7c55Units listed|r"
+  end
+  return ""
+end
+
+-- The tab showing, kept in BetterAHDB.browse so it stays while clicking through items.
+function ItemView:tab()
+  local s = self.addon.browseSettings
+  local v = s and s.itemTab or self.tabChoice
+  return v == "history" and "history" or "auctions"
+end
+
+function ItemView:setTab(id)
+  local s = self.addon.browseSettings
+  if s then s.itemTab = id end
+  self.tabChoice = id
+  if self.chart then self.chart:leave() end
+  self:render()
+end
+
+function ItemView:range()
+  local s = self.addon.browseSettings
+  local r = s and s.historyRange or self.rangeChoice
+  return r == 7 and 7 or 30
+end
+
+function ItemView:setRange(days)
+  local s = self.addon.browseSettings
+  if s then s.historyRange = days end
+  self.rangeChoice = days
+  self:render()
+end
+
+-- Local time minus UTC in seconds at time t, from the client's date(); 0 without it.
+function ItemView:localOffset(t)
+  local date = self.env.date
+  if type(date) ~= "function" then return 0 end
+  local ok, l, u = pcall(function() return date("*t", t), date("!*t", t) end)
+  if not ok or type(l) ~= "table" or type(u) ~= "table" then return 0 end
+  local days = (l.yday or 0) - (u.yday or 0)
+  if days > 1 then days = -1 elseif days < -1 then days = 1 end
+  return ((days * 24 + (l.hour or 0) - (u.hour or 0)) * 60 + (l.min or 0) - (u.min or 0)) * 60
+end
+
+-- "1 Dec" for a daily point (t is midnight UTC of its day, so it is named in UTC), "Tue 1 Dec 14:00"
+-- local for an hourly one. Only the day loses its leading zero, not the hour.
+function ItemView:when(t, hourly, short)
+  local date = self.env.date
+  if type(date) ~= "function" then return tostring(math.floor(t / 86400)) end
+  if hourly then
+    local text = date(short and "%a %d" or "%a %d %b %H:00", t)
+    return (text:gsub("^(%a+) 0", "%1 "))
+  end
+  local text = date(short and "!%d %b" or "!%a %d %b", t)
+  return (text:gsub("^0", ""):gsub("^(%a+) 0", "%1 "))
+end
+
+-- The series for the open item, worked out from the companion's file or own scans.
+function ItemView:historySeries()
+  local row, addon = self.row, self.addon
+  local key = self.window:market()
+  local prices = addon.prices
+  local id = row and row.itemID
+  return ns.PriceHistory.series({
+    data = addon.PriceHistoryData or ns.PriceHistoryData,
+    id = id,
+    market = key,
+    history = prices and key and id and prices:history(key, "i:" .. id) or {},
+  }, self:range(), self:now()), key
+end
+
+function ItemView:renderHistory()
+  local series, key = self:historySeries()
+  local now = self:now()
+  for days, b in pairs(self.rangeButtons) do
+    if days == series.range then b:LockHighlight() else b:UnlockHighlight() end
+  end
+  self.legend:SetText(ItemView.legendText(series.source))
+  local layout = ns.PriceHistory.layout(series, function(t) return self:localOffset(t) end)
+  local function when(p) return self:when(p.t, series.hourly) end
+  self.chart:draw(layout, "No price history for this item yet.",
+    function(t) return self:when(t, series.hourly, true) end,
+    function(p) return ns.PriceHistory.tip(p, series, when) end)
+  local name = ns.SellTimes and ns.SellTimes.marketName(key) or ns.MarketKey.describe(key)
+  self.status:SetText(ns.PriceHistory.sourceText(series, name, now))
+  -- The range's numbers, which renderDetail puts above the buy part of the detail panel.
+  local title, lines = ns.PriceHistory.detail(series, ns.PriceHistory.summary(series), when)
+  self.historyDetail = { title = title, lines = lines }
 end
 
 ns.BrowseItemView = ItemView

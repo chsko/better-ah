@@ -10,7 +10,8 @@ local function setup(opts)
   helper.load("BetterAH/Core/Buying.lua", ns)
   local core = { "Money", "Time", "MarketKey", "MarketValue", "Disenchant", "ValueHistory", "Targets", "Sniper",
     "PriceDB", "CharacterRecords", "MatFloors", "EssenceSwap", "Posting", "PostQueue", "SelfTest", "Probes",
-    "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments", "BuyOrders" }
+    "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments", "BuyOrders",
+    "PriceHistory" }
   for _, file in ipairs(core) do
     helper.load("BetterAH/Core/" .. file .. ".lua", ns)
   end
@@ -27,6 +28,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/DisenchantView.lua", ns)
   helper.load("BetterAH/UI/SettingsView.lua", ns)
   helper.load("BetterAH/Game/BrowseAPI.lua", ns)
+  helper.load("BetterAH/UI/PriceChart.lua", ns)
   helper.load("BetterAH/UI/BrowseItemView.lua", ns)
   helper.load("BetterAH/UI/BrowseHistory.lua", ns)
   helper.load("BetterAH/UI/BrowseFilterBar.lua", ns)
@@ -3656,6 +3658,110 @@ describe("Browse item page", function()
     w.model.mode = "better"
     w:select("prices")
     assert.is_false(item.commodityControls.buy:IsShown())
+  end)
+
+  describe("Price history tab (#334)", function()
+    local function history(env, w, ns)
+      local hour = math.floor(env.now / 3600)
+      ns.PriceHistoryData = { version = 1, generated = env.now, market = w:market(),
+        day0 = math.floor(env.now / 86400) - 29, days = 30, hour0 = hour - 167, hours = 168,
+        -- item 10: listed the last 3 hours at 12s 50c, 12s 50c, then 13s, 10 then 8 units; a day point
+        -- 2 days ago
+        items = { [10] = { string.rep(";", 27) .. "yq,a,3;;;", "4l~yq,a;,8,2;104;" } } }
+    end
+
+    it("switches between auctions and price history and keeps the choice", function()
+      local env, w, ns, view = setupItem()
+      history(env, w, ns)
+      local item = open(view, env, "Battleforge Shoulderpads")
+      assert.is_true(item.itemList:IsShown())
+      assert.is_false(item.history:IsShown())
+      item.tabButtons.history:Click()
+      assert.is_false(item.itemList:IsShown())
+      assert.is_true(item.history:IsShown())
+      assert.equal("history", ns.browseSettings.itemTab)
+      assert.is_true(item.itemControls.buy:IsShown(), "the buy controls stay")
+      item.backButton:Click()
+      item = open(view, env, "Strange Dust")
+      assert.is_true(item.history:IsShown(), "the tab stays while clicking through items")
+      assert.is_false(item.commodityList:IsShown())
+      item.tabButtons.auctions:Click()
+      assert.is_true(item.commodityList:IsShown())
+      assert.equal("auctions", ns.browseSettings.itemTab)
+    end)
+
+    it("charts the companion's data and sums it up beside the chart", function()
+      local env, w, ns, view = setupItem()
+      history(env, w, ns)
+      ns.browseSettings.itemTab = "history"
+      local item = open(view, env, "Battleforge Shoulderpads")
+      assert.equal("Last 30 days", w.detailTitle:GetText())
+      local body = w.detailBody:GetText()
+      assert.truthy(body:find("Lowest price now: not listed", 1, true), body)
+      assert.truthy(body:find("Sold a day: about 1 (estimate)", 1, true), body)
+      assert.truthy(item.status:GetText():find("from the companion app: one point per day", 1, true))
+      assert.truthy(body:find("Select an auction", 1, true), "what the Auctions tab says stays below")
+      item.rangeButtons[7]:Click()
+      assert.equal(7, ns.browseSettings.historyRange)
+      assert.equal("Last 7 days", w.detailTitle:GetText())
+      body = w.detailBody:GetText()
+      assert.truthy(body:find("Lowest price now: 13s 0c", 1, true), body)
+      assert.truthy(body:find("Listed now: 8 (usually 9)", 1, true), body)
+      assert.truthy(item.status:GetText():find("one point per hour", 1, true))
+      assert.equal("", item.chart.empty:GetText())
+    end)
+
+    it("falls back to own scans, and says so when there is nothing", function()
+      local env, w, ns, view = setupItem()
+      ns.browseSettings.itemTab = "history"
+      local item = open(view, env, "Battleforge Shoulderpads")
+      assert.equal("No price history for this item yet.", item.chart.empty:GetText())
+      assert.truthy(item.status:GetText():find("Scan the auction house", 1, true))
+      ns.prices:recordPoints(w:market(), env.now, { ["i:10"] = { value = 1500 } }, "import")
+      item:render()
+      assert.equal("", item.chart.empty:GetText())
+      assert.truthy(w.detailBody:GetText():find("Market value now: 15s 0c", 1, true), w.detailBody:GetText())
+      assert.truthy(item.status:GetText():find("From your own scans", 1, true))
+      assert.truthy(item.legend:GetText():find("Smoothed market value", 1, true), "own scans have no supply")
+    end)
+
+    it("keeps the range's numbers while a bid is typed", function()
+      local env, w, ns, view = setupItem()
+      history(env, w, ns)
+      ns.browseSettings.itemTab = "history"
+      local item = open(view, env, "Battleforge Shoulderpads")
+      assert.truthy(item.legend:GetText():find("Units listed", 1, true))
+      local box = item.itemControls.boxes[1]
+      box:SetText("5")
+      box:GetScript("OnTextChanged")(box)
+      assert.equal("Last 30 days", w.detailTitle:GetText())
+    end)
+
+    it("redraws the chart when the pane divider moves", function()
+      local env, w, ns, view = setupItem()
+      history(env, w, ns)
+      ns.browseSettings.itemTab = "history"
+      local item = open(view, env, "Battleforge Shoulderpads")
+      local layout = item.chart.layout
+      item:layoutPanes(400, 300)
+      assert.equal(400, item.chart.width)
+      assert.equal(layout, item.chart.layout)
+      assert.equal(layout, item.chart.drawn[1])
+    end)
+
+    it("names a day point by its UTC day, an hour point in local time", function()
+      local ns_view = select(3, setupItem()).BrowseItemView
+      local item = { env = { date = function(fmt, t)
+        -- a player at UTC-6: local time is 6 hours behind
+        if fmt:sub(1, 1) == "!" then return os.date(fmt, t) end
+        return os.date("!" .. fmt, t - 6 * 3600)
+      end } }
+      local t = 1764547200 -- 1 Dec 2025 00:00 UTC
+      assert.equal("Mon 1 Dec", ns_view.when(item, t, false))
+      assert.equal("1 Dec", ns_view.when(item, t, false, true))
+      assert.equal("Sun 30 Nov 18:00", ns_view.when(item, t, true))
+      assert.equal("Mon 1 Dec 09:00", ns_view.when(item, t + 15 * 3600, true))
+    end)
   end)
 end)
 

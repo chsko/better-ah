@@ -896,11 +896,11 @@ describe("Window", function()
       assert.equal(1, w.altsRows.scrollBar:GetScrollPercentage())
       w.altsRows.scrollBar:drag(0)
       assert.equal("Item 01", altRow(w, 1)[1], "dragging the bar to the top")
-      assert.equal("20 items across 1 character. Bank not read yet for Me-1: open it once to include it.",
+      assert.equal("26 items across 1 character. Bank not read yet for Me-1: open it once to include it.",
         w.altsStatus:GetText())
       ns.characters:setPlace("Me-1", "bank", {}, 2)
       w:renderAlts()
-      assert.equal("20 items across 1 character.", w.altsStatus:GetText())
+      assert.equal("26 items across 1 character.", w.altsStatus:GetText())
     end)
 
     it("updates while open when the bags change", function()

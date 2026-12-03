@@ -2,6 +2,7 @@ local helper = require("spec.helper")
 local fake = require("spec.fake_client")
 -- The window's width at 1x (Window.WIDTH).
 local W = 1060
+local H = 578 -- the window's height at 1x (#359)
 
 -- The files that need the real client at load time.
 -- SellTimes.lua and PriceHistory.lua are the optional data files the companion app downloads (#220, #332).
@@ -44,7 +45,7 @@ local function dragGrip(env, w, x, y)
   local grip = w.resize.grip
   local f = env.BetterAHFrame
   local left, top = corner(f)
-  moveTo(env, left + W * f:GetScale(), top - 470 * f:GetScale())
+  moveTo(env, left + W * f:GetScale(), top - H * f:GetScale())
   grip.scripts.OnMouseDown(grip, "LeftButton")
   moveTo(env, x, y)
   grip.scripts.OnUpdate(grip, 0)
@@ -73,14 +74,14 @@ describe("Window resize grip", function()
   it("scales the window while dragging, keeping its top-left corner, and saves the scale", function()
     local env, w, ns = setup()
     local f = env.BetterAHFrame
-    local grip = dragGrip(env, w, 16 + W * 1.2, 652 - 470 * 1.2)
-    assert.near(1.2, f:GetScale(), 1e-9)
+    local grip = dragGrip(env, w, 16 + W * 1.1, 652 - H * 1.1)
+    assert.near(1.1, f:GetScale(), 1e-9)
     local left, top = corner(f)
     assert.near(16, left, 1e-9)
     assert.near(652, top, 1e-9)
     assert.is_nil(ns.db.window.scale, "saved when the drag ends")
     grip.scripts.OnMouseUp(grip, "LeftButton")
-    assert.near(1.2, ns.db.window.scale, 1e-9)
+    assert.near(1.1, ns.db.window.scale, 1e-9)
     assert.is_nil(grip.scripts.OnUpdate, "the drag stops")
   end)
 
@@ -100,7 +101,7 @@ describe("Window resize grip", function()
 
   it("ends the drag when the window hides", function()
     local env, w, ns = setup()
-    local grip = dragGrip(env, w, 16 + W * 0.8, 652 - 470 * 0.8)
+    local grip = dragGrip(env, w, 16 + W * 0.8, 652 - H * 0.8)
     grip.scripts.OnHide(grip)
     assert.is_nil(grip.scripts.OnUpdate)
     assert.near(0.8, ns.db.window.scale, 1e-9)
@@ -243,7 +244,7 @@ describe("Window resize grip", function()
     local env, w = setup()
     local f = env.BetterAHFrame
     f:SetPoint("TOPLEFT", env.UIParent, "BOTTOMLEFT", 300, 700)
-    dragGrip(env, w, 300 + W * 0.9, 700 - 470 * 0.9)
+    dragGrip(env, w, 300 + W * 0.9, 700 - H * 0.9)
     assert.near(0.9, f:GetScale(), 1e-9)
     local left, top = corner(f)
     assert.near(300, left, 1e-9)
@@ -252,9 +253,9 @@ describe("Window resize grip", function()
 
   it("ends the drag when the button came up unheard", function()
     local env, w, ns = setup()
-    local grip = dragGrip(env, w, 16 + W * 0.8, 652 - 470 * 0.8)
+    local grip = dragGrip(env, w, 16 + W * 0.8, 652 - H * 0.8)
     env.mouseDown = false
-    moveTo(env, 16 + W * 1.25, 652 - 470 * 1.25)
+    moveTo(env, 16 + W * 1.25, 652 - H * 1.25)
     grip.scripts.OnUpdate(grip, 0)
     assert.is_nil(grip.scripts.OnUpdate)
     assert.near(0.8, env.BetterAHFrame:GetScale(), 1e-9)
@@ -266,7 +267,7 @@ describe("Window resize grip", function()
     local shown = 0
     env.GameTooltip = { SetOwner = function() end, SetText = function() end, AddLine = function() end,
       Show = function() shown = shown + 1 end, Hide = function() end }
-    local grip = dragGrip(env, w, 16 + W * 0.8, 652 - 470 * 0.8)
+    local grip = dragGrip(env, w, 16 + W * 0.8, 652 - H * 0.8)
     grip.scripts.OnMouseUp(grip, "RightButton")
     assert.is_function(grip.scripts.OnUpdate)
     grip.scripts.OnEnter(grip)

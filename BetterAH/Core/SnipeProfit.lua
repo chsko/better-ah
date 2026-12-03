@@ -137,29 +137,10 @@ local function pool(id)
   return id, 1
 end
 
--- What each target earned, for greens bought at or after from. sales: Ledger entries (only k = "sale" ones
--- count: c = sold for, cut = the AH cut, n units, item or name). valueOf(matID): copper one unit brings
--- when sold now (after the cut), or nil when unknown.
---
--- Each mat's sales go to its disenchanted units first in, first out: the units of the oldest disenchant
--- first, and only units disenchanted before the sale. A sale's units beyond those are not ours (farmed or
--- bought mats). This runs over every green kept, so a period's greens get the sales their own mats made.
--- A sale's time is when its gold was taken from the mail (all the Ledger knows), not when it sold, so a
--- mat sold before a disenchant but collected after it can still be credited to it.
--- A lesser essence and its greater are one pool, counted in lesser units (a greater is three), since three
--- lesser combine into a greater and a greater splits into three lesser before they are posted: a greater
--- sale uses up three lesser units each, a lesser sale a third of a greater (#330).
--- owned(matID), when given, is how many of a mat the player's characters own now (bags, bank, auctions),
--- or nil when unknown. Units left beyond what is owned of their pool were used (enchanting, crafting;
--- #338): the oldest go first, and they count at valueOf like a sale to yourself.
--- Units left are valued with valueOf. A green not disenchanted yet counts as spent and as waiting, at the
--- worth the sniper expected; that worth stays out of the profit (profit = earned + unsold + used - spent).
---
--- Returns { rows = { row, ... } by target name and band, Not sniped last, total = row }, where a row is
--- { name, min, max, targetProfit, other, greens, disenchanted, spent, earned, unsold, used,
---   waiting = { n, worth }, profit, mats = { [matID] = { got, sold, used, held, earned, unsold, usedValue } } }.
-function SnipeProfit:results(from, sales, valueOf, owned)
-  from = tonumber(from) or 0
+-- The disenchanted units per pool after sales and use: { queues = { [pool] = { head, unit, ... } },
+-- units = { [green] = { [matID] = unit } } }, where a unit is { g, id, got, w, left (pool units), used,
+-- earned, t }. See results for how sales and owned match up.
+local function walk(self, sales, owned)
   -- Disenchanted units per pool, oldest disenchant first. left counts pool units (lesser essences).
   local queues = {}
   local done = {}
@@ -167,14 +148,14 @@ function SnipeProfit:results(from, sales, valueOf, owned)
     if g.de then done[#done + 1] = g end
   end
   table.sort(done, function(a, b) return (a.de.t or 0) < (b.de.t or 0) end)
-  local units = {} -- [green][matID] = { got, w, left (pool units), earned, t }
+  local units = {} -- [green][matID] = { g, id, got, w, left (pool units), earned, t }
   for _, g in ipairs(done) do
     units[g] = {}
     for id, n in pairs(g.de.mats or {}) do
       id = tonumber(id)
       if id then
         local key, w = pool(id)
-        local u = { got = n, w = w, left = n * w, used = 0, earned = 0, t = g.de.t or 0 }
+        local u = { g = g, id = id, got = n, w = w, left = n * w, used = 0, earned = 0, t = g.de.t or 0 }
         units[g][id] = u
         queues[key] = queues[key] or { head = 1 }
         table.insert(queues[key], u)
@@ -230,6 +211,34 @@ function SnipeProfit:results(from, sales, valueOf, owned)
       end
     end
   end
+
+  return { queues = queues, units = units }
+end
+
+-- What each target earned, for greens bought at or after from. sales: Ledger entries (only k = "sale" ones
+-- count: c = sold for, cut = the AH cut, n units, item or name). valueOf(matID): copper one unit brings
+-- when sold now (after the cut), or nil when unknown.
+--
+-- Each mat's sales go to its disenchanted units first in, first out: the units of the oldest disenchant
+-- first, and only units disenchanted before the sale. A sale's units beyond those are not ours (farmed or
+-- bought mats). This runs over every green kept, so a period's greens get the sales their own mats made.
+-- A sale's time is when its gold was taken from the mail (all the Ledger knows), not when it sold, so a
+-- mat sold before a disenchant but collected after it can still be credited to it.
+-- A lesser essence and its greater are one pool, counted in lesser units (a greater is three), since three
+-- lesser combine into a greater and a greater splits into three lesser before they are posted: a greater
+-- sale uses up three lesser units each, a lesser sale a third of a greater (#330).
+-- owned(matID), when given, is how many of a mat the player's characters own now (bags, bank, auctions),
+-- or nil when unknown. Units left beyond what is owned of their pool were used (enchanting, crafting;
+-- #338): the oldest go first, and they count at valueOf like a sale to yourself.
+-- Units left are valued with valueOf. A green not disenchanted yet counts as spent and as waiting, at the
+-- worth the sniper expected; that worth stays out of the profit (profit = earned + unsold + used - spent).
+--
+-- Returns { rows = { row, ... } by target name and band, Not sniped last, total = row }, where a row is
+-- { name, min, max, targetProfit, other, greens, disenchanted, spent, earned, unsold, used,
+--   waiting = { n, worth }, profit, mats = { [matID] = { got, sold, used, held, earned, unsold, usedValue } } }.
+function SnipeProfit:results(from, sales, valueOf, owned)
+  from = tonumber(from) or 0
+  local units = walk(self, sales, owned).units
 
   local values = {}
   local function value(id)
@@ -294,6 +303,94 @@ function SnipeProfit:results(from, sales, valueOf, owned)
   end
   total.profit = total.earned + total.unsold + total.used - total.spent
   return { rows = rows, total = total }
+end
+
+-- The target profit a green's copy of its target asks, in copper: a percent of the worth the sniper saw,
+-- or a fixed amount ("2g 5s"). 0 when it can't be read.
+function SnipeProfit.targetProfit(t)
+  if type(t) ~= "table" then return 0 end
+  local text = tostring(t.profit or "")
+  local pct = tonumber(text:match("^%s*([%d%.]+)%s*%%%s*$"))
+  if pct then return math.floor((tonumber(t.worth) or 0) * pct / 100 + 0.5) end
+  return ns.Money and ns.Money.parse(text) or 0
+end
+
+-- The disenchanted units still held, per pool, oldest first (#352): what results matches sales and use
+-- against, kept for outlook. sales and owned as for results.
+function SnipeProfit:held(sales, owned)
+  local queues = walk(self, sales, owned).queues
+  local out = {}
+  for key, q in pairs(queues) do
+    local list = {}
+    for i = q.head, #q do
+      if q[i].left > 0 then list[#list + 1] = q[i] end
+    end
+    out[key] = list
+  end
+  return out
+end
+
+-- A green's price and target profit split over its mats by their value (valueOf(matID), one unit), or by
+-- count when a mat has no value: per pool unit of mat id. Cached on the held list's unit.
+local function costOf(u, valueOf)
+  if u.paidEach then return u.paidEach, u.targetEach end
+  local g, total, count, known = u.g, 0, 0, true
+  for id, n in pairs(g.de.mats or {}) do
+    local v = tonumber(valueOf(tonumber(id)))
+    if not v or v <= 0 then known = false else total = total + v * n end
+    count = count + n
+  end
+  local share
+  if known and total > 0 then
+    share = (tonumber(valueOf(u.id)) or 0) * u.got / total
+  else
+    share = count > 0 and u.got / count or 0
+  end
+  local units = u.got * u.w
+  u.paidEach = units > 0 and (g.c or 0) * share / units or 0
+  u.targetEach = units > 0 and SnipeProfit.targetProfit(g.target) * share / units or 0
+  return u.paidEach, u.targetEach
+end
+
+local CUT = 0.05
+
+-- What posting quantity of mat item at price each earns against the snipe targets that bought them (#352).
+-- held: from SnipeProfit:held. listed: how many of the mat are on the auction house now; they are the
+-- oldest held units, so the post sells the ones after them. valueOf(matID): one unit's market value.
+-- Only units from sniped greens count. Returns nil when none of the post's units came from snipes, else
+-- { quantity, units (from snipes; a fraction when part of a greater essence was), paid, target,
+--   profit (after the 5% cut, on those units), targetPrice (each, the least that makes the target),
+--   status = "target" | "short" | "loss" }.
+function SnipeProfit.outlook(held, item, quantity, price, listed, valueOf)
+  item, quantity, price = tonumber(item), int(quantity), tonumber(price)
+  if not (held and item and price) or quantity <= 0 then return nil end
+  valueOf = valueOf or function() return nil end
+  local key, w = pool(item)
+  local list = held[key]
+  if not list then return nil end
+  local skip, need = math.max(0, int(listed)) * w, quantity * w
+  local sniped, paid, target = 0, 0, 0
+  for _, u in ipairs(list) do
+    if need <= 0 then break end
+    local left = u.left
+    local skipped = math.min(left, skip)
+    skip, left = skip - skipped, left - skipped
+    local take = math.min(left, need)
+    need = need - take
+    if take > 0 and u.g.target then
+      local p, t = costOf(u, valueOf)
+      sniped, paid, target = sniped + take, paid + take * p, target + take * t
+    end
+  end
+  if sniped <= 0 then return nil end
+  -- In the posted item's units, so a part of a greater essence stays a fraction. The cut is on the sale.
+  local units = sniped / w
+  local profit = int(price * units * (1 - CUT) - paid)
+  paid, target = int(paid), int(target)
+  local status = profit >= target and "target" or profit >= 0 and "short" or "loss"
+  local targetPrice = math.ceil((paid + target) / units / (1 - CUT) - 1e-6)
+  return { quantity = quantity, units = units, paid = paid, target = target, profit = profit,
+    targetPrice = targetPrice, status = status }
 end
 
 ns.SnipeProfit = SnipeProfit

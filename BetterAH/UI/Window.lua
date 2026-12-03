@@ -908,8 +908,9 @@ function Window:autoScan()
   -- Not in the middle of something: a running scan, a post or sniping waits for it. A full scan shares
   -- the auction house's query pipe with the snipe checks and buys, so it waits until sniping stops (#96).
   local snipe = self.disenchantView and self.disenchantView.snipe
+  local orders = self.buyOrdersView
   if api.pending or self.materialScan or (self.postView and self.postView.busy) or (snipe and (snipe.buying
-    or snipe.running)) then
+    or snipe.running)) or (orders and orders.running) then
     return self:scheduleAutoScan(ns.AutoScan.BUSY_DELAY)
   end
   self:startScan()
@@ -969,7 +970,8 @@ function Window:scanState()
     askedAt = askedAt, askedBy = askedBy, answeredAt = answeredAt,
     lastScan = key and addon.prices and addon.prices:lastScan(key), failures = self.scanFailures,
     failedAt = self.scanFailedAt, why = self.scanWhy,
-    held = self.disenchantView and self.disenchantView.snipe and self.disenchantView.snipe.running or nil }
+    held = (self.disenchantView and self.disenchantView.snipe and self.disenchantView.snipe.running)
+      or (self.buyOrdersView and self.buyOrdersView.running) or nil }
 end
 
 function Window:renderScanState()
@@ -1321,6 +1323,7 @@ function Window:onEvent(event)
     if self.myAuctionsView then self.myAuctionsView:reset() end
     if self.myBidsView then self.myBidsView:reset() end
     if self.disenchantView then self.disenchantView.snipe:stop("The auction house closed, so sniping stopped.") end
+    if self.buyOrdersView then self.buyOrdersView:stop("The auction house closed, so buying stopped.") end
     self:render()
   end
 end

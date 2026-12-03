@@ -1,6 +1,9 @@
 -- The Buy orders view (#314, #315): commodities to buy up to a max price each, a quantity and a budget.
 -- Layout follows the mockup linked from #314. This file only draws and wires; the rules live in
--- Core/BuyOrders.lua. Buying (Start, the Next buy card) comes with #316.
+-- Core/BuyOrders.lua. Start (#316) checks the ticked orders' listings in turn through PostingAPI's search queue
+-- and puts what can be bought on the Next buy card; Buy, or a mouse wheel notch over the view, asks for a
+-- price quote (inside the click, as StartCommoditiesPurchase needs) and confirms it only when it matches the
+-- plan (BuyOrders.quoteOk).
 local _, ns = ...
 ns = ns or {}
 
@@ -16,6 +19,9 @@ BuyOrdersView.COLUMNS = {
 -- The button row above the list; the column headings sit 32 below this, just under the buttons, with no status
 -- line between (the status sits beside Start).
 BuyOrdersView.TOP_ROWS = 4
+-- Seconds between one check's end and the next (the auction house's own throttle sets the real pace, as for
+-- sniping, #279), how often a held check looks again, and the session log's length.
+BuyOrdersView.REST, BuyOrdersView.HOLD_POLL, BuyOrdersView.LOG_LINES = 0.05, 0.25, 8
 BuyOrdersView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 BuyOrdersView.COLORS = { dim = "ff9d9d9d", ready = "ff1eff00", filled = "ffffd100", bad = "ffff4040",
   hint = "ffffcc33" }
@@ -48,7 +54,8 @@ function BuyOrdersView.hintText(order)
 end
 
 function BuyOrdersView.new(window, addon)
-  return setmetatable({ window = window, env = window.env, addon = addon, offset = 0, ready = {} }, BuyOrdersView)
+  return setmetatable({ window = window, env = window.env, addon = addon, offset = 0, ready = {}, plans = {},
+    listings = {}, unsure = {} }, BuyOrdersView)
 end
 
 -- The saved orders.
@@ -109,16 +116,16 @@ function BuyOrdersView:build(f, x, y, width, height)
   panel:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
   panel:SetSize(width, height)
   panel:EnableMouseWheel(true)
-  panel:SetScript("OnMouseWheel", function(_, delta) self:scroll(-delta * 3) end)
+  panel:SetScript("OnMouseWheel", function(_, delta) self:wheel(delta) end)
   self.panel, self.width = panel, width
 
   local start = env.CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   start:SetSize(80, 22)
   start:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
   start:SetText("Start")
-  start:Disable()
-  ns.Window.tooltip(env, start, "Start", "Checks your ticked orders and buys what is listed at or under your max. "
-    .. "Coming in the next update.")
+  ns.Window.tooltip(env, start, "Start", "Checks your ticked orders in turn. What is listed at or under your max "
+    .. "shows on the Next buy card: click Buy or turn the mouse wheel to buy it.")
+  start:SetScript("OnClick", function() if self.running then self:stop() else self:start() end end)
   self.startButton = start
   local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("LEFT", start, "RIGHT", 8, 0)
@@ -138,7 +145,7 @@ function BuyOrdersView:build(f, x, y, width, height)
   list:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -BuyOrdersView.TOP_ROWS)
   list:SetSize(width, height - BuyOrdersView.TOP_ROWS)
   list:EnableMouseWheel(true)
-  list:SetScript("OnMouseWheel", function(_, delta) self:scroll(-delta * 3) end)
+  list:SetScript("OnMouseWheel", function(_, delta) self:wheel(delta) end)
   self.list = list
   self.rows = w:buildRows(list, BuyOrdersView.COLUMNS, function(i) self:selectRow(i) end,
     function(offset) self.offset = offset; self:render() end)
@@ -169,6 +176,7 @@ function BuyOrdersView:build(f, x, y, width, height)
 
   self:buildDetailButtons()
   self:buildForm()
+  self:buildRun()
   return panel
 end
 
@@ -285,6 +293,7 @@ function BuyOrdersView:hide()
   if self.form then self.form:Hide() end
   if self.saveButton then self.saveButton:Hide(); self.cancelButton:Hide() end
   if self.detailButtons then self.detailButtons:Hide() end
+  if self.runBox then self.runBox:Hide() end
 end
 
 function BuyOrdersView:dropFocus()
@@ -310,6 +319,8 @@ end
 function BuyOrdersView:setOn(index, on)
   local order = self.shown and self.shown[index]
   if order then self:book():tick(order.id, on) end
+  -- An unticked order leaves the card at once, even while checks wait for the pointer on it.
+  if self.running then self:replanAll() end
   self:render()
 end
 
@@ -396,6 +407,11 @@ function BuyOrdersView:save()
     return self:render()
   end
   self.editing, self.message, self.selected = nil, nil, o.id
+  if self.running then
+    -- New limits or a new item: what was seen for the order before no longer plans it.
+    if editing.id then self.listings[o.id] = nil end
+    self:replanAll()
+  end
   self:render()
 end
 
@@ -437,8 +453,15 @@ function BuyOrdersView:render()
   for _, o in ipairs(orders) do
     if o.on and not ns.BuyOrders.filled(o) then running = running + 1 end
   end
-  self.status:SetText(#orders == 0 and "" or color(BuyOrdersView.COLORS.dim,
-    string.format("%d of %d order%s still buying.", running, #orders, #orders == 1 and "" or "s")))
+  if self.running then
+    local checked = self.lastChecked and self:book():get(self.lastChecked)
+    self.status:SetText(string.format("Checking %d order%s.%s", running, running == 1 and "" or "s",
+      checked and (" " .. checked.name .. " " .. ns.Time.ago(self.checkedAt, self:now()) .. ".") or ""))
+  else
+    self.status:SetText(self.runMessage or (#orders == 0 and "" or color(BuyOrdersView.COLORS.dim,
+      string.format("%d of %d order%s still buying.", running, #orders, #orders == 1 and "" or "s"))))
+  end
+  self.startButton:SetText(self.running and "Stop" or "Start")
   self.empty:SetShown(#orders == 0)
   self.newButton:SetEnabled(self.editing == nil)
   if self.window.model.view == "orders" then self:renderDetail(selected) end
@@ -472,6 +495,13 @@ end
 function BuyOrdersView:renderDetail(o)
   local w = self.window
   local editing = self.editing ~= nil
+  -- While buying runs, the detail panel is the Next buy card and the session (mockup); the form still wins.
+  local run = self.running and not editing
+  self.runBox:SetShown(run)
+  if run then
+    self.form:Hide(); self.saveButton:Hide(); self.cancelButton:Hide(); self.detailButtons:Hide()
+    return self:renderRun()
+  end
   self.form:SetShown(editing)
   self.saveButton:SetShown(editing)
   self.cancelButton:SetShown(editing)
@@ -521,6 +551,353 @@ function BuyOrdersView:renderDetail(o)
   w.detailBody:SetText(table.concat(lines, "\n"))
   self.renewButton:SetEnabled(o.bought > 0 or o.spent > 0)
   self.deleteButton:SetText(self.confirmDelete == o.id and "Sure?" or "Delete")
+end
+
+-- The Next buy card, the session log and gold to keep, on the detail panel while buying runs.
+function BuyOrdersView:buildRun()
+  local env, w = self.env, self.window
+  local box = env.CreateFrame("Frame", nil, w.detailLayer)
+  box:SetPoint("TOPLEFT", w.detailTitle, "BOTTOMLEFT", 0, -8)
+  box:SetPoint("BOTTOMRIGHT", w.detailLayer, "BOTTOMRIGHT", -12, 12)
+  box:Hide()
+  self.runBox = box
+  box:EnableMouseWheel(true)
+  box:SetScript("OnMouseWheel", function(_, delta) self:wheel(delta) end)
+  local width = BuyOrdersView.FORM_WIDTH
+  local card = env.CreateFrame("Frame", nil, box)
+  card:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
+  card:SetSize(width, 96)
+  card:EnableMouse(true)
+  self.card = card
+  local text = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  text:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+  text:SetWidth(width)
+  text:SetJustifyH("LEFT")
+  text:SetSpacing(3)
+  self.cardText = text
+  local buy = env.CreateFrame("Button", nil, card, "UIPanelButtonTemplate")
+  buy:SetSize(width, 24)
+  buy:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
+  buy:SetScript("OnClick", function() self:buy() end)
+  ns.Window.tooltip(env, buy, "Buy", "Buys the units on the card, cheapest first, only if the auction house's "
+    .. "price matches what the card shows. A mouse wheel notch over the view does the same.")
+  self.buyButton = buy
+  local log = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  log:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 0, -12)
+  log:SetWidth(width)
+  log:SetJustifyH("LEFT")
+  log:SetSpacing(2)
+  self.logText = log
+  local keepLabel = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  keepLabel:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, 6)
+  keepLabel:SetText("Gold to keep")
+  local keep = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
+  keep:SetSize(80, 20)
+  keep:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 0, 2)
+  keep:SetAutoFocus(false)
+  keep:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)
+  keep:SetScript("OnEscapePressed", function(b) b:ClearFocus() end)
+  keep:SetScript("OnEditFocusLost", function(b) self:setKeep(b:GetText()) end)
+  ns.Window.tooltip(env, keep, "Gold to keep", "Buying never takes you below this. The same setting as "
+    .. "Disenchant snipe's.")
+  self.keepInput = keep
+end
+
+function BuyOrdersView:settings()
+  return ns.SnipeView.settings(self.addon)
+end
+
+function BuyOrdersView:setKeep(text)
+  local c = ns.Money.parse(text or "")
+  if c then self:settings().keep = c end
+  if self.running then self:replanAll() end
+  self:render()
+end
+
+function BuyOrdersView:browseAPI() return self.addon.browseAPI end
+function BuyOrdersView:postingAPI() return self.addon.postingAPI end
+
+-- Why buying can't start now, or nil.
+function BuyOrdersView:cantStart()
+  local posting = self:postingAPI()
+  if not (posting and posting.open and self:browseAPI()) then return "Open the auction house to buy." end
+  local snipe = self.window.disenchantView and self.window.disenchantView.snipe
+  if snipe and snipe.running then return "Stop Disenchant snipe first: both use the same searches." end
+  if not ns.BuyOrders.nextToCheck(self:book():list()) then return "Tick an order that isn't filled first." end
+  return nil
+end
+
+function BuyOrdersView:start()
+  local why = self:cantStart()
+  if why then
+    self.runMessage = color(BuyOrdersView.COLORS.bad, why)
+    return self:render()
+  end
+  self:dropFocus()
+  self.editing, self.message = nil, nil
+  self.running, self.runMessage, self.run = true, nil, {}
+  self.plans, self.ready, self.listings, self.log, self.spent = {}, {}, {}, {}, 0
+  -- Orders whose last buy got no answer (it may have gone through) stay out of buying until its answer
+  -- comes; a new Start, after checking the mail, lets them buy again.
+  self.unsure = {}
+  self.lastChecked, self.checkedAt, self.cardId, self.cardNote = nil, nil, nil, nil
+  self:render()
+  self:check(self.run)
+end
+
+function BuyOrdersView:stop(why)
+  if not self.running then return end
+  self.running, self.run, self.cardId = false, nil, nil
+  self.plans, self.ready, self.listings = {}, {}, {}
+  self.runMessage = why and color(BuyOrdersView.COLORS.dim, why) or nil
+  local api = self:browseAPI()
+  -- A quote not yet confirmed is dropped; a confirm already sent can't be, and is still booked.
+  if api and (self.quoting or self.buying) then api:cancelCommodity() end
+  self.quoting, self.buying = nil, nil
+  self:render()
+end
+
+-- Whether checks wait: a buy is out, or the pointer rests on the card (so a click finds the search queue
+-- free, as for sniping, #267).
+function BuyOrdersView:held()
+  if self.buying or self.quoting then return true end
+  -- A full or materials scan owns the query pipe; a search on top of it can lose its answer (#96, #114).
+  local scan = self.addon.auctionAPI
+  if (scan and scan.pending) or self.window.materialScan then return true end
+  local card = self.card
+  return card:IsVisible() and card.IsMouseOver ~= nil and card:IsMouseOver() and true or false
+end
+
+function BuyOrdersView:after(seconds, fn)
+  local timer = self.env.C_Timer
+  if timer and timer.After then timer.After(seconds, fn) end
+end
+
+-- Checks the next ticked order's listings, then the one after, until stopped.
+function BuyOrdersView:check(run)
+  if not self.running or self.run ~= run then return end
+  if self:held() then return self:after(BuyOrdersView.HOLD_POLL, function() self:check(run) end) end
+  local o = ns.BuyOrders.nextToCheck(self:book():list(), self.lastChecked)
+  if not o then return self:stop("No ticked order is left to buy.") end
+  local posting = self:postingAPI()
+  if not (posting and posting.open) then return self:stop("The auction house closed, so buying stopped.") end
+  posting:search(ns.PostingAPI.commodityEntry(self.env, o.item, o.name), function(listings)
+    if not self.running or self.run ~= run then return end
+    -- The next check is set first, so an error below can't stall the loop.
+    self:after(BuyOrdersView.REST, function() self:check(run) end)
+    self.lastChecked, self.checkedAt = o.id, self:now()
+    self.listings[o.id] = listings
+    self:replan(o, listings)
+    self:render()
+  end)
+end
+
+-- What an order can buy from listings now; listings nil (a failed search) keeps nothing.
+function BuyOrdersView:freshPlan(o, listings)
+  local api = self:browseAPI()
+  if not listings or self.unsure[o.id] then return nil end
+  return ns.BuyOrders.plan(o, listings, api and api:money() or 0, self:settings().keep)
+end
+
+-- Every order's plan again from its last listings, after money, gold to keep or a tick changed.
+function BuyOrdersView:replanAll()
+  for _, o in ipairs(self:book():list()) do
+    local plan = self:freshPlan(o, self.listings[o.id])
+    self.plans[o.id], self.ready[o.id] = plan, plan and plan.n or nil
+  end
+  self:pickCard()
+end
+
+function BuyOrdersView:replan(o, listings)
+  local plan = self:freshPlan(o, listings)
+  self.plans[o.id], self.ready[o.id] = plan, plan and plan.n or nil
+  self:pickCard()
+end
+
+-- The card shows the first order in the list with something to buy; a new card plays the find sound.
+function BuyOrdersView:pickCard()
+  local before = self.cardId
+  self.cardId = nil
+  for _, o in ipairs(self:book():list()) do
+    if self.plans[o.id] and o.on and not ns.BuyOrders.filled(o) then
+      self.cardId = o.id
+      break
+    end
+  end
+  if self.cardId and self.cardId ~= before and self:settings().sound then
+    local snipe = self.addon.snipeAPI
+    if snipe and snipe.alert then snipe:alert() end
+  end
+end
+
+-- While buying runs and a card is on screen, a notch buys (as for sniping); else it scrolls the list.
+function BuyOrdersView:wheel(delta)
+  if self:cardShown() and self.cardId then return self:buy() end
+  self:scroll(-delta * 3)
+end
+
+function BuyOrdersView:cardShown()
+  return self.running and self.runBox:IsVisible() and true or false
+end
+
+function BuyOrdersView:say(text)
+  local stamp = type(self.env.date) == "function" and self.env.date("%H:%M", self:now()) or ""
+  table.insert(self.log, 1, (stamp ~= "" and (stamp .. " ") or "") .. text)
+  while #self.log > BuyOrdersView.LOG_LINES do table.remove(self.log) end
+end
+
+-- Buys the card. Runs inside a click or wheel notch: StartCommoditiesPurchase is sent first, before any
+-- redraw (#120), and the quote is confirmed from its event only when it matches the plan.
+function BuyOrdersView:buy()
+  local o = self.cardId and self:book():get(self.cardId)
+  local plan = o and self.plans[o.id]
+  local api = self:browseAPI()
+  if not (plan and api and self:cardShown()) or self.buying or self.quoting then return end
+  -- The card is worked out again from its listings with the gold, gold to keep and limits of now: a card
+  -- that changed is shown, not bought, so a click never buys what it didn't show.
+  local fresh = self:freshPlan(o, self.listings[o.id])
+  if not fresh or fresh.n ~= plan.n or fresh.total ~= plan.total then
+    self.plans[o.id], self.ready[o.id] = fresh, fresh and fresh.n or nil
+    self:pickCard()
+    self.cardNote = "The card changed. Check it, then buy."
+    return self:render()
+  end
+  local why = api:blocked() or (api.lateCommodity and "the last buy's answer hasn't come yet")
+  if why then
+    self.cardNote = "Not sent: " .. why .. "."
+    return self:render()
+  end
+  self.cardNote = nil
+  local run, token = self.run, {}
+  self.quoting = token
+  api:quoteCommodity(o.item, plan.n, function(unit, total)
+    -- A new price for the quote while its confirm waits for the throttle: one that no longer matches the
+    -- card is cancelled before the confirm goes, as the first one would have been.
+    if self.buying == token then
+      if unit and ns.BuyOrders.quoteOk(plan, total) and (tonumber(unit) or 0) <= o.max then return end
+      self.buying = nil
+      api:cancelCommodity()
+      self:say(string.format("Not bought: %d %s now cost %s, not %s.", plan.n, o.name, money(total or 0),
+        money(plan.total)))
+      return self:recheck(o, run)
+    end
+    if self.quoting ~= token then return end
+    self.quoting = nil
+    if not unit then
+      self:say(string.format("Not bought: %s.", tostring(total)))
+      return self:recheck(o, run)
+    end
+    -- The unit price is an average: over max means some unit is over max, whatever the total.
+    if not ns.BuyOrders.quoteOk(plan, total) or (tonumber(unit) or 0) > o.max then
+      api:cancelCommodity()
+      self:say(string.format("Not bought: %d %s now cost %s, not %s.", plan.n, o.name, money(total),
+        money(plan.total)))
+      return self:recheck(o, run)
+    end
+    self.buying = token
+    self:render()
+    self:confirmWhenReady(api, token, function(bought, reason)
+      if self.buying == token then self.buying = nil end
+      if bought then
+        -- Also a late success after "no answer": it is booked then, and the order may buy again.
+        if self.unsure then self.unsure[o.id] = nil end
+        self:booked(o, plan.n, total)
+      elseif reason == "no answer from the auction house" then
+        if self.unsure then self.unsure[o.id] = true end
+        self:say("No answer from the auction house. It may have gone through: check your mail. "
+          .. o.name .. " waits for the answer.")
+      else
+        self:say("Not bought: " .. tostring(reason) .. ".")
+      end
+      self:recheck(o, run)
+    end, 0)
+  end, "Buy orders")
+  self:render()
+end
+
+BuyOrdersView.CONFIRM_WAIT = 12 -- polls (of HOLD_POLL seconds) a confirm waits for the throttle to allow it
+
+-- Confirms the quote once the auction house takes a new message (IsThrottledMessageSystemReady): the quote
+-- comes back fast, and a confirm sent over the throttle can be dropped. Gives up (cancelling the quote)
+-- after CONFIRM_WAIT polls.
+function BuyOrdersView:confirmWhenReady(api, token, done, tries)
+  if self.buying ~= token then return end
+  local posting = self:postingAPI()
+  if posting and not posting:ready() then
+    if tries >= BuyOrdersView.CONFIRM_WAIT then
+      api:cancelCommodity()
+      return done(false, "the auction house stayed busy")
+    end
+    return self:after(BuyOrdersView.HOLD_POLL, function() self:confirmWhenReady(api, token, done, tries + 1) end)
+  end
+  api:confirmCommodity(done)
+end
+
+-- Records a buy on the order, Purchases (tooltip paid price) and the Ledger, as Browse does.
+function BuyOrdersView:booked(o, n, total)
+  local now = self:now()
+  local _, filled = self:book():bought(o.id, n, total, now)
+  filled = filled == true -- a deleted order answers "missing"
+  local purchases = self.addon.purchases
+  if purchases then purchases:bought(o.item, nil, n, total, now) end
+  local ledger = self.addon.ledgerAPI
+  if ledger then ledger:bought(o.item, o.name, n, total, "Buy orders") end
+  self.spent = (self.spent or 0) + total
+  self:say(string.format("Bought %d %s for %s.", n, o.name, money(total)))
+  if filled then self:say(o.name .. " is filled.") end
+  -- Less gold now: every other card is worked out again.
+  if self.running then self:replanAll() end
+end
+
+-- Drops an order's plan after a buy or a miss, and checks it again next.
+function BuyOrdersView:recheck(o, run)
+  self.plans[o.id], self.ready[o.id] = nil, nil
+  self:pickCard()
+  if self.running and self.run == run then
+    -- The order before it was checked last, so the next check is this one again.
+    local list, prev = self:book():list(), nil
+    for i, x in ipairs(list) do
+      if x.id == o.id then prev = list[i - 1] or list[#list] end
+    end
+    self.lastChecked = prev and prev.id or nil
+  end
+  self:render()
+end
+
+function BuyOrdersView:renderRun()
+  local w, c = self.window, BuyOrdersView.COLORS
+  w.detailTitle:SetText("Next buy")
+  w.detailBody:SetText("")
+  local o = self.cardId and self:book():get(self.cardId)
+  local plan = o and self.plans[o.id]
+  if plan then
+    local units, copper = ns.BuyOrders.left(o)
+    local lines = {
+      o.name .. "  " .. color(c.ready, plan.n .. " units"),
+      color(c.dim, "Listed at: ") .. (plan.low == plan.high and money(plan.low)
+        or (money(plan.low) .. " to " .. money(plan.high))),
+      color(c.dim, "Costs: ") .. money(plan.total),
+      color(c.dim, "After this: ") .. string.format("%d left, %s budget left", units - plan.n,
+        money(copper - plan.total)),
+    }
+    self.cardText:SetText(table.concat(lines, "\n"))
+    local waiting = self.quoting or self.buying
+    self.buyButton:SetText(waiting and "Buying..." or string.format("Buy %d for %s", plan.n, money(plan.total)))
+    self.buyButton:SetEnabled(not waiting)
+    self.buyButton:Show()
+    if self.cardNote then
+      self.cardText:SetText(self.cardText:GetText() .. "\n" .. color(c.hint, self.cardNote))
+    end
+  else
+    self.cardText:SetText(color(c.dim, "Nothing at or under your max yet."))
+    self.buyButton:Hide()
+  end
+  local lines = { color(c.dim, "Spent this session: ") .. money(self.spent or 0) }
+  for _, line in ipairs(self.log or {}) do lines[#lines + 1] = line end
+  self.logText:SetText(table.concat(lines, "\n"))
+  if not (self.keepInput.HasFocus and self.keepInput:HasFocus()) then
+    self.keepInput:SetText(money(self:settings().keep))
+  end
 end
 
 ns.BuyOrdersView = BuyOrdersView

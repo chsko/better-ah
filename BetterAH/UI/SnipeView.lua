@@ -602,6 +602,11 @@ function SnipeView:start()
     self.message = "Open the auction house to snipe."
     return self:refresh()
   end
+  local orders = self.window.buyOrdersView
+  if orders and orders.running then
+    self.message = "Stop Buy orders first: both use the same searches."
+    return self:refresh()
+  end
   if #self:runnable() == 0 then
     self.message = "Tick at least one target on Targets first."
     return self:refresh()

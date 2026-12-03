@@ -186,6 +186,18 @@ function BuyOrders.limitHint(o)
   return "quantity", o.n
 end
 
+-- The next order to check after the one with id afterId: the ticked, unfilled orders in list order, starting
+-- over after the last. nil when none is left to buy.
+function BuyOrders.nextToCheck(list, afterId)
+  local live, at = {}, nil
+  for _, o in ipairs(list) do
+    if o.on and not BuyOrders.filled(o) then live[#live + 1] = o end
+    if o.id == afterId then at = #live end
+  end
+  if #live == 0 then return nil end
+  return live[(at or 0) % #live + 1]
+end
+
 -- What to buy now: listings are a commodity's rows ({ unit, count, ownCount }), in any order. Takes the
 -- units at or under max, cheapest first, and stops at the quantity left, the budget left and the money above
 -- keep. Returns { n, low, high, total } or nil when there is nothing to buy.

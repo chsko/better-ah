@@ -27,9 +27,18 @@ use serde_json::Value;
 const NAME_LOOKUPS_PER_RUN: usize = 1500;
 /// Longest time a run spends on name lookups.
 const NAME_LOOKUP_TIME: Duration = Duration::from_secs(6 * 60);
+/// Name lookups also stop this long after the run started (after a backfill, #372), leaving
+/// time to save inside the job's 20-minute limit.
+const NAME_LOOKUP_UNTIL: Duration = Duration::from_secs(12 * 60);
 /// Where item names come from, in order. Forever's own static data lacks many items (#219),
 /// so items it lacks are looked up in Classic Era's, which shares item IDs with Classic.
 const NAME_NAMESPACES: [&str; 2] = ["static-forever", "static-classic1x"];
+/// The backfill (#372) stops this long after the run started, leaving time for name lookups
+/// and saving inside the job's 20-minute limit.
+const BACKFILL_UNTIL: Duration = Duration::from_secs(9 * 60);
+/// Forever AH asks for about one request a second.
+const BACKFILL_PACE: Duration = Duration::from_millis(1100);
+const FOREVER_AH: &str = "https://forever-ah.com";
 
 type Res<T> = Result<T, String>;
 
@@ -85,7 +94,9 @@ collect: --publish writes the site even when there is no new export, so a code
 change goes live without waiting for one.
 
 Environment: BLIZZARD_CLIENT_ID, BLIZZARD_CLIENT_SECRET (required),
-REGION (eu), RULESET (2), HOUSE (114), MARKET (/Normal/Horde).";
+REGION (eu), RULESET (2), HOUSE (114), MARKET (/Normal/Horde),
+FOREVER_AH_HOUSE (22: the same house's key on forever-ah.com, whose price history fills the
+hours before collection started; empty to skip).";
 
 struct Collect {
     out: PathBuf,
@@ -97,6 +108,8 @@ struct Collect {
     ruleset: String,
     house: String,
     market: String,
+    /// The house's key on forever-ah.com, or empty to skip the backfill.
+    forever_ah_house: String,
 }
 
 impl Collect {
@@ -126,12 +139,14 @@ impl Collect {
             house: env_or("HOUSE", "114"),
             // Better AH's market key for this house (ADR 0005).
             market: env_or("MARKET", "/Normal/Horde"),
+            forever_ah_house: env_or("FOREVER_AH_HOUSE", "22"),
         })
     }
 
     fn run(&self) -> Res<()> {
         // One clock reading for the whole run, so pruning and ranking agree on the hour.
         let now = system_to_unix(SystemTime::now());
+        let started = std::time::Instant::now();
         let api = Api::connect(&self.region)?;
         let base = format!("/data/wow/ruleset/{}/auctions/{}", self.ruleset, self.house);
         let house = api.dynamic(&base)?;
@@ -166,12 +181,13 @@ impl Collect {
         println!("applied {applied:?}");
         // Even without a new export, nothing older than 30 days may stay published.
         let expired = stats.prune_at(now);
-        if applied == Applied::Repeated && !expired && !self.publish {
+        let backfilled = self.backfill(&mut stats, now, started);
+        if applied == Applied::Repeated && !expired && !backfilled && !self.publish {
             set_output("changed", "false");
             return Ok(());
         }
         if applied != Applied::Repeated {
-            self.lookup_names(&api, &mut stats);
+            self.lookup_names(&api, &mut stats, started);
         }
 
         fs::create_dir_all(&self.cache).map_err(|e| format!("cache dir: {e}"))?;
@@ -248,14 +264,82 @@ impl Collect {
         }
     }
 
-    fn lookup_names(&self, api: &Api, stats: &mut Stats) {
+    /// Fills the hours before collection started with Forever AH's price history (#372), a
+    /// few hundred items per run, most sold first. Returns whether the stats changed.
+    fn backfill(&self, stats: &mut Stats, now: i64, started: std::time::Instant) -> bool {
+        if self.forever_ah_house.is_empty() || stats.finish_backfill_if_done(now) {
+            return false;
+        }
+        let Some((from, to)) = bah_core::backfill::span(stats, now) else {
+            return false;
+        };
+        let (from, to) = (
+            bah_core::backfill::format_utc(from),
+            bah_core::backfill::format_utc(to),
+        );
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .build();
+        let mut done = 0usize;
+        let mut rows = 0usize;
+        let mut last: Option<std::time::Instant> = None;
+        for item in stats.backfill_todo() {
+            if started.elapsed() > BACKFILL_UNTIL {
+                break;
+            }
+            if let Some(t) = last {
+                if let Some(wait) = BACKFILL_PACE.checked_sub(t.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+            }
+            last = Some(std::time::Instant::now());
+            let url = format!(
+                "{FOREVER_AH}/v1/houses/{}/items/{item}/history?resolution=hour&from={from}&to={to}",
+                self.forever_ah_house
+            );
+            match agent.get(&url).call() {
+                Ok(resp) => match resp.into_json::<Value>() {
+                    Ok(body) => {
+                        let got = bah_core::backfill::rows_from_history(&body);
+                        rows += stats.backfill(item, &got, now);
+                    }
+                    // A body that won't parse won't parse next time either: skip the item.
+                    Err(e) => println!("backfill skipped item {item}: {e}"),
+                },
+                // Too many requests: try again next run.
+                Err(ureq::Error::Status(429, _)) => {
+                    println!("backfill stopped: item {item}: HTTP 429");
+                    break;
+                }
+                // Forever AH doesn't know the item or refuses it: nothing to fill.
+                Err(ureq::Error::Status(code, _)) if (400..500).contains(&code) => {
+                    println!("backfill skipped item {item}: HTTP {code}");
+                }
+                Err(e) => {
+                    println!("backfill stopped: item {item}: {}", status_only(&e));
+                    break;
+                }
+            }
+            stats.mark_backfilled(item);
+            done += 1;
+        }
+        let finished = stats.finish_backfill_if_done(now);
+        println!(
+            "backfill items={done} rows={rows} left={} finished={finished}",
+            stats.backfill_todo().len()
+        );
+        done > 0 || finished
+    }
+
+    fn lookup_names(&self, api: &Api, stats: &mut Stats, run_started: std::time::Instant) {
         stats.forget_missing_names(NAME_NAMESPACES.len() as u32);
         let todo = stats.unnamed();
         let mut done = 0;
         let started = std::time::Instant::now();
         for item in todo.into_iter().take(NAME_LOOKUPS_PER_RUN) {
             // Leave time to save the run well inside the job's 20-minute limit.
-            if started.elapsed() > NAME_LOOKUP_TIME {
+            if started.elapsed() > NAME_LOOKUP_TIME || run_started.elapsed() > NAME_LOOKUP_UNTIL {
                 println!("name lookups stopped: time is up");
                 break;
             }

@@ -175,7 +175,12 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "  hour0 = {hour0},");
     let _ = writeln!(out, "  hours = {HOURS},");
     let _ = writeln!(out, "  items = {{");
+    // Only hours we collected ourselves: backfilled rows (#372) have prices but no sales, and
+    // the addon would read their days as days without sales.
+    let since = stats.collecting_since.map_or(0, hour_of);
     for (item, rows) in &stats.items {
+        let skip = rows.partition_point(|r| r.hour < since);
+        let rows = &rows[skip..];
         let d = daily(rows, day0);
         let h = hourly(rows, hour0);
         if d.is_empty() && h.is_empty() {
@@ -322,5 +327,29 @@ mod tests {
         assert!(lua.contains("\", \"\" },\n"), "2590 has no hourly points");
         assert!(lua.contains("    [2590] = "));
         assert!(!lua.contains("[2591]"));
+    }
+
+    #[test]
+    fn lua_data_leaves_out_backfilled_hours() {
+        // #372: rows before collection started are backfilled prices without sales.
+        let now = MONDAY + 40 * 86_400;
+        let h = hour_of(now);
+        let mut s = Stats::new();
+        s.collecting_since = Some(i64::from(h - 24 * 3) * 3600 + 600);
+        s.items.insert(
+            2589,
+            vec![row(h - 24 * 10, 50, 3, 0), row(h - 24 * 3, 60, 4, 2)],
+        );
+        s.items.insert(2590, vec![row(h - 24 * 10, 50, 3, 0)]); // backfilled only
+        let lua = lua_data(&s, now, "/Normal/Horde");
+        let line = lua.lines().find(|l| l.contains("[2589]")).unwrap();
+        // One day with data: the collected one.
+        assert_eq!(
+            line.matches(&format!("{},", base36(60))).count(),
+            2,
+            "{line}"
+        );
+        assert!(!line.contains(&format!("{},", base36(50))), "{line}");
+        assert!(!lua.contains("[2590]"));
     }
 }

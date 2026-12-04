@@ -15,9 +15,17 @@ pub const MIN_SALES: u64 = 10;
 pub const MIN_DAYS: u32 = 7;
 /// How much price counts against sales rate in an hour's score (#263): 70% price, 30% sales.
 pub const PRICE_WEIGHT: f64 = 0.7;
-/// An hour's price in the score is pulled toward the item's median as if it had this many more
-/// hours of sales at the median, so one lucky sale can't make an hour the best.
+/// An hour's relative price in the score is pulled toward 1 (an ordinary hour) as if it had this
+/// many more samples at 1, so a thin hour can't stand out on its own.
 pub const PRICE_PRIOR_HOURS: f64 = 1.0;
+/// A weekday-hour stands on its own only with this many weeks of samples (#372); with fewer,
+/// it takes the figures of its hour of day over every day.
+pub const MIN_WEEKS: usize = 3;
+/// An hour's price is compared with the median lowest price of the hours this far either side.
+pub const DAY_HALF: usize = 12;
+/// In the score, an hour's sales count up to this many times the item's typical selling hour
+/// (median of the hours with sales), so one burst can't carry an hour (#372).
+pub const SALES_CAP: f64 = 3.0;
 
 /// The weekday-hour (0 = Monday 00 UTC) of an hour counted from the Unix epoch.
 /// 1970-01-01 was a Thursday, so day 0 is weekday 3.
@@ -34,9 +42,9 @@ pub struct Cell {
     /// Median of the hourly average sale price (copper per unit) in this hour of the week,
     /// or the item's overall median when it never sold in this hour.
     pub price: u64,
-    /// How good this hour is to sell in, leaning toward price (#263):
-    /// `(price / item median)^0.7 × (sales / item average)^0.3`. 1.0 is an average hour;
-    /// an hour without sales scores 0, however high its price.
+    /// How good this hour is to sell in, leaning toward price (#263, #372):
+    /// `(relative lowest price)^0.7 × (sales / item average)^0.3`, see [`rank_local`]. 1.0 is
+    /// an average hour; an hour without expected sales scores 0, however high its price.
     pub score: f64,
     /// Average lowest listed unit price (copper) in the hours it was listed, 0 if never listed.
     pub min_price: u64,
@@ -115,23 +123,57 @@ fn occurrences(first_hour: u32, now_hour: u32) -> [u32; WEEK_HOURS] {
     n
 }
 
+fn median_f(mut v: Vec<f64>) -> Option<f64> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    Some(if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    })
+}
+
+fn mean(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+}
+
 /// Ranks one item's rows with local days equal to UTC days. See [`rank_local`].
 pub fn rank(rows: &[HourRow], first_hour: u32, now_hour: u32) -> Ranked {
     rank_local(rows, first_hour, now_hour, 0)
 }
 
-/// Ranks one item's rows. `first_hour` is the hour collection started (Unix hours),
-/// `now_hour` the current hour and `utc_offset` local time minus UTC in hours, which sets
-/// where each local day of [`Ranked::day_best`] begins.
+/// Ranks one item's rows. `first_hour` is the hour our own collection started (Unix hours):
+/// sales count from then. Rows before it (backfilled lowest prices, #372) only count toward
+/// the price side. `now_hour` is the current hour and `utc_offset` local time minus UTC in
+/// hours, which sets where each local day of [`Ranked::day_best`] begins.
+///
+/// An hour's score (#263, #372) is `(relative price)^0.7 × (sales / item average)^0.3`:
+///
+/// * relative price: each hour's lowest listed price over the median lowest price of the
+///   24 hours centred on it, so trends and one-off spikes don't count. Per weekday-hour the
+///   median across weeks, or with fewer than [`MIN_WEEKS`] samples the median over that hour
+///   of day on every day; pulled toward 1 by [`PRICE_PRIOR_HOURS`].
+/// * sales: each hour's sales capped at [`SALES_CAP`] times the item's typical selling hour,
+///   then per weekday-hour the mean across weeks or, until collection has covered every
+///   weekday-hour [`MIN_WEEKS`] times, the mean over that hour of day on every day.
 pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: i32) -> Ranked {
     let occ = occurrences(first_hour, now_hour);
-    // Only rows inside the hours that were counted.
-    let oldest = first_hour.max(now_hour.saturating_sub(WINDOW_HOURS - 1));
-    let rows: Vec<HourRow> = rows
+    let window_start = now_hour.saturating_sub(WINDOW_HOURS - 1);
+    // Sales count only from our own collection; prices from every row in the window.
+    let oldest = first_hour.max(window_start);
+    let all: Vec<HourRow> = rows
         .iter()
-        .filter(|r| r.hour >= oldest && r.hour <= now_hour)
+        .filter(|r| r.hour >= window_start && r.hour <= now_hour)
         .copied()
         .collect();
+    let rows: Vec<HourRow> = all.iter().filter(|r| r.hour >= oldest).copied().collect();
     let mut sold = [0u64; WEEK_HOURS];
     let mut prices: Vec<Vec<u64>> = vec![Vec::new(); WEEK_HOURS];
     let mut all_prices = Vec::new();
@@ -180,15 +222,73 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
             }
         })
         .collect();
-    // The item's average hour, over all 168 weekday-hours.
-    let mean_sales = cells.iter().map(|c| c.sales).sum::<f64>() / WEEK_HOURS as f64;
-    for (c, p) in cells.iter_mut().zip(&prices) {
-        let n = p.len() as f64;
-        let damped =
-            (n * c.price as f64 + PRICE_PRIOR_HOURS * overall as f64) / (n + PRICE_PRIOR_HOURS);
-        c.score = score(c.sales, damped, mean_sales, overall);
+
+    // Relative lowest price of every listed hour in the window.
+    let span = (now_hour - window_start + 1) as usize;
+    let mut low: Vec<u64> = vec![0; span];
+    for r in &all {
+        low[(r.hour - window_start) as usize] = r.min_price;
+    }
+    let mut rel: Vec<Vec<f64>> = vec![Vec::new(); WEEK_HOURS];
+    let mut rel_by_hour: Vec<Vec<f64>> = vec![Vec::new(); 24];
+    for (i, &p) in low.iter().enumerate() {
+        if p == 0 {
+            continue;
+        }
+        let around: Vec<u64> = low[i.saturating_sub(DAY_HALF)..(i + DAY_HALF + 1).min(span)]
+            .iter()
+            .copied()
+            .filter(|&q| q > 0)
+            .collect();
+        let Some(reference) = median(around).filter(|&m| m > 0) else {
+            continue;
+        };
+        let x = p as f64 / reference as f64;
+        let h = window_start + i as u32;
+        rel[week_hour(h)].push(x);
+        rel_by_hour[(h % 24) as usize].push(x);
     }
 
+    // Sales of every collected hour, pooled per weekday-hour and per hour of day.
+    let mut sold_at: Vec<Vec<f64>> = vec![Vec::new(); WEEK_HOURS];
+    let mut sold_by_hour: Vec<Vec<f64>> = vec![Vec::new(); 24];
+    {
+        let mut per_hour = vec![0u64; (now_hour.saturating_sub(oldest) + 1) as usize];
+        for r in &rows {
+            per_hour[(r.hour - oldest) as usize] += u64::from(r.sold);
+        }
+        let typical = median(per_hour.iter().copied().filter(|&n| n > 0).collect()).unwrap_or(0);
+        let cap = SALES_CAP * typical as f64;
+        for (i, &n) in per_hour.iter().enumerate() {
+            let h = oldest + i as u32;
+            let n = (n as f64).min(cap);
+            sold_at[week_hour(h)].push(n);
+            sold_by_hour[(h % 24) as usize].push(n);
+        }
+    }
+    let weekly_sales = occ.iter().all(|&n| n as usize >= MIN_WEEKS);
+    let score_sales: Vec<f64> = (0..WEEK_HOURS)
+        .map(|w| {
+            if weekly_sales {
+                mean(&sold_at[w])
+            } else {
+                mean(&sold_by_hour[w % 24])
+            }
+        })
+        .collect();
+    // The item's average hour, over all 168 weekday-hours.
+    let mean_sales = score_sales.iter().sum::<f64>() / WEEK_HOURS as f64;
+    for (w, c) in cells.iter_mut().enumerate() {
+        let (samples, price) = if rel[w].len() >= MIN_WEEKS {
+            (rel[w].len(), median_f(rel[w].clone()))
+        } else {
+            let pooled = &rel_by_hour[w % 24];
+            (pooled.len(), median_f(pooled.clone()))
+        };
+        let n = samples as f64;
+        let damped = (n * price.unwrap_or(1.0) + PRICE_PRIOR_HOURS) / (n + PRICE_PRIOR_HOURS);
+        c.score = score(score_sales[w], damped, mean_sales);
+    }
     let window = |start: usize| -> f64 {
         (0..WINDOW_LEN)
             .map(|i| cells[(start + i) % WEEK_HOURS].score)
@@ -211,7 +311,8 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
         (window(pick) > 0.0).then_some(pick)
     });
 
-    // Days this item has been seen, so an item new to the auction house waits too.
+    // Days this item has been seen since our collection started, so an item new to the
+    // auction house waits too.
     let seen_from = rows.first().map_or(now_hour, |r| r.hour);
     let days = now_hour.saturating_sub(seen_from) / 24;
     let enough = total >= MIN_SALES && days >= MIN_DAYS && best > 0.0;
@@ -231,14 +332,14 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
     }
 }
 
-/// One hour's score (see [`Cell::score`]); `mean_sales` and `median_price` are the item's.
-fn score(sales: f64, price: f64, mean_sales: f64, median_price: u64) -> f64 {
-    if sales <= 0.0 || price <= 0.0 || mean_sales <= 0.0 || median_price == 0 {
+/// One hour's score (see [`Cell::score`]): `price` relative to the same day, `mean_sales`
+/// the item's average hour.
+fn score(sales: f64, price: f64, mean_sales: f64) -> f64 {
+    if sales <= 0.0 || price <= 0.0 || mean_sales <= 0.0 {
         return 0.0;
     }
-    let p = price / median_price as f64;
     let s = sales / mean_sales;
-    p.powf(PRICE_WEIGHT) * s.powf(1.0 - PRICE_WEIGHT)
+    price.powf(PRICE_WEIGHT) * s.powf(1.0 - PRICE_WEIGHT)
 }
 
 fn hint(now: usize, best_start: usize, best: f64, now_window: f64) -> Hint {
@@ -316,6 +417,29 @@ mod tests {
         MONDAY + 4 * 168 - 1
     }
 
+    /// `rows` with every other hour from `from` to `to` listed at `base` and nothing sold,
+    /// as an item that is always on the auction house looks.
+    fn listed_between(rows: Vec<HourRow>, base: u64, from: u32, to: u32) -> Vec<HourRow> {
+        let mut out: Vec<HourRow> = (from..=to)
+            .filter(|h| !rows.iter().any(|r| r.hour == *h))
+            .map(|hour| HourRow {
+                hour,
+                sold: 0,
+                gold: 0,
+                min_price: base,
+                supply: 5,
+            })
+            .collect();
+        out.extend(rows);
+        out.sort_by_key(|r| r.hour);
+        out
+    }
+
+    /// `rows` on an auction house listed at `base` every hour of the four weeks.
+    fn listed(rows: Vec<HourRow>, base: u64) -> Vec<HourRow> {
+        listed_between(rows, base, MONDAY, now())
+    }
+
     #[test]
     fn week_hour_starts_on_monday_utc() {
         assert_eq!(week_hour(MONDAY), 0);
@@ -340,10 +464,10 @@ mod tests {
 
     #[test]
     fn price_counts_not_just_sales() {
-        // Two sales at 100g beat three at 10g.
+        // Two sales at 100g beat three at 10g, the usual price.
         let mut rows = weekly(10, 3, 100_000);
         rows.extend(weekly(100, 2, 1_000_000));
-        rows.sort_by_key(|r| r.hour);
+        let rows = listed(rows, 100_000);
         let r = rank(&rows, MONDAY, now());
         assert!((r.best_start..r.best_start + WINDOW_LEN).contains(&100));
     }
@@ -383,14 +507,14 @@ mod tests {
 
     #[test]
     fn rating_and_percent_compare_now_with_the_best_window() {
-        // Same sales, but hour 50 sells at 40% of hour 100's price.
+        // Same sales, but hour 50 sells at 40% of hour 100's price, the rest of the day at 700.
         let mut rows = weekly(100, 4, 1000);
         rows.extend(weekly(50, 4, 400));
-        rows.sort_by_key(|r| r.hour);
+        let rows = listed(rows, 700);
         let r = rank(&rows, MONDAY, now());
         let h = r.hints.unwrap();
-        // Damped toward the median (700) by one hour: 940 against 460, like selling at 49% of
-        // the price. Average, and the best is 104% better.
+        // 1.43 and 0.57 of the day's price, pulled toward 1 by one sample of four: 1.34
+        // against 0.66, like selling at 49% of the price. Average, and the best is 104% better.
         assert_eq!(h[50].rating, Rating::Average);
         assert_eq!(h[50].better_by, Some(104));
         // Nothing expected around weekday-hour 10.
@@ -430,7 +554,7 @@ mod tests {
         // toward price picks hour 100.
         let mut rows = weekly(10, 4, 1000);
         rows.extend(weekly(100, 2, 1600));
-        rows.sort_by_key(|r| r.hour);
+        let rows = listed(rows, 1000);
         let r = rank(&rows, MONDAY, now());
         assert_eq!(r.best_start, 100);
         assert!(r.cells[100].score > r.cells[10].score);
@@ -561,13 +685,14 @@ mod tests {
 
     #[test]
     fn rating_thresholds() {
-        // Same sales everywhere, so a window compares as its damped price share (each price
-        // pulled toward the median 625 by one hour): 0.84, 0.56 and 0.39.
+        // Same sales everywhere, so a window compares as its damped price share against the
+        // day's 625 (1.6, 1.28, 0.72 and 0.4, each pulled toward 1 by one sample of four):
+        // 0.83, 0.52 and 0.35 of the best.
         let mut rows = weekly(100, 4, 1000);
         rows.extend(weekly(10, 4, 800));
         rows.extend(weekly(40, 4, 450));
         rows.extend(weekly(70, 4, 250));
-        rows.sort_by_key(|r| r.hour);
+        let rows = listed(rows, 625);
         let h = rank(&rows, MONDAY, now()).hints.unwrap();
         assert_eq!(h[10].rating, Rating::Good);
         assert_eq!(h[40].rating, Rating::Average);
@@ -601,5 +726,100 @@ mod tests {
     fn an_item_new_to_the_auction_house_waits_for_its_own_seven_days() {
         let rows = vec![sale(now() - 24, 20, 1000)];
         assert!(rank(&rows, MONDAY, now()).hints.is_none());
+    }
+
+    #[test]
+    fn one_spike_week_does_not_make_the_best_hour() {
+        // #372: the item sells 2/h at 700 every hour. One Sunday morning (weekday-hours 150-155,
+        // week 3 only) it was listed at 1500 after a spike.
+        let mut rows = Vec::new();
+        for k in 0..4 {
+            for w in 0..168 {
+                let spike = k == 2 && (150..156).contains(&w);
+                rows.push(sale(
+                    MONDAY + k * 168 + w,
+                    2,
+                    if spike { 1500 } else { 700 },
+                ));
+            }
+        }
+        let r = rank(&rows, MONDAY, now());
+        // Every hour is as good as any other: nothing is better than now.
+        let h = r.hints.unwrap();
+        assert!(h.iter().all(|x| x.better_by == Some(0)));
+        assert!((r.cells[152].score - r.cells[10].score).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_trend_does_not_make_the_last_days_look_best() {
+        // The price climbs 1% a day for four weeks; sales are flat. Only Sunday is near the top
+        // of the climb in the last week, but it is no better than its own day.
+        let rows: Vec<HourRow> = (0..4 * 168)
+            .map(|i| sale(MONDAY + i, 2, 1000 + 10 * u64::from(i / 24)))
+            .collect();
+        let h = rank(&rows, MONDAY, now()).hints.unwrap();
+        assert!(h.iter().all(|x| x.better_by.unwrap() <= 5));
+    }
+
+    #[test]
+    fn with_under_three_weeks_each_hour_of_day_pools_every_day() {
+        // Ten days of collection. Hour 20 UTC sells 4 every day; one Tuesday 08 UTC burst of 10
+        // in an hour that sells 1 on every other day.
+        let first = now() - 10 * 24 + 1;
+        let mut rows: Vec<HourRow> = (first..=now())
+            .map(|h| {
+                let n = match h % 24 {
+                    20 => 4,
+                    8 if week_hour(h) == 32 => 10,
+                    _ => 1,
+                };
+                sale(h, n, 1000)
+            })
+            .collect();
+        rows.sort_by_key(|r| r.hour);
+        let r = rank(&rows, first, now());
+        // Every day's 20:00 scores alike, and Tuesday 08:00 like any other 08:00.
+        assert!((r.cells[20].score - r.cells[44].score).abs() < 1e-9);
+        assert!((r.cells[32].score - r.cells[8].score).abs() < 1e-9);
+        assert!(r.cells[20].score > r.cells[8].score);
+    }
+
+    #[test]
+    fn one_sales_burst_is_capped() {
+        // Four weeks of 2/h at the same price; one week sells 200 in weekday-hour 60.
+        let mut rows: Vec<HourRow> = (0..4 * 168).map(|i| sale(MONDAY + i, 2, 1000)).collect();
+        rows[168 + 60] = sale(MONDAY + 168 + 60, 200, 1000);
+        let r = rank(&rows, MONDAY, now());
+        // Capped at 3 × 2: (2 + 6 + 2 + 2) / 4 = 3 against 2.
+        let ratio = r.cells[60].score / r.cells[59].score;
+        assert!((ratio - 1.5f64.powf(0.3)).abs() < 1e-9, "{ratio}");
+    }
+
+    #[test]
+    fn backfilled_prices_count_but_not_as_missing_sales() {
+        // Our collection started two weeks in; the first two weeks are backfilled prices only,
+        // with hour 100 cheap in each of them and the weeks since.
+        let first = MONDAY + 2 * 168;
+        let mut rows: Vec<HourRow> = (first..=now()).map(|h| sale(h, 2, 1000)).collect();
+        for k in 0..4 {
+            let h = MONDAY + k * 168 + 100;
+            if let Some(r) = rows.iter_mut().find(|r| r.hour == h) {
+                r.min_price = 500;
+                r.gold = 1000;
+            }
+        }
+        let rows = listed_between(rows, 1000, MONDAY, first - 1);
+        let mut rows = rows;
+        for k in 0..2 {
+            let h = MONDAY + k * 168 + 100;
+            rows.iter_mut().find(|r| r.hour == h).unwrap().min_price = 500;
+        }
+        let r = rank(&rows, first, now());
+        // Four weeks of price samples: hour 100 stands on its own and scores low.
+        assert!(r.cells[100].score < r.cells[99].score * 0.8);
+        // Sales count from our own collection only: still 2 an hour, not diluted to 1.
+        assert!((r.cells[99].sales - 2.0).abs() < 1e-9);
+        assert_eq!(r.sold, 2 * u64::from(now() - first + 1));
+        assert!(r.hints.is_some());
     }
 }

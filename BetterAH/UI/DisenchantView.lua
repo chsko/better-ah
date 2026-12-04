@@ -122,7 +122,7 @@ end
 
 DisenchantView.CLASSES = { { "armor", "Armor", "What armor gives" }, { "weapon", "Weapons", "What weapons give" } }
 DisenchantView.MATERIAL_LINES = 3 -- a green gives at most three materials
-DisenchantView.MATERIAL_PITCH = 32 -- px from one material's two lines to the next (#366)
+DisenchantView.MATERIAL_PITCH = 42 -- px from one material's two lines to the next (#366, #370)
 DisenchantView.DETAIL_WIDTH = 276 -- the band detail, across the detail panel
 DisenchantView.CHART_DAYS = { 7, 30 }
 
@@ -406,7 +406,7 @@ function DisenchantView:buildBandDetail()
   local W = DisenchantView.DETAIL_WIDTH
   local box = env.CreateFrame("Frame", nil, w.detailLayer)
   box:SetPoint("TOPLEFT", w.detailLayer, "TOPLEFT", 12, -30)
-  box:SetSize(W, 360)
+  box:SetSize(W, 390)
   box:Hide()
   self.bandDetail = box
   local function text(parent, font, x, y, width, justify)

@@ -104,25 +104,10 @@ end
 
 DisenchantView.UP, DisenchantView.DOWN = "|cff1eff00", "|cffff4a3a"
 
--- Money for the narrowest columns: as Money.short, and without copper from 10s up ("12s").
-function DisenchantView.tightMoney(copper)
-  if copper >= 1000 and copper < 10000 then return math.floor(copper / 100) .. "s" end
-  return ns.Money.short(copper)
-end
-
--- Money for a change in the materials table (#366): copper under a silver ("38c"), else only its largest
--- coin, rounded down ("9s", "1g"), so a change never spills into the Adds column before it.
-function DisenchantView.tinyMoney(copper)
-  if copper >= 10000 then return math.floor(copper / 10000) .. "g" end
-  if copper >= 100 then return math.floor(copper / 100) .. "s" end
-  return ns.Money.format(copper)
-end
-
--- A change in green (+) or red (-), like "|cff1eff00+38c|r"; nil without one. short: Money.short;
--- "tiny": DisenchantView.tinyMoney.
+-- A change in green (+) or red (-), like "|cff1eff00+38c|r"; nil without one. short: Money.short.
 function DisenchantView.changeText(delta, short)
   if not delta or delta == 0 then return nil end
-  local money = short == "tiny" and DisenchantView.tinyMoney or short and ns.Money.short or ns.Money.format
+  local money = short and ns.Money.short or ns.Money.format
   if delta > 0 then return DisenchantView.UP .. "+" .. money(delta) .. "|r" end
   return DisenchantView.DOWN .. "-" .. money(-delta) .. "|r"
 end
@@ -137,6 +122,7 @@ end
 
 DisenchantView.CLASSES = { { "armor", "Armor", "What armor gives" }, { "weapon", "Weapons", "What weapons give" } }
 DisenchantView.MATERIAL_LINES = 3 -- a green gives at most three materials
+DisenchantView.MATERIAL_PITCH = 32 -- px from one material's two lines to the next (#366)
 DisenchantView.DETAIL_WIDTH = 276 -- the band detail, across the detail panel
 DisenchantView.CHART_DAYS = { 7, 30 }
 
@@ -146,7 +132,8 @@ function DisenchantView.chanceText(chance)
 end
 
 -- The band detail for one class ({ value, net, breakdown, missing } from rows): the big after-cut value,
--- the value before the cut, and one line per material with its share of the value (0 to 1).
+-- the value before the cut, and one line per material with its share of the value (0 to 1). A line's
+-- adds and change keep their copper ("1g 24s 87c"): the table gives them a line each (#366).
 function DisenchantView.classDetail(class)
   local money = ns.Money.short
   local out = { value = class.net and money(class.net) or "-",
@@ -157,8 +144,8 @@ function DisenchantView.classDetail(class)
     out.lines[#out.lines + 1] = { name = name, fullName = y.name,
       chance = DisenchantView.chanceText(y.chance),
       count = y.min == y.max and tostring(y.min) or (y.min .. "-" .. y.max),
-      adds = y.value and DisenchantView.tightMoney(y.value) or "none",
-      change = DisenchantView.changeText(y.change, "tiny") or (y.change == 0 and "same" or ""),
+      adds = y.value and ns.Money.format(y.value) or "none",
+      change = DisenchantView.changeText(y.change) or (y.change == 0 and "same" or ""),
       share = (y.value and class.value and class.value > 0) and math.min(1, y.value / class.value) or 0 }
   end
   return out
@@ -407,7 +394,7 @@ function DisenchantView:buildBandDetail()
   local W = DisenchantView.DETAIL_WIDTH
   local box = env.CreateFrame("Frame", nil, w.detailLayer)
   box:SetPoint("TOPLEFT", w.detailLayer, "TOPLEFT", 12, -30)
-  box:SetSize(W, 330)
+  box:SetSize(W, 360)
   box:Hide()
   self.bandDetail = box
   local function text(parent, font, x, y, width, justify)
@@ -462,22 +449,23 @@ function DisenchantView:buildBandDetail()
 
   local top = -206 -- the materials table's header
   self.materialsTitle = text(box, "GameFontNormalSmall", 0, top + 16, W)
-  -- Widths from the client's small font (#115, #366): { header, x, width, justify }. A right-aligned value
-  -- wider than its column spills left into the one before, so each column keeps a gap of at least 6 px
-  -- for its header ("Chance" 39, "Count" 33, "Adds" 28, "Change" 29) and its widest value ("2.5%" 26,
-  -- "2-5" 16, "9s 99c" 40, "-99s" 26). Names are shortened ("Lg. Glimmering Shard"); the name may run
-  -- under Chance's empty left part. Adds drops copper from 10s up; Change shows only its largest coin.
-  local cols = { { "Material", 0, 120, "LEFT" }, { "Chance", 110, 40, "RIGHT" }, { "Count", 150, 40, "RIGHT" },
-    { "Adds", 190, 46, "RIGHT" }, { "Change", 236, 40, "RIGHT" } }
-  for _, col in ipairs(cols) do text(box, "GameFontDisableSmall", col[2], top, col[3], col[4]):SetText(col[1]) end
+  -- Two lines per material (#366), so money keeps its copper at 276 px: the name and what it adds, then
+  -- its chance and count in grey with what the latest scan changed. Names are shortened ("Lg. Glimmering
+  -- Shard"); the left texts get 170 px, the money 106 px (wider than "1g 24s 87c" or "+1g 2s 50c").
+  local LEFT, MONEY = 170, W - 170
+  text(box, "GameFontDisableSmall", 0, top, LEFT):SetText("Material")
+  text(box, "GameFontDisableSmall", LEFT, top, MONEY, "RIGHT"):SetText("Adds / change")
   self.materialLines = {}
   for i = 1, DisenchantView.MATERIAL_LINES do
-    local y = top - i * 20
+    local y = top - 18 - (i - 1) * DisenchantView.MATERIAL_PITCH
     local line = {}
-    for c, col in ipairs(cols) do line[c] = text(box, "GameFontHighlightSmall", col[2], y, col[3], col[4]) end
+    line.material = text(box, "GameFontHighlightSmall", 0, y, LEFT)
+    line.adds = text(box, "GameFontHighlightSmall", LEFT, y, MONEY, "RIGHT")
+    line.detail = text(box, "GameFontDisableSmall", 0, y - 13, LEFT)
+    line.change = text(box, "GameFontHighlightSmall", LEFT, y - 13, MONEY, "RIGHT")
     local track = box:CreateTexture(nil, "ARTWORK")
     track:SetColorTexture(0, 0, 0, 0.5)
-    track:SetPoint("TOPLEFT", box, "TOPLEFT", 0, y - 13)
+    track:SetPoint("TOPLEFT", box, "TOPLEFT", 0, y - 27)
     track:SetSize(W, 3)
     local fill = box:CreateTexture(nil, "OVERLAY")
     fill:SetColorTexture(0.79, 0.64, 0.23, 1)
@@ -486,7 +474,8 @@ function DisenchantView:buildBandDetail()
     line.track, line.fill = track, fill
     self.materialLines[i] = line
   end
-  self.materialsNote = text(box, "GameFontDisableSmall", 0, top - (DisenchantView.MATERIAL_LINES + 1) * 20 + 4, W)
+  self.materialsNote = text(box, "GameFontDisableSmall", 0,
+    top - 18 - DisenchantView.MATERIAL_LINES * DisenchantView.MATERIAL_PITCH - 2, W)
   if self.materialsNote.SetWordWrap then self.materialsNote:SetWordWrap(true) end
   self.salvagerNote = w.detailLayer:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   self.salvagerNote:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 42)
@@ -525,11 +514,10 @@ function DisenchantView:renderBandDetail(row, opts, historyOf)
       self.materialsTitle:SetText(c[3])
       for i, line in ipairs(self.materialLines) do
         local m = d.lines[i]
-        line[1]:SetText(m and m.name or "")
-        line[2]:SetText(m and m.chance or "")
-        line[3]:SetText(m and m.count or "")
-        line[4]:SetText(m and m.adds or "")
-        line[5]:SetText(m and m.change or "")
+        line.material:SetText(m and m.name or "")
+        line.adds:SetText(m and m.adds or "")
+        line.detail:SetText(m and (m.chance .. " chance of " .. m.count) or "")
+        line.change:SetText(m and m.change or "")
         line.track:SetShown(m ~= nil)
         line.fill:SetShown(m ~= nil and m.share > 0)
         line.fill:SetWidth(math.max(1, math.floor(W * (m and m.share or 0) + 0.5)))

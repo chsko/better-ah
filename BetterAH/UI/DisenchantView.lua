@@ -110,11 +110,19 @@ function DisenchantView.tightMoney(copper)
   return ns.Money.short(copper)
 end
 
+-- Money for a change in the materials table (#366): copper under a silver ("38c"), else only its largest
+-- coin, rounded down ("9s", "1g"), so a change never spills into the Adds column before it.
+function DisenchantView.tinyMoney(copper)
+  if copper >= 10000 then return math.floor(copper / 10000) .. "g" end
+  if copper >= 100 then return math.floor(copper / 100) .. "s" end
+  return ns.Money.format(copper)
+end
+
 -- A change in green (+) or red (-), like "|cff1eff00+38c|r"; nil without one. short: Money.short;
--- "tight": DisenchantView.tightMoney.
+-- "tiny": DisenchantView.tinyMoney.
 function DisenchantView.changeText(delta, short)
   if not delta or delta == 0 then return nil end
-  local money = short == "tight" and DisenchantView.tightMoney or short and ns.Money.short or ns.Money.format
+  local money = short == "tiny" and DisenchantView.tinyMoney or short and ns.Money.short or ns.Money.format
   if delta > 0 then return DisenchantView.UP .. "+" .. money(delta) .. "|r" end
   return DisenchantView.DOWN .. "-" .. money(-delta) .. "|r"
 end
@@ -149,8 +157,8 @@ function DisenchantView.classDetail(class)
     out.lines[#out.lines + 1] = { name = name, fullName = y.name,
       chance = DisenchantView.chanceText(y.chance),
       count = y.min == y.max and tostring(y.min) or (y.min .. "-" .. y.max),
-      adds = y.value and money(y.value) or "none",
-      change = DisenchantView.changeText(y.change, "tight") or (y.change == 0 and "same" or ""),
+      adds = y.value and DisenchantView.tightMoney(y.value) or "none",
+      change = DisenchantView.changeText(y.change, "tiny") or (y.change == 0 and "same" or ""),
       share = (y.value and class.value and class.value > 0) and math.min(1, y.value / class.value) or 0 }
   end
   return out
@@ -454,10 +462,13 @@ function DisenchantView:buildBandDetail()
 
   local top = -206 -- the materials table's header
   self.materialsTitle = text(box, "GameFontNormalSmall", 0, top + 16, W)
-  -- Widths from the client's small font (#115).
-  -- Names are shortened ("Lg. Glimmering Shard") and the Change column drops copper from 10s up to fit.
-  local cols = { { "Material", 0, 116, "LEFT" }, { "Chance", 116, 42, "RIGHT" }, { "Count", 158, 36, "RIGHT" },
-    { "Adds", 194, 42, "RIGHT" }, { "Change", 236, 40, "RIGHT" } }
+  -- Widths from the client's small font (#115, #366): { header, x, width, justify }. A right-aligned value
+  -- wider than its column spills left into the one before, so each column keeps a gap of at least 6 px
+  -- for its header ("Chance" 39, "Count" 33, "Adds" 28, "Change" 29) and its widest value ("2.5%" 26,
+  -- "2-5" 16, "9s 99c" 40, "-99s" 26). Names are shortened ("Lg. Glimmering Shard"); the name may run
+  -- under Chance's empty left part. Adds drops copper from 10s up; Change shows only its largest coin.
+  local cols = { { "Material", 0, 120, "LEFT" }, { "Chance", 110, 40, "RIGHT" }, { "Count", 150, 40, "RIGHT" },
+    { "Adds", 190, 46, "RIGHT" }, { "Change", 236, 40, "RIGHT" } }
   for _, col in ipairs(cols) do text(box, "GameFontDisableSmall", col[2], top, col[3], col[4]):SetText(col[1]) end
   self.materialLines = {}
   for i = 1, DisenchantView.MATERIAL_LINES do

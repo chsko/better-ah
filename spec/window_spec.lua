@@ -1199,7 +1199,29 @@ describe("Window", function()
         { target(w, 1)[2], target(w, 1)[3], target(w, 1)[4], target(w, 1)[6] })
       assert.equal("Worth 9s 27c after the cut", v.worthText:GetText())
       v.tabButtons.values:Click()
-      assert.equal("13s 39c", band(w, 4)[2], "Values keeps market value")
+      assert.equal("9s 27c", band(w, 4)[2], "Values prices like Targets (#368)")
+      v.rows[4].button:Click()
+      assert.equal("9s 27c", v.classBoxes.armor.value:GetText(), "and so does the band's detail")
+    end)
+
+    it("saves Values' snapshots at the price Targets pays, and doesn't compare with an older kind (#368)", function()
+      local env, w, ns = deSetup()
+      local v = w.disenchantView
+      -- A snapshot from before #368, at market value only: no buy mark.
+      w.addon.disenchant = w.addon.disenchant or {}
+      w.addon.disenchant.snapshots = { ["/1/Horde"] = { { time = env.now - 3600, prices = { [11083] = 9000 },
+        kind = "materials" } } }
+      local listings = { { item = "i:11083", name = "Soul Dust", count = 1, buyout = 100 } }
+      for _ = 1, 9 do listings[#listings + 1] = { item = "i:11083", name = "Soul Dust", count = 1, buyout = 446 } end
+      ns.prices:recordScan("/1/Horde", env.now, listings, true)
+      ns.DisenchantView.snapshot(w.addon, "/1/Horde", env.now, "full")
+      local saved = w.addon.disenchant.snapshots["/1/Horde"]
+      assert.equal(2, #saved)
+      assert.equal(100, saved[2].prices[11083], "the scan's cheapest, under market value")
+      assert.is_true(saved[2].buy)
+      v:render()
+      assert.equal("9s 27c", band(w, 4)[2], "no change against a market-value snapshot")
+      assert.is_nil(v.status:GetText():find("Changes since", 1, true))
     end)
 
     it("edits a target's types, band and profit", function()

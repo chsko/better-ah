@@ -47,7 +47,7 @@ end
 DisenchantView.range = range
 
 -- One row per green band: { band, armor = { value, net, breakdown, missing, change }, weapon = {...}, priced,
--- mats, oldest }. priceOf(materialID) gives a market value or nil; dayOf(materialID), if given, the last day a
+-- mats, oldest }. priceOf(materialID) gives a material price or nil; dayOf(materialID), if given, the last day a
 -- scan or check saw the material, and oldest is the oldest of those among the priced materials.
 -- basePriceOf, if given, prices the materials as an earlier scan saw them (ValueHistory.baseline): change is
 -- then the after-cut value now minus then, and each breakdown line gets change, its price now minus then
@@ -196,19 +196,31 @@ local function snapshots(addon, create)
   return saved and saved.snapshots
 end
 
--- Saves the materials' market values on a market now, when a materials scan or full scan has finished.
--- kind: "full" or "materials", which the status line names (#143).
-function DisenchantView.snapshot(addon, key, now, kind)
-  if not (key and addon and addon.prices) then return end
-  local prices = addon.prices
-  ns.ValueHistory.record(snapshots(addon, true), key, now, function(id)
-    return (prices:marketValue(key, "i:" .. id, now))
-  end, ns.Disenchant.MATERIALS, kind)
+-- What Values, Targets and the sniper price a material at on a market (#250, #368): the lower of its market
+-- value and the latest scan's cheapest (Disenchant.buyPriceOf).
+function DisenchantView.priceOf(prices, key, now)
+  local marketOf = function(id)
+    return key and prices and (prices:marketValue(key, "i:" .. id, now))
+  end
+  local currentOf = key and prices and prices.current and function(id) return prices:current(key, "i:" .. id) end
+  return ns.Disenchant.buyPriceOf(marketOf, currentOf, now)
 end
 
--- The snapshot the shown changes are measured against, or nil.
+-- Saves the materials' prices on a market now, as Values shows them, when a materials scan or full scan has
+-- finished. kind: "full" or "materials", which the status line names (#143). buy marks a snapshot taken at
+-- the lower price (#368); older ones are at market value alone.
+function DisenchantView.snapshot(addon, key, now, kind)
+  if not (key and addon and addon.prices) then return end
+  local snapshot = ns.ValueHistory.record(snapshots(addon, true), key, now,
+    DisenchantView.priceOf(addon.prices, key, now), ns.Disenchant.MATERIALS, kind)
+  snapshot.buy = true
+end
+
+-- The snapshot the shown changes are measured against, or nil. One at market value alone, from before
+-- Values took the lower price (#368), would show a drop that is only the change of price, so it doesn't count.
 function DisenchantView.baseline(addon, key)
-  return ns.ValueHistory.baseline(snapshots(addon), key)
+  local base = ns.ValueHistory.baseline(snapshots(addon), key)
+  return base and base.buy and base or nil
 end
 
 -- The snapshot the shown prices come from, or nil.
@@ -767,9 +779,9 @@ function DisenchantView:setBand(min)
   self:render()
 end
 
--- A band's row priced for buying (targetList), for targets and the sniper.
+-- A band's row, for targets and the sniper.
 function DisenchantView:rowFor(band)
-  for _, row in ipairs(self.targetList or self.list or {}) do
+  for _, row in ipairs(self.list or {}) do
     if row.band.min == band then return row end
   end
   return nil
@@ -830,19 +842,15 @@ function DisenchantView:render()
   local now = addon.auctionAPI and addon.auctionAPI:now() or 0
   local opts = DisenchantView.options(addon)
   local prices = addon.prices
-  local priceOf = function(id)
-    return key and prices and (prices:marketValue(key, "i:" .. id, now))
-  end
   local dayOf = function(id)
     local history = key and prices and prices:history(key, "i:" .. id) or {}
     return history[#history] and history[#history].day
   end
   local base = DisenchantView.baseline(addon, key)
-  self.list = DisenchantView.rows(priceOf, opts, dayOf, base and ns.ValueHistory.priceLookup(base))
-  -- Targets and the sniper pay by the lower of market value and the latest scan's cheapest (#250); Values
-  -- keeps showing market value.
-  local currentOf = key and prices and prices.current and function(id) return prices:current(key, "i:" .. id) end
-  self.targetList = DisenchantView.rows(ns.Disenchant.buyPriceOf(priceOf, currentOf, now), opts)
+  -- Values, Targets and the sniper all price by the lower of market value and the latest scan's cheapest
+  -- (#250, #368), so the tabs agree.
+  self.list = DisenchantView.rows(DisenchantView.priceOf(prices, key, now), opts, dayOf,
+    base and ns.ValueHistory.priceLookup(base))
   -- A target deleted or edited while sniping takes its finds with it at once (#206).
   if self.snipe and self.snipe.running then self.snipe:prune() end
   self.base = base

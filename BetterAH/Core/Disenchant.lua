@@ -235,9 +235,9 @@ function Disenchant.buyPriceOf(marketOf, currentOf, now)
 end
 
 -- The expected value of disenchanting the item, in copper. opts as for yields. priceOf(materialID)
--- gives a material's market value or nil. Returns value (nil when no material has a price), the breakdown
--- ({ id, name, chance, min, max, expected, price, value } per material) and how many materials had
--- no price; or nil, nil, nil, why when the item doesn't disenchant.
+-- gives a material's price (market value, or buyPriceOf's lower price) or nil. Returns value (nil when no
+-- material has a price), the breakdown ({ id, name, chance, min, max, expected, price, value } per material)
+-- and how many materials had no price; or nil, nil, nil, why when the item doesn't disenchant.
 function Disenchant.value(info, priceOf, opts)
   local yields, why = Disenchant.yields(info, opts)
   if not yields then return nil, nil, nil, why end

@@ -1,7 +1,8 @@
 -- Value history (#106): how disenchant values moved. Pure: callers pass prices and history in.
 --
 -- Two kinds of history:
---   * Snapshots: the disenchant materials' market values when a materials scan or a full scan finished,
+--   * Snapshots: the disenchant materials' prices when a materials scan or a full scan finished (since #368
+--     the lower of market value and the scan's cheapest, as Values shows them),
 --     the newest SNAPSHOTS kept per market. A full scan includes the materials (they are in its
 --     listings on Forever), so it updates these values as a materials scan does (#143). Values compares
 --     today's numbers with the snapshot before the latest one, to show what the last scan changed (+X in
@@ -17,7 +18,7 @@ local ValueHistory = {}
 ValueHistory.SNAPSHOTS = 10
 
 -- Saves the materials' prices now as a snapshot of the market. store is the saved table
--- (BetterAHDB.disenchant.snapshots), priceOf(materialID) a market value or nil, materials the list of
+-- (BetterAHDB.disenchant.snapshots), priceOf(materialID) a material price or nil, materials the list of
 -- { id } to save (Disenchant.MATERIALS), kind which scan took it: "full" or "materials" (#143).
 -- Returns the snapshot.
 function ValueHistory.record(store, key, time, priceOf, materials, kind)

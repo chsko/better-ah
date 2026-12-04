@@ -1,6 +1,6 @@
 //! Rolling 30-day per-item stats in UTC hour buckets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -62,6 +62,13 @@ pub struct Stats {
     /// collector learns a new source, `forget_missing_names` lets them be tried again.
     #[serde(default)]
     pub name_sources: u32,
+    /// Items whose price history before `collecting_since` was backfilled from Forever AH
+    /// (#372, [`crate::backfill`]); emptied once the backfill is finished.
+    #[serde(default)]
+    pub backfilled: BTreeSet<u32>,
+    /// Every item is backfilled: later runs skip the backfill.
+    #[serde(default)]
+    pub backfill_finished: bool,
 }
 
 /// What applying one export did.

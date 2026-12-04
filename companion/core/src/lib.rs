@@ -3,6 +3,7 @@
 //! Nothing in this crate does I/O: snapshots go in, sales and stats come out.
 //! The `better-ah-companion` binary wraps it with HTTP and files.
 
+pub mod backfill;
 pub mod export;
 pub mod history;
 pub mod infer;

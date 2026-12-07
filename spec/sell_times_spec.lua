@@ -83,6 +83,79 @@ describe("SellTimes (#221)", function()
     assert.equal("about as good as now", h.better)
   end)
 
+  it("names what the tooltip compares and what to do, by weekday or start time (#374)", function()
+    -- Wednesday 10:00 UTC, best Sunday 20:00 Oslo: days away, so the weekday.
+    local h = SellTimes.hint(data(hints(58, code(96, 0, 2))), 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("Sun vs now", h.compareLabel)
+    assert.equal("+96% price and sales", h.compare)
+    assert.equal("Wait until Sun", h.todo)
+    -- Saturday 23:00 UTC, best 20 h later: under a day, so the start time.
+    local sat23 = MONDAY + 5 * 86400 + 23 * H
+    h = SellTimes.hint(data(hints(143, code(40, 3, 2)), { generated = sat23 }), 16204, "/Normal/Horde", sat23, 3600)
+    assert.equal("20:00 vs now", h.compareLabel)
+    assert.equal("Post 24h now", h.todo)
+    -- A good hour far from the best: post 2h now.
+    h = SellTimes.hint(data(hints(58, code(10, 1, 1))), 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("Post 2h now", h.todo)
+    h = SellTimes.hint(data(hints(58, code(nil, 0, 3))), 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("Sales now", h.compareLabel)
+    assert.equal("None expected", h.compare)
+    h = SellTimes.hint(data(hints(58, code(0, 1, 1))), 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("About the same", h.compare)
+    -- Saturday 10:00 UTC (11:00 Oslo): tomorrow. Monday 22:00 UTC (23:00 Oslo): the coming Sunday.
+    local sat10 = MONDAY + 5 * 86400 + 10 * H
+    h = SellTimes.hint(data(hints(130, code(96, 0, 2)), { generated = sat10 }), 16204, "/Normal/Horde", sat10, 3600)
+    assert.equal("Tomorrow vs now", h.compareLabel)
+    assert.equal("Wait until tomorrow", h.todo)
+    -- Sunday 22:00 UTC (23:00 Oslo), after the best: a week ahead, so not "Sun".
+    local sun22 = MONDAY + 6 * 86400 + 22 * H
+    h = SellTimes.hint(data(hints(166, code(96, 0, 2)), { generated = sun22 }), 16204, "/Normal/Horde", sun22, 3600)
+    assert.equal("Next Sun vs now", h.compareLabel)
+    assert.equal("Wait until next Sun", h.todo)
+    -- In the best window there is nothing to compare.
+    local sun19 = MONDAY + 6 * 86400 + 19 * H
+    h = SellTimes.hint(data(hints(163, code(0, 1, 0)), { generated = sun19 }), 16204, "/Normal/Horde", sun19, 0)
+    assert.is_nil(h.compare)
+    assert.equal("Post 2h now", h.todo)
+  end)
+
+  it("splits the comparison into price and sales when the data file has it (#374)", function()
+    local d = data(hints(58, code(96, 0, 2)))
+    local split = { 58, 0, 1, 1400260, 109, 0 } -- weekday-hour 58 is the 59th code
+    d.items[16204].split = split
+    local h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("Price +40%, sales 2.6x", h.compare)
+    split[4] = 900120
+    h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("Price -10%, sales +20%", h.compare)
+    split[4] = 0
+    h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("+96% price and sales", h.compare, "no split for this hour: the blended figure")
+    d.items[16204].split = { 1, 2 }
+    h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal("+96% price and sales", h.compare, "a broken split is ignored")
+  end)
+
+  it("words a change as a percentage, or a multiple from twice as much", function()
+    assert.equal("+40%", SellTimes.change(140))
+    assert.equal("-25%", SellTimes.change(75))
+    assert.equal("same", SellTimes.change(100))
+    assert.equal("2.0x", SellTimes.change(200))
+    assert.equal("12x", SellTimes.change(1240))
+    assert.same({ 140, 260 }, { SellTimes.decodeSplit(1400260) })
+    assert.is_nil(SellTimes.decodeSplit(0))
+  end)
+
+  it("reads the companion's golden data file with its split (#374)", function()
+    local ns = {}
+    assert(loadfile("companion/core/tests/golden/SellTimes.lua"))("BetterAH", ns)
+    local d = ns.SellTimesData
+    -- Sunday 18:00 UTC, an hour before Illusion Dust's best window: same price, more sales.
+    local h = SellTimes.hint(d, 16204, d.market, d.generated - 5 * H, 3600)
+    assert.equal("Price same, sales +36%", h.compare)
+    assert.equal("20:00 vs now", h.compareLabel)
+  end)
+
   it("shows the best window in the local time it will have then, across a clock change", function()
     -- Saturday 12:00 UTC before a change; the window (Sunday 19:00 UTC) is after it.
     local sat12 = MONDAY + 5 * 86400 + 12 * H

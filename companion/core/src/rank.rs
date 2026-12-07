@@ -50,6 +50,10 @@ pub struct Cell {
     pub min_price: u64,
     /// Average units listed in the hours it was listed.
     pub supply: f64,
+    /// The price side of [`Cell::score`]: relative lowest price, damped toward 1 (#374).
+    pub rel_price: f64,
+    /// The sales side of [`Cell::score`]: capped sales over the item's average hour (#374).
+    pub rel_sales: f64,
 }
 
 /// How now compares with the best window.
@@ -79,7 +83,20 @@ pub struct Hint {
     /// How much better the best window is than the next 3 hours, in percent; `None` when the
     /// next 3 hours have no expected sales at all.
     pub better_by: Option<u32>,
+    /// The best window against the next 3 hours split into its two sides (#374), each as a
+    /// percentage of now (100 = the same): the average relative price and the expected
+    /// sales. `None` when the next 3 hours have no expected sales.
+    pub split: Option<Split>,
     pub advice: Advice,
+}
+
+/// See [`Hint::split`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Split {
+    /// Best window's price as a percentage of now's, 1-9999.
+    pub price: u32,
+    /// Best window's expected sales as a percentage of now's, 1-9999.
+    pub sales: u32,
 }
 
 /// An item's 168 cells, best window and hints.
@@ -219,6 +236,8 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
                 } else {
                     0.0
                 },
+                rel_price: 1.0,
+                rel_sales: 0.0,
             }
         })
         .collect();
@@ -288,6 +307,12 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
         let n = samples as f64;
         let damped = (n * price.unwrap_or(1.0) + PRICE_PRIOR_HOURS) / (n + PRICE_PRIOR_HOURS);
         c.score = score(score_sales[w], damped, mean_sales);
+        c.rel_price = damped;
+        c.rel_sales = if mean_sales > 0.0 {
+            score_sales[w] / mean_sales
+        } else {
+            0.0
+        };
     }
     let window = |start: usize| -> f64 {
         (0..WINDOW_LEN)
@@ -316,9 +341,16 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
     let seen_from = rows.first().map_or(now_hour, |r| r.hour);
     let days = now_hour.saturating_sub(seen_from) / 24;
     let enough = total >= MIN_SALES && days >= MIN_DAYS && best > 0.0;
+    // The two sides of a window (#374): average relative price and summed relative sales.
+    let sides = |start: usize| -> (f64, f64) {
+        let c = |i: usize| &cells[(start + i) % WEEK_HOURS];
+        let price = (0..WINDOW_LEN).map(|i| c(i).rel_price).sum::<f64>() / WINDOW_LEN as f64;
+        (price, (0..WINDOW_LEN).map(|i| c(i).rel_sales).sum())
+    };
+    let best_sides = sides(best_start);
     let hints = enough.then(|| {
         (0..WEEK_HOURS)
-            .map(|n| hint(n, best_start, best, window(n)))
+            .map(|n| hint(n, best_start, best, window(n), best_sides, sides(n)))
             .collect()
     });
 
@@ -342,7 +374,14 @@ fn score(sales: f64, price: f64, mean_sales: f64) -> f64 {
     price.powf(PRICE_WEIGHT) * s.powf(1.0 - PRICE_WEIGHT)
 }
 
-fn hint(now: usize, best_start: usize, best: f64, now_window: f64) -> Hint {
+fn hint(
+    now: usize,
+    best_start: usize,
+    best: f64,
+    now_window: f64,
+    best_sides: (f64, f64),
+    now_sides: (f64, f64),
+) -> Hint {
     let into = (now + WEEK_HOURS - best_start) % WEEK_HOURS;
     let inside = into < WINDOW_LEN;
     let until = if inside {
@@ -382,9 +421,28 @@ fn hint(now: usize, best_start: usize, best: f64, now_window: f64) -> Hint {
         .into_iter()
         .find(|&d| until < usize::from(d))
         .map_or(fallback, Advice::Post);
+    let pct = |a: f64, b: f64| ((a / b) * 100.0).round().clamp(1.0, 9999.0) as u32;
+    let split = if inside {
+        Some(Split {
+            price: 100,
+            sales: 100,
+        })
+    } else {
+        // The score sums hours, so a window's average price and total sales don't always
+        // multiply back to it: sales packed into one hour score lower than the same sales
+        // spread out. A split that would say "now is as good" against a better best window
+        // is left out, and the addon shows the blended figure instead.
+        let (p, s) = (best_sides.0 / now_sides.0, best_sides.1 / now_sides.1);
+        let agrees = p.powf(PRICE_WEIGHT) * s.powf(1.0 - PRICE_WEIGHT) > 1.0;
+        (now_window > 0.0 && now_sides.0 > 0.0 && now_sides.1 > 0.0 && agrees).then(|| Split {
+            price: pct(best_sides.0, now_sides.0),
+            sales: pct(best_sides.1, now_sides.1),
+        })
+    };
     Hint {
         rating,
         better_by,
+        split,
         advice,
     }
 }
@@ -531,6 +589,57 @@ mod tests {
         let h = rank(&rows, MONDAY, now()).hints.unwrap();
         assert_eq!(h[50].rating, Rating::Average);
         assert_eq!(h[50].better_by, Some(35));
+        // Same price, twice the sales: the split says so (#374).
+        assert_eq!(
+            h[50].split,
+            Some(Split {
+                price: 100,
+                sales: 200
+            })
+        );
+        // In the best window both sides are 100; with no sales now there is no split.
+        assert_eq!(
+            h[100].split,
+            Some(Split {
+                price: 100,
+                sales: 100
+            })
+        );
+        assert_eq!(h[10].split, None);
+    }
+
+    #[test]
+    fn split_never_contradicts_a_better_best_window() {
+        // Now (hour 10): 4 sales in one hour. Best (hours 100-102): 2 a hour, the same price.
+        let mut rows = weekly(10, 4, 1000);
+        for w in 100..103 {
+            rows.extend(weekly(w, 2, 1000));
+        }
+        rows.sort_by_key(|r| r.hour);
+        let r = rank(&rows, MONDAY, now());
+        let h = r.hints.unwrap();
+        assert_eq!(r.best_start, 100);
+        // 6 sales spread over three hours beat 4 in one: better, and the split agrees.
+        assert!(h[10].better_by.unwrap() > 0);
+        assert_eq!(
+            h[10].split,
+            Some(Split {
+                price: 100,
+                sales: 150
+            })
+        );
+        // Spread hours (2,2,2) against 9 packed into hour 10 (now = 8-10): the score says the
+        // spread window is better, but the totals say fewer sales at the same price: no split.
+        let mut rows = weekly(10, 9, 1000);
+        for w in 100..103 {
+            rows.extend(weekly(w, 2, 1000));
+        }
+        rows.sort_by_key(|r| r.hour);
+        let r = rank(&rows, MONDAY, now());
+        let h = r.hints.unwrap();
+        assert_eq!(r.best_start, 100);
+        assert!(h[8].better_by.unwrap() > 0);
+        assert_eq!(h[8].split, None);
     }
 
     #[test]

@@ -35,12 +35,27 @@ pub fn encode(h: &Hint) -> u32 {
     h.better_by.unwrap_or(1000) * 16 + advice * 4 + rating
 }
 
+/// A hint's price and sales split (#374) as one integer: `price * 10000 + sales`, each the
+/// best window as a percentage of the next 3 hours (1-9999), or 0 for "no sales expected now".
+pub fn encode_split(h: &Hint) -> u32 {
+    h.split.map_or(0, |s| s.price * 10_000 + s.sales)
+}
+
 /// Hints run-length encoded as `[count, code, count, code, ...]` (168 hints in total), since
 /// most hours repeat the hour before.
 pub fn run_lengths(hints: &[Hint]) -> Vec<u32> {
+    run_lengths_of(hints, encode)
+}
+
+/// The splits (#374) run-length encoded like [`run_lengths`], codes from [`encode_split`].
+pub fn split_run_lengths(hints: &[Hint]) -> Vec<u32> {
+    run_lengths_of(hints, encode_split)
+}
+
+fn run_lengths_of(hints: &[Hint], code: fn(&Hint) -> u32) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
     for h in hints {
-        let c = encode(h);
+        let c = code(h);
         match out.len() {
             n if n >= 2 && out[n - 1] == c => out[n - 2] += 1,
             _ => out.extend([1, c]),
@@ -108,6 +123,7 @@ pub fn page_files(stats: &Stats, now: i64, market: &str) -> Vec<(String, Value)>
                 "median": r.median_price,
                 "cells": cells,
                 "hints": r.hints.as_ref().map(|h| run_lengths(h)),
+                "split": r.hints.as_ref().map(|h| split_run_lengths(h)),
             }),
         ));
     }
@@ -149,6 +165,7 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
         "-- dayBest: start of each Oslo day's best window (UTC weekday-hour), Monday first; false = none."
     );
     let _ = writeln!(out, "-- code = betterBy * 16 + advice * 4 + rating (betterBy 0-999, 1000 = none;\n-- advice 0 wait, 1 = 2h, 2 = 8h, 3 = 24h; rating 0 best, 1 good, 2 average, 3 slow).");
+    let _ = writeln!(out, "-- split: run lengths like hints, code = price * 10000 + sales: the best window as a percentage\n-- of the next 3 hours (100 = same), 0 = no sales expected now.");
     let _ = writeln!(out, "local _, ns = ...");
     let _ = writeln!(out, "ns.SellTimesData = {{");
     let _ = writeln!(out, "  version = {VERSION},");
@@ -173,23 +190,29 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
             r.best_start,
             days.join(", ")
         );
-        let codes: Vec<String> = run_lengths(&hints).iter().map(u32::to_string).collect();
-        let mut line = String::from("     ");
-        for c in codes {
-            if line.len() + c.len() + 2 > 118 {
-                let _ = writeln!(out, "{}", line.trim_end());
-                line = String::from("     ");
-            }
-            line.push(' ');
-            line.push_str(&c);
-            line.push(',');
-        }
-        let _ = writeln!(out, "{}", line.trim_end());
+        write_codes(&mut out, &run_lengths(&hints));
+        let _ = writeln!(out, "    }}, split = {{");
+        write_codes(&mut out, &split_run_lengths(&hints));
         let _ = writeln!(out, "    }} }},");
     }
     let _ = writeln!(out, "  }},");
     let _ = writeln!(out, "}}");
     out
+}
+
+/// Writes codes as Lua list items, wrapped before 118 columns.
+fn write_codes(out: &mut String, codes: &[u32]) {
+    let mut line = String::from("     ");
+    for c in codes.iter().map(u32::to_string) {
+        if line.len() + c.len() + 2 > 118 {
+            let _ = writeln!(out, "{}", line.trim_end());
+            line = String::from("     ");
+        }
+        line.push(' ');
+        line.push_str(&c);
+        line.push(',');
+    }
+    let _ = writeln!(out, "{}", line.trim_end());
 }
 
 fn lua_string(s: &str) -> String {
@@ -212,21 +235,29 @@ fn lua_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rank::Split;
 
     #[test]
     fn encode_packs_all_three_parts() {
         let h = Hint {
             rating: Rating::Average,
             better_by: Some(40),
+            split: Some(Split {
+                price: 140,
+                sales: 260,
+            }),
             advice: Advice::Post(8),
         };
         assert_eq!(encode(&h), 40 * 16 + 2 * 4 + 2);
         let none = Hint {
             rating: Rating::Slow,
             better_by: None,
+            split: None,
             advice: Advice::Wait,
         };
         assert_eq!(encode(&none), 16003);
+        assert_eq!(encode_split(&h), 1_400_260);
+        assert_eq!(encode_split(&none), 0);
     }
 
     #[test]
@@ -234,11 +265,16 @@ mod tests {
         let a = Hint {
             rating: Rating::Slow,
             better_by: None,
+            split: None,
             advice: Advice::Wait,
         };
         let b = Hint {
             rating: Rating::Best,
             better_by: Some(0),
+            split: Some(Split {
+                price: 100,
+                sales: 100,
+            }),
             advice: Advice::Post(2),
         };
         let mut hints = vec![a; 100];

@@ -170,13 +170,16 @@ function TooltipPrices.lines(item, opts)
     end
     if opts.shift and bags > 1 then out.hint = "Hold Shift for all " .. bags .. " in your bags" end
   end
-  -- Best time to sell (#221, #263): how good now is, today's and the week's best 3 hours, and the advice.
+  -- Best time to sell (#221, #263, #374): how good now is, today's and the week's best 3 hours, how the
+  -- week's best compares with now, and the advice. Every row has a label: a double line with an empty one
+  -- gets no height in the game and is drawn over the row above (#374).
   local st = opts.sellTime and item.sellTime
   if st and not st.none then
     rows[#rows + 1] = { label = "Sell now", text = st.word, rating = st.rating }
     if st.today then rows[#rows + 1] = { label = "Best today", text = st.today } end
     rows[#rows + 1] = { label = st.today and "Best this week" or "Best time", text = st.window }
-    rows[#rows + 1] = { label = "", text = st.better .. " · " .. st.advice, dim = true }
+    if st.compare then rows[#rows + 1] = { label = st.compareLabel, text = st.compare } end
+    if st.todo then rows[#rows + 1] = { label = "Advice", text = st.todo } end
   end
   if not value and not item.unsellable then
     out.message = TooltipPrices.NO_PRICE

@@ -16,7 +16,7 @@ Spec #215, tickets #220 and #332.
    when it finds the addon there, and refuses a folder without `BetterAH.toc`.
 4. The last page says **Sync is on**. `/reload` in game once the first sync has finished.
 
-The setup installs for your Windows user only and needs no administrator rights. It copies both
+The setup installs for your Windows user only and needs no administrator rights. It copies the
 programs to `%LOCALAPPDATA%\better-ah-companion`, adds a Task Scheduler task called
 **Better AH sync** and runs it once. The task runs hourly at :45 and a minute after you log on,
 and catches up after the PC was off.
@@ -27,6 +27,20 @@ with `better-ah-companion.exe install` (versions up to 0.2.0); pick the folder o
 
 Silent install, for scripts: `BetterAH-Companion-Setup.exe /VERYSILENT /TARGET="C:\…\BetterAH"`.
 It exits with a non-zero code when the folder has no `BetterAH.toc` or the task can't be added.
+
+## Tray icon
+
+The setup also puts the Better AH icon in the notification area (the tray) and starts it at logon.
+Untick "Show the Better AH icon in the tray" on the folder page, or pass `/NOTRAY` to a silent
+install, to go without it; upgrades keep your choice.
+
+- Hover it to see the last sync time and whether it worked. A red dot means the last sync failed;
+  the tooltip says why and when the last good sync was.
+- Click it for the menu: **Sync now** (starts the Better AH sync task), **Open sell times page**,
+  **Open sync log**, and **Quit**.
+- The icon only shows status. Quitting it does not stop the hourly sync, which the task does.
+  It comes back at the next logon, or start `better-ah-companion-tray.exe` from
+  `%LOCALAPPDATA%\better-ah-companion`.
 
 ## Check it
 
@@ -40,7 +54,7 @@ It exits with a non-zero code when the folder has no `BetterAH.toc` or the task 
 
 ## Remove
 
-Settings › Apps › Installed apps › **Better AH companion** › Uninstall. It removes the task and
+Settings › Apps › Installed apps › **Better AH companion** › Uninstall. It closes the tray icon, removes the task and
 `%LOCALAPPDATA%\better-ah-companion` (the programs and `sync.log`). The addon folder and its data
 files stay.
 

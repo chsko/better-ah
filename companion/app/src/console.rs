@@ -9,7 +9,7 @@ pub const EXPLAIN: &str = "Better AH companion
 
 This program keeps Better AH's sell times and price history data up to date. You don't need to
 run it yourself: the setup (BetterAH-Companion-Setup.exe) turns on a sync that runs every hour
-and at logon.
+and at logon, and puts the Better AH icon in the tray.
 
 Sync log: %LOCALAPPDATA%\\better-ah-companion\\sync.log
 To sync now, run this in a terminal: schtasks /Run /TN \"Better AH sync\"

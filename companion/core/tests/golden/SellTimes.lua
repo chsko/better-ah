@@ -3,6 +3,8 @@
 -- dayBest: start of each Oslo day's best window (UTC weekday-hour), Monday first; false = none.
 -- code = betterBy * 16 + advice * 4 + rating (betterBy 0-999, 1000 = none;
 -- advice 0 wait, 1 = 2h, 2 = 8h, 3 = 24h; rating 0 best, 1 good, 2 average, 3 slow).
+-- split: run lengths like hints, code = price * 10000 + sales: the best window as a percentage
+-- of the next 3 hours (100 = same), 0 = no sales expected now.
 local _, ns = ...
 ns.SellTimesData = {
   version = 1,
@@ -13,6 +15,8 @@ ns.SellTimesData = {
   items = {
     [16204] = { sold = 68, price = 9500, best = 163, dayBest = { false, false, 60, false, false, false, 163 }, hints = {
       58, 16003, 3, 9747, 79, 16003, 16, 16015, 5, 16011, 1, 5483, 1, 1142, 3, 4, 2, 16003,
+    }, split = {
+      58, 0, 3, 1000750, 100, 0, 1, 1000250, 1, 1000136, 3, 1000100, 2, 0,
     } },
   },
 }

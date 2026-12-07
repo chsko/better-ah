@@ -112,23 +112,34 @@ end)
 
 describe("TooltipPrices, best time to sell (#221)", function()
   local TooltipPrices = helper.load("BetterAH/Core/TooltipPrices.lua").TooltipPrices
-  local hint = { rating = 2, word = "Average", window = "Sun 20:00-23:00", better = "40% better", advice = "post 8h" }
+  local hint = { rating = 2, word = "Average", window = "Sun 20:00-23:00", compareLabel = "Sun vs now",
+    compare = "+40% price and sales", todo = "Post 8h now" }
 
   it("adds how good now is, the best window and the advice (mockup A)", function()
     local out = TooltipPrices.lines({ value = 10500, bags = 1, sellTime = hint }, TooltipPrices.options({}))
     local r = out.rows
     assert.same({ label = "Sell now", text = "Average", rating = 2 }, r[2])
     assert.same({ label = "Best time", text = "Sun 20:00-23:00" }, r[3])
-    assert.same({ label = "", text = "40% better · post 8h", dim = true }, r[4])
+    assert.same({ label = "Sun vs now", text = "+40% price and sales" }, r[4])
+    assert.same({ label = "Advice", text = "Post 8h now" }, r[5])
+  end)
+
+  it("gives every row a label, so none is drawn over the one above (#374)", function()
+    local best = { rating = 0, word = "Best", window = "Sun 20:00-23:00", todo = "Post 2h now" }
+    local r = TooltipPrices.lines({ value = 10500, bags = 1, sellTime = best }, TooltipPrices.options({})).rows
+    assert.equal(4, #r, "no comparison in the best window")
+    for _, row in ipairs(r) do assert.truthy(row.label ~= "", "row " .. tostring(row.text)) end
+    assert.same({ label = "Advice", text = "Post 2h now" }, r[4])
   end)
 
   it("adds today's best hours above the week's when there are some (#263)", function()
     local today = { rating = 2, word = "Average", window = "Sun 20:00-23:00", today = "19:00-22:00",
-      better = "40% better", advice = "post 8h" }
+      compareLabel = "Sun vs now", compare = "+40% price and sales", todo = "Post 8h now" }
     local r = TooltipPrices.lines({ value = 10500, bags = 1, sellTime = today }, TooltipPrices.options({})).rows
     assert.same({ label = "Best today", text = "19:00-22:00" }, r[3])
     assert.same({ label = "Best this week", text = "Sun 20:00-23:00" }, r[4])
-    assert.same({ label = "", text = "40% better · post 8h", dim = true }, r[5])
+    assert.same({ label = "Sun vs now", text = "+40% price and sales" }, r[5])
+    assert.same({ label = "Advice", text = "Post 8h now" }, r[6])
   end)
 
   it("adds nothing with too little data or with the setting off", function()

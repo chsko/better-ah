@@ -32,6 +32,24 @@ function SellTimes.decode(code)
   return rating, advice, betterBy
 end
 
+-- A split code (#374): price * 10000 + sales, the best window as a percentage of now. nil, nil for 0 (no
+-- sales expected now) or no code.
+function SellTimes.decodeSplit(code)
+  if type(code) ~= "number" or code <= 0 then return nil end
+  local sales = code % 10000
+  local price = math.floor(code / 10000)
+  if price <= 0 or sales <= 0 then return nil end
+  return price, sales
+end
+
+-- A percentage of now as a change: "+40%", "-10%", "same", or "2.6x" from twice as much up.
+function SellTimes.change(pct)
+  if pct >= 995 then return string.format("%dx", math.floor(pct / 100 + 0.5)) end
+  if pct >= 200 then return string.format("%.1fx", pct / 100) end
+  if pct == 100 then return "same" end
+  return (pct > 100 and "+" or "") .. (pct - 100) .. "%"
+end
+
 -- The 168 codes of an entry's run-length encoded hints ({count, code, ...}), or nil if they don't add up.
 function SellTimes.codes(hints)
   if type(hints) ~= "table" then return nil end
@@ -97,7 +115,8 @@ end
 --   rating 0-3 and word ("Best", "Good", "Average", "Slow"), betterBy (percent or nil), duration (0 = wait,
 --   else 2, 8 or 24 hours), window and short (the week's best window in local time), today and todayShort
 --   (today's best 3 hours in local time, #263, or nil), inToday (now is in them), line (the Post screen's
---   sentence) and lead (its coloured start), better and advice (the parts of the tooltip's last row), price
+--   sentence) and lead (its coloured start), better and advice (the parts of its tail), compareLabel and
+--   compare (the tooltip's "Thu vs now" row, nil in the best window) and todo (its Advice row), price
 --   (typical price in the best window, copper), sold, days, market (name).
 function SellTimes.hint(data, id, market, now, offset)
   if type(data) ~= "table" or data.version ~= SellTimes.VERSION or type(data.items) ~= "table" then return nil end
@@ -120,6 +139,21 @@ function SellTimes.hint(data, id, market, now, offset)
   local rating, advice, betterBy = SellTimes.decode(codes[nowWeek + 1])
   local duration = SellTimes.DURATIONS[advice]
   local window, short = SellTimes.window(best, offset)
+  -- What the tooltip calls the best time (#374), by local day: its start time today, "tomorrow", its weekday,
+  -- or "next Mon" a week ahead, so a weekday never reads as today.
+  local bestDay, bestH, bestM = at(best, offset)
+  local bestAt = now - now % 3600 + untilBest * 3600
+  local days = math.floor((bestAt + offset) / 86400) - math.floor((now + offsetNow) / 86400)
+  local anchor
+  if days <= 0 then
+    anchor = string.format("%02d:%02d", bestH, bestM)
+  elseif days == 1 then
+    anchor = "tomorrow"
+  elseif days >= 7 then
+    anchor = "next " .. bestDay
+  else
+    anchor = bestDay
+  end
   local out = { rating = rating, word = SellTimes.WORDS[rating], betterBy = betterBy, duration = duration,
     window = window, short = short, price = entry.price, sold = entry.sold, days = data.days,
     market = SellTimes.marketName(data.market), generated = data.generated }
@@ -135,27 +169,48 @@ function SellTimes.hint(data, id, market, now, offset)
 
   if rating == 0 then
     out.better, out.advice = "now", "post 2h now"
+    out.todo = "Post 2h now"
     out.lead = "Best time now."
     out.line = "Best time now. Post 2h."
     out.explain = "Now is in the best 3 hours of the week, so a 2h auction sells while it lasts."
     return out
   end
+  -- The tooltip's comparison row (#374): the week's best 3 hours against the next 3, split into price and
+  -- expected sales when the data file has the split for this hour, else the blended price-equivalent of the
+  -- score (rank.rs).
+  out.compareLabel = anchor:sub(1, 1):upper() .. anchor:sub(2) .. " vs now"
+  local split = SellTimes.codes(entry.split)
+  local price, sales = SellTimes.decodeSplit(split and split[nowWeek + 1])
   if betterBy == nil then
     out.better = "no sales expected now"
+    out.compareLabel, out.compare = "Sales now", "None expected"
   elseif betterBy == 0 then
     out.better = "about as good as now"
   else
     out.better = betterBy .. "% better"
   end
+  if betterBy ~= nil then
+    if price then
+      out.compare = "Price " .. SellTimes.change(price) .. ", sales " .. SellTimes.change(sales)
+    elseif betterBy == 0 then
+      out.compare = "About the same"
+    else
+      -- No split (a data file from before #374, or one that would not add up): the blended figure.
+      out.compare = "+" .. betterBy .. "% price and sales"
+    end
+  end
   if duration == 0 then
     out.advice = "wait until then"
+    out.todo = "Wait until " .. anchor
     out.explain = "Even a 24h auction posted now would end before then."
   elseif untilBest < duration then
     out.advice = "post " .. duration .. "h"
+    out.todo = "Post " .. duration .. "h now"
     out.explain = string.format("A %dh auction posted now is still up when the best time starts.", duration)
   else
     -- A "good" hour far from the best window: nearly as good, so posting now is fine.
     out.advice = "or post 2h now"
+    out.todo = "Post 2h now"
     out.explain = "Now is nearly as good as the best time, so a 2h auction now is fine too."
   end
   -- The Post line, as in the mockups (#221, #263): the advice when there is one, else how much better the

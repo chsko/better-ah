@@ -58,17 +58,115 @@ describe("Targets", function()
     assert.same({ armor = true, weapon = true }, Targets.classes(target({ "cloth", "ranged" })))
   end)
 
-  it("keeps targets in the saved list", function()
-    local saved = {}
-    local store = Targets.new(saved)
-    local t, index = store:add(26)
-    assert.equal(1, index)
-    assert.equal(saved[1], t)
-    assert.same({ cloth = true, leather = true, mail = true, plate = true }, t.types)
-    assert.same({ kind = "percent", amount = 10 }, t.profit)
-    assert.is_false(t.enabled, "a new target starts unticked (#206)")
-    store:remove(1)
-    assert.equal(0, #saved)
+  describe("one target per band and class (#386)", function()
+    local bands = { { min = 26, max = 30 }, { min = 31, max = 35 } }
+    local function keys(saved)
+      local out = {}
+      for _, t in ipairs(saved) do out[#out + 1] = t.band .. ":" .. t.class end
+      return out
+    end
+
+    it("fills a row for every band, armor then weapons, unticked with the usual settings", function()
+      local saved = Targets.new({}):list()
+      Targets.normalize(saved, bands)
+      assert.same({ "26:armor", "26:weapon", "31:armor", "31:weapon" }, keys(saved))
+      assert.same({ cloth = true, leather = true, mail = true, plate = true }, saved[1].types)
+      assert.same({ onehand = true, twohand = true, ranged = true }, saved[2].types)
+      assert.same({ kind = "percent", amount = 10 }, saved[1].profit)
+      assert.is_false(saved[1].enabled)
+    end)
+
+    it("puts saved targets on their rows and keeps the same tables", function()
+      local mine = target({ "cloth", "jewelry" }, { kind = "percent", amount = 20 })
+      mine.band = 31
+      local saved = { mine }
+      Targets.normalize(saved, bands)
+      assert.equal(mine, saved[3])
+      assert.equal("armor", mine.class)
+      assert.same({ cloth = true, jewelry = true }, mine.types)
+      assert.is_true(mine.enabled)
+    end)
+
+    it("splits a target of armor and weapons into both rows", function()
+      local both = target({ "cloth", "ranged" })
+      local saved = { both }
+      Targets.normalize(saved, bands)
+      assert.equal(both, saved[1])
+      assert.same({ cloth = true }, both.types)
+      assert.same({ ranged = true }, saved[2].types)
+      assert.same(both.profit, saved[2].profit)
+      assert.are_not.equal(both.profit, saved[2].profit, "a copy, so editing one leaves the other")
+      assert.is_true(saved[2].enabled)
+    end)
+
+    it("keeps the ticked one of two targets for the same row, else the first", function()
+      local first, ticked = target({ "cloth" }), target({ "plate" })
+      first.enabled = false
+      local a, b = target({ "onehand" }), target({ "twohand" })
+      a.enabled, b.enabled = false, false
+      local saved = { first, ticked, a, b }
+      Targets.normalize(saved, bands)
+      assert.equal(4, #saved)
+      assert.equal(ticked, saved[1])
+      assert.equal(a, saved[2])
+    end)
+
+    it("adds a second ticked target's item types to the row, so nothing sniped is lost", function()
+      local cloth, plate = target({ "cloth" }, { kind = "percent", amount = 20 }), target({ "plate" })
+      local saved = { cloth, plate }
+      Targets.normalize(saved, bands)
+      assert.equal(cloth, saved[1])
+      assert.same({ cloth = true, plate = true }, cloth.types)
+      assert.same({ kind = "percent", amount = 20 }, cloth.profit, "the first one's profit")
+    end)
+
+    it("keeps the same types table once the list has its shape", function()
+      local saved = Targets.normalize({}, bands)
+      local types = saved[1].types
+      Targets.normalize(saved, bands)
+      assert.equal(types, saved[1].types)
+    end)
+
+    it("keeps a row whose types were all unticked, by its class", function()
+      local t = target({})
+      t.class = "weapon"
+      local saved = { t }
+      Targets.normalize(saved, bands)
+      assert.equal(t, saved[2])
+      assert.same({}, t.types)
+    end)
+
+    it("drops targets of a band that no longer exists, and types of the other class", function()
+      local old = target({ "cloth" })
+      old.band = 99
+      local mixed = target({ "cloth", "onehand" })
+      mixed.class = "armor"
+      local saved = { old, mixed }
+      Targets.normalize(saved, bands)
+      assert.equal(4, #saved)
+      assert.equal(mixed, saved[1])
+      assert.same({ cloth = true }, mixed.types)
+    end)
+
+    it("changes nothing the second time", function()
+      local saved = { target({ "cloth" }) }
+      Targets.normalize(saved, bands)
+      local before = {}
+      for i, t in ipairs(saved) do before[i] = t end
+      Targets.normalize(saved, bands)
+      assert.same(before, saved)
+      for i, t in ipairs(saved) do assert.equal(before[i], t) end
+    end)
+
+    it("filters rows by class and tick", function()
+      local saved = { target({ "cloth" }) }
+      Targets.normalize(saved, bands)
+      assert.same({ 1, 2, 3, 4 }, Targets.visible(saved, {}))
+      assert.same({ 1, 3 }, Targets.visible(saved, { class = "armor" }))
+      assert.same({ 2, 4 }, Targets.visible(saved, { class = "weapon" }))
+      assert.same({ 1 }, Targets.visible(saved, { ticked = "ticked" }))
+      assert.same({ 3 }, Targets.visible(saved, { class = "armor", ticked = "unticked" }))
+    end)
   end)
 
   it("reads item types from the game's item info", function()

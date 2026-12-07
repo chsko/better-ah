@@ -531,10 +531,13 @@ function SnipeView:keepListed(target, results)
 end
 
 -- The unticked targets sniping also checks now and then, for Profit now on Targets (#270): those with item
--- types and a band row, as { target, row }.
+-- types and a band row that the list's filters show (#386), as { target, row }. With every band a row, the
+-- filters decide what is worth a browse: showing only ticked targets (or only weapons) leaves the rest out.
 function SnipeView:watchable()
   local out = {}
-  for _, t in ipairs(self.dview:targets():list()) do
+  local list = self.dview:targets():list()
+  for _, i in ipairs(ns.Targets.visible(list, self.dview:filter())) do
+    local t = list[i]
     local row = self.dview:rowFor(t.band)
     if not t.enabled and row and next(ns.Targets.classes(t)) then out[#out + 1] = { target = t, row = row } end
   end

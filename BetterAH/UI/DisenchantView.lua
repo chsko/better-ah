@@ -1,18 +1,17 @@
--- The Disenchant view, in tabs. Values (issue #45): what one green of each item level band is worth
--- disenchanted on this market, after the auction house cut, worked out live from the materials' market
--- values; it replaces the spreadsheet step of disenchant sniping. Targets (#47): the greens to buy and
--- the most to pay for each. Snipe (#12) comes next. The rules live in Core/Disenchant.lua and
--- Core/Targets.lua; this file only draws them. Layout follows the mockup linked from #47. Price history
--- (#106): Values marks what the last scan changed in green or red, and the band detail charts a band's
--- daily value with its trend (Core/ValueHistory.lua).
+-- The Disenchant view, in tabs. Targets (#47, merged with Values in #386): one row per green item level
+-- band and class (armor, weapons), each a potential target; ticking one makes it a target the sniper buys
+-- for. A row shows what one green of its band is worth disenchanted on this market after the auction house
+-- cut (#45), the most to pay and the best listing now (#246). The right pane edits the selected row or shows
+-- its band's daily value and materials (#106, #52). Snipe (#12) and Results (#258) follow. The rules live
+-- in Core/Disenchant.lua and Core/Targets.lua; this file only draws them. Layout follows the mockup linked
+-- from #386.
 local _, ns = ...
 ns = ns or {}
 
 local DisenchantView = {}
 DisenchantView.__index = DisenchantView
 
-DisenchantView.TABS = { { "values", "Values" }, { "targets", "Targets" }, { "snipe", "Snipe" },
-  { "results", "Results" } }
+DisenchantView.TABS = { { "targets", "Targets" }, { "snipe", "Snipe" }, { "results", "Results" } }
 -- Laid out to fit beside the scroll bar (518 px): the names keep their room, the money columns give it up.
 -- The target name already says its item types ("Armor, ilvl 26-30"), so the list has no column for them.
 -- Cheapest and Profit now are the target's best listing right now (#246). Target profit, the profit the
@@ -28,11 +27,11 @@ DisenchantView.NOW_TINT = 0.12
 DisenchantView.INFO_RETRIES = 10 -- re-draws, a second apart, while item details for Profit now load
 local TAB_HEIGHT = 28 -- the tab row above each tab's own panel
 
--- Bands are item level, which is all a green's disenchant depends on; the band detail names the usual
--- required level (#283).
-DisenchantView.COLUMNS = {
-  { "Item level", 4, 90 }, { "Armor", 100, 155 }, { "Weapon", 260, 155 }, { "Oldest price", 420, 115 },
-}
+-- The filters above the target list (#386), saved in BetterAHDB.disenchant.filter.
+DisenchantView.CLASS_FILTERS = { { "all", "Armor and weapons" }, { "armor", "Armor" }, { "weapon", "Weapons" } }
+DisenchantView.TICK_FILTERS = { { "all", "All targets" }, { "ticked", "Ticked" }, { "unticked", "Unticked" } }
+-- The right pane's two pages for the selected row, saved in BetterAHDB.disenchant.pane.
+DisenchantView.PANES = { { "target", "Target" }, { "materials", "Materials" } }
 
 -- The view's settings, saved in BetterAHDB.disenchant and shared with Settings (#301).
 function DisenchantView.options(addon)
@@ -112,13 +111,6 @@ function DisenchantView.changeText(delta, short)
   return DisenchantView.DOWN .. "-" .. money(-delta) .. "|r"
 end
 
--- A value cell: the value after the cut, marked * when some material had no price, or - with none, then
--- what the last scan changed.
-function DisenchantView.cellText(class)
-  if not class.net then return "-" end
-  local change = DisenchantView.changeText(class.change, true)
-  return ns.Money.format(class.net) .. ((class.missing or 0) > 0 and " *" or "") .. (change and (" " .. change) or "")
-end
 
 DisenchantView.CLASSES = { { "armor", "Armor", "What armor gives" }, { "weapon", "Weapons", "What weapons give" } }
 DisenchantView.MATERIAL_LINES = 3 -- a green gives at most three materials
@@ -156,7 +148,8 @@ end
 function DisenchantView.targetWorth(target, row)
   if not row then return nil, false end
   local worth, missing
-  for class in pairs(ns.Targets.classes(target)) do
+  local classes = target.class and { [target.class] = true } or ns.Targets.classes(target)
+  for class in pairs(classes) do
     local v = row[class]
     if v.net and (not worth or v.net < worth) then worth = v.net end
     if (v.missing or 0) > 0 then missing = true end
@@ -164,12 +157,14 @@ function DisenchantView.targetWorth(target, row)
   return worth, missing == true
 end
 
--- A target's name: its types and its item level band, like "Armor, ilvl 26-30" (#283). The band is item
--- level; the usual required level is in the row's tooltip and the band drop-down.
+-- A target's name: its class and its item level band, like "Armor, ilvl 26-30" (#283, #386). The band is
+-- item level; the usual required level is in the row's tooltip and the editor.
 function DisenchantView.targetName(target, row)
+  local kind = target.class == "weapon" and "Weapons" or target.class == "armor" and "Armor"
+    or ns.Targets.typesText(target)
   local band = row and row.band
-  if not band then return ns.Targets.typesText(target) end
-  return ns.Targets.typesText(target) .. ", ilvl " .. range(band.min, band.max)
+  if not band then return kind end
+  return kind .. ", ilvl " .. range(band.min, band.max)
 end
 
 -- Target profit's cell (#283): the profit the target asks of one green, in gold so it compares with Profit
@@ -191,7 +186,7 @@ local function snapshots(addon, create)
   return saved and saved.snapshots
 end
 
--- What Values, Targets and the sniper price a material at on a market (#250, #368): the lower of its market
+-- What Targets and the sniper price a material at on a market (#250, #368): the lower of its market
 -- value and the latest scan's cheapest (Disenchant.buyPriceOf).
 function DisenchantView.priceOf(prices, key, now)
   local marketOf = function(id)
@@ -201,7 +196,7 @@ function DisenchantView.priceOf(prices, key, now)
   return ns.Disenchant.buyPriceOf(marketOf, currentOf, now)
 end
 
--- Saves the materials' prices on a market now, as Values shows them, when a materials scan or full scan has
+-- Saves the materials' prices on a market now, as Targets shows them, when a materials scan or full scan has
 -- finished. kind: "full" or "materials", which the status line names (#143). buy marks a snapshot taken at
 -- the lower price (#368); older ones are at market value alone.
 function DisenchantView.snapshot(addon, key, now, kind)
@@ -212,7 +207,7 @@ function DisenchantView.snapshot(addon, key, now, kind)
 end
 
 -- The snapshot the shown changes are measured against, or nil. One at market value alone, from before
--- Values took the lower price (#368), would show a drop that is only the change of price, so it doesn't count.
+-- worth took the lower price (#368), would show a drop that is only the change of price, so it doesn't count.
 function DisenchantView.baseline(addon, key)
   local base = ns.ValueHistory.baseline(snapshots(addon), key)
   return base and base.buy and base or nil
@@ -224,7 +219,7 @@ function DisenchantView.latest(addon, key)
 end
 
 function DisenchantView.new(window, addon)
-  return setmetatable({ window = window, env = window.env, addon = addon, tab = "values" }, DisenchantView)
+  return setmetatable({ window = window, env = window.env, addon = addon, tab = "targets" }, DisenchantView)
 end
 
 local function subPanel(env, parent, width, height)
@@ -266,7 +261,6 @@ function DisenchantView:build(f, x, y, width, height)
   if salvager.SetHitRectInsets then salvager:SetHitRectInsets(0, -84, 0, 0) end
   self.salvagerButton, self.salvagerLabel = salvager, label
 
-  self:buildValues(subPanel(env, panel, width, height), width)
   self:buildTargets(subPanel(env, panel, width, height), width)
   self.snipe = ns.SnipeView.new(self)
   self.snipePanel = subPanel(env, panel, width, height)
@@ -279,9 +273,30 @@ function DisenchantView:build(f, x, y, width, height)
   return panel
 end
 
-function DisenchantView:buildValues(p, width)
+-- While sniping runs, ticking a target or changing a ticked one changes what the sniper buys at once (#206).
+-- Shown at the end of the filter line (#212, #386).
+DisenchantView.TARGETS_LIVE_HINT = "|cffffd100Sniping:|r ticks and changes act at once."
+
+DisenchantView.LIST_TOP = 20 -- how far the target list moves down for the filter line (#386)
+DisenchantView.TARGET_ROWS = 18 -- rows that fit between the filter line and Start sniping
+
+-- The filters ({ class, ticked }), saved with the view's settings.
+function DisenchantView:filter()
+  local addon = self.addon
+  addon.disenchant = addon.disenchant or {}
+  addon.disenchant.filter = addon.disenchant.filter or {}
+  return addon.disenchant.filter
+end
+
+function DisenchantView:setFilter(key, value)
+  self:filter()[key] = value ~= "all" and value or nil
+  self.targetOffset = 0
+  self:render()
+end
+
+function DisenchantView:buildTargets(p, width)
   local env = self.env
-  self.valuesPanel = p
+  self.targetsPanel = p
   local mats = env.CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
   mats:SetSize(120, 22)
   mats:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
@@ -296,65 +311,34 @@ function DisenchantView:buildValues(p, width)
   status:SetPoint("LEFT", mats, "RIGHT", 10, 0)
   status:SetPoint("RIGHT", p, "RIGHT", 0, 0)
   status:SetJustifyH("LEFT")
-  if status.SetMaxLines then status:SetMaxLines(2) end -- clear of the column headers below
+  if status.SetMaxLines then status:SetMaxLines(2) end -- two lines still clear the filters below
   self.status = status
   self.loading = ns.Loading.attach(env, p, status, { "LEFT", mats, "RIGHT", 10, 0 })
 
-  self.rows = self.window:buildRows(p, DisenchantView.COLUMNS, function(index) self:selectRow(index) end)
+  self.classDrop = ns.Dropdown.radio(env, p, { width = 150, height = 20, options = DisenchantView.CLASS_FILTERS,
+    get = function() return self:filter().class or "all" end,
+    set = function(v) self:setFilter("class", v) end, title = "Show",
+    tip = "Show armor, weapons or both." })
+  self.classDrop:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -27)
+  self.tickDrop = ns.Dropdown.radio(env, p, { width = 110, height = 20, options = DisenchantView.TICK_FILTERS,
+    get = function() return self:filter().ticked or "all" end,
+    set = function(v) self:setFilter("ticked", v) end, title = "Show",
+    tip = "Show every target, only ticked ones (sniped) or only unticked ones." })
+  self.tickDrop:SetPoint("LEFT", self.classDrop, "RIGHT", 8, 0)
+  local count = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  count:SetPoint("LEFT", self.tickDrop, "RIGHT", 10, 0)
+  count:SetPoint("RIGHT", p, "RIGHT", 0, 0)
+  count:SetJustifyH("RIGHT")
+  if count.SetMaxLines then count:SetMaxLines(1) end
+  self.targetsCount = count
 
-  local note = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  note:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -32 - (#ns.Disenchant.greenBands() + 1) * 18 - 8)
-  note:SetWidth(width - 8)
-  note:SetJustifyH("LEFT")
-  note:SetText("One green's value disenchanted, after the 5% cut, by item level. * A material has no "
-    .. "price yet.")
-  self.note = note
-end
-
-DisenchantView.TARGETS_HINT = "Greens to buy for disenchanting. A target's max price is what its band is "
-  .. "worth after the cut, minus its target profit."
--- While sniping runs, ticking a target or changing a ticked one changes what the sniper buys at once (#206).
--- Shown on its own line under New target (#212).
-DisenchantView.TARGETS_LIVE_HINT = "|cffffd100Sniping is running.|r Ticking a target, or changing a ticked "
-  .. "one, takes effect right away."
-
-DisenchantView.LIVE_ROOM = 16 -- how far the target list moves down for the "Sniping is running" line
-DisenchantView.TARGET_ROWS = 19 -- one row fewer than other lists, so the moved list clears Start sniping
-
-function DisenchantView:buildTargets(p, width)
-  local env = self.env
-  self.targetsPanel = p
-  local new = env.CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-  new:SetSize(100, 22)
-  new:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
-  new:SetText("New target")
-  new:SetScript("OnClick", function() self:newTarget(self.selected or 26) end)
-  ns.Window.tooltip(env, new, "New target", "Add a target for green armor, in the band selected on Values "
-    .. "(item level 26-30 if none). Change its item types, band and profit on the right.")
-  self.newButton = new
-  local hint = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  hint:SetPoint("LEFT", new, "RIGHT", 10, 0)
-  hint:SetPoint("RIGHT", p, "RIGHT", 0, 0)
-  hint:SetJustifyH("LEFT")
-  if hint.SetMaxLines then hint:SetMaxLines(2) end
-  hint:SetText(DisenchantView.TARGETS_HINT)
-  self.targetsHint = hint
-  local live = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  live:SetPoint("TOPLEFT", new, "BOTTOMLEFT", 2, -5)
-  live:SetPoint("RIGHT", p, "RIGHT", 0, 0)
-  live:SetJustifyH("LEFT")
-  if live.SetMaxLines then live:SetMaxLines(1) end
-  live:SetText(DisenchantView.TARGETS_LIVE_HINT)
-  live:Hide()
-  self.targetsLive = live
-
-  -- The list sits a line lower than on the other tabs, to leave room for the line above (#212).
+  -- The list sits lower than on the other tabs, to leave room for the filter line.
   local list = env.CreateFrame("Frame", nil, p)
-  list:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -DisenchantView.LIVE_ROOM)
+  list:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -DisenchantView.LIST_TOP)
   list:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", 0, 0)
   self.targetOffset = 0
   self.targetRows = self.window:buildRows(list, DisenchantView.TARGET_COLUMNS,
-    function(index) self:selectTarget(index + self.targetOffset) end,
+    function(r) self:selectTarget(self:rowIndex(r)) end,
     function(offset) self.targetOffset = offset; self:render() end, nil, DisenchantView.TARGET_ROWS)
   p:EnableMouseWheel(true)
   p:SetScript("OnMouseWheel", function(_, delta) self.targetOffset = self.targetOffset - delta * 3; self:render() end)
@@ -362,16 +346,16 @@ function DisenchantView:buildTargets(p, width)
     local box = env.CreateFrame("CheckButton", nil, cells.button, "UICheckButtonTemplate")
     box:SetSize(18, 18)
     box:SetPoint("LEFT", cells.button, "LEFT", 2, 0)
-    box:SetScript("OnClick", function(b) self:setEnabled(r + self.targetOffset, b:GetChecked()) end)
-    ns.Window.tooltip(env, box, "Snipe this target", "Tick to snipe this target, untick to keep it without "
-      .. "sniping it. While sniping runs, this takes effect right away.")
+    box:SetScript("OnClick", function(b) self:setEnabled(self:rowIndex(r), b:GetChecked()) end)
+    ns.Window.tooltip(env, box, "Snipe this target", "Tick to snipe this target, untick to stop. Unticking "
+      .. "keeps its settings. While sniping runs, this takes effect right away.")
     cells.check = box
     local tint = cells.button:CreateTexture(nil, "BACKGROUND")
     tint:SetAllPoints(cells.button)
     tint:SetColorTexture(1, 1, 1, 0)
     tint:Hide()
     cells.tint = tint
-    cells.button:SetScript("OnEnter", function(b) self:showNowTip(b, r + self.targetOffset) end)
+    cells.button:SetScript("OnEnter", function(b) self:showNowTip(b, self:rowIndex(r)) end)
     cells.button:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
   end
   local start = env.CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
@@ -383,10 +367,15 @@ function DisenchantView:buildTargets(p, width)
   end)
   self.startButton = start
   self.targetsEmpty = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  self.targetsEmpty:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -56 - DisenchantView.LIVE_ROOM)
+  self.targetsEmpty:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -56 - DisenchantView.LIST_TOP)
   self.targetsEmpty:SetWidth(width - 8)
   self.targetsEmpty:SetJustifyH("LEFT")
-  self.targetsEmpty:SetText("No targets yet. Press New target, or pick a band on Values and make one from it.")
+  self.targetsEmpty:SetText("No targets match these filters.")
+end
+
+-- The saved list's index of the r-th row on screen, through the filters and the scroll offset, or nil.
+function DisenchantView:rowIndex(r)
+  return self.shown and self.shown[r + self.targetOffset]
 end
 
 -- The trend under the chart: "Trend +1s 20c over 12 days" in green or red, or why there is none. span is
@@ -399,13 +388,14 @@ function DisenchantView.trendText(change, points, span)
   return "Trend " .. DisenchantView.changeText(change) .. " " .. over
 end
 
--- The Values tab's band detail (#52): both classes' after-cut values side by side, a chart of the chosen
--- class's daily value with its trend (#106), and its materials as a table with a bar for each one's share.
+-- The band detail (#52), the right pane's Materials page (#386): both classes' after-cut values side by
+-- side, a chart of the chosen class's daily value with its trend (#106), and its materials as a table with
+-- a bar for each one's share.
 function DisenchantView:buildBandDetail()
   local env, w = self.env, self.window
   local W = DisenchantView.DETAIL_WIDTH
   local box = env.CreateFrame("Frame", nil, w.detailLayer)
-  box:SetPoint("TOPLEFT", w.detailLayer, "TOPLEFT", 12, -30)
+  box:SetPoint("TOPLEFT", w.detailLayer, "TOPLEFT", 12, -DisenchantView.PANE_TOP)
   box:SetSize(W, 390)
   box:Hide()
   self.bandDetail = box
@@ -490,7 +480,7 @@ function DisenchantView:buildBandDetail()
     top - 18 - DisenchantView.MATERIAL_LINES * DisenchantView.MATERIAL_PITCH - 2, W)
   if self.materialsNote.SetWordWrap then self.materialsNote:SetWordWrap(true) end
   self.salvagerNote = w.detailLayer:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  self.salvagerNote:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 42)
+  self.salvagerNote:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 12)
   self.salvagerNote:SetWidth(W)
   self.salvagerNote:SetJustifyH("LEFT")
   self.salvagerNote:Hide()
@@ -559,26 +549,44 @@ function DisenchantView:renderBandDetail(row, opts, historyOf)
   self.salvagerNote:Show()
 end
 
--- Controls on the detail panel: the Values tab's "make a target" button and the target editor.
+DisenchantView.PANE_TOP = 58 -- where the Target and Materials pages start, under their two buttons
+
+-- The right pane's page (#386): "target" (the editor) or "materials" (the band detail), remembered.
+function DisenchantView:pane()
+  local saved = self.addon.disenchant and self.addon.disenchant.pane
+  return saved == "materials" and "materials" or "target"
+end
+
+function DisenchantView:setPane(pane)
+  self:dropFocus()
+  local addon = self.addon
+  addon.disenchant = addon.disenchant or {}
+  addon.disenchant.pane = pane
+  local t = self:current()
+  if t then self.detailClass = t.class end
+  self:render()
+end
+
+-- Controls on the detail panel: the Target / Materials buttons, the target editor and the band detail.
 function DisenchantView:buildEditors()
   local env, w = self.env, self.window
-  local make = env.CreateFrame("Button", nil, w.detailLayer, "UIPanelButtonTemplate")
-  make:SetSize(DisenchantView.DETAIL_WIDTH, 22)
-  make:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 12)
-  make:SetText("Make a target")
-  ns.Window.tooltip(env, make, "Make a target", "Add a target for the greens shown above (armor or weapons) "
-    .. "in this band, then change it on Targets.")
-  make:SetScript("OnClick", function()
-    if self.selected then self:newTarget(self.selected, self.detailClass) end
-  end)
-  make:Hide()
-  self.makeButton = make
+  self.paneButtons = {}
+  for i, pane in ipairs(DisenchantView.PANES) do
+    local b = ns.Window.entryButton(env, w.detailLayer, 90)
+    b:SetPoint("TOPLEFT", w.detailLayer, "TOPLEFT", 12 + (i - 1) * 94, -32)
+    b:SetText(pane[2])
+    b:SetScript("OnClick", function() self:setPane(pane[1]) end)
+    b:Hide()
+    self.paneButtons[pane[1]] = b
+  end
+  ns.Window.tooltip(env, self.paneButtons.target, "Target", "Item types and profit for this target.")
+  ns.Window.tooltip(env, self.paneButtons.materials, "Materials",
+    "What this band is worth day by day, and what each material adds.")
   self:buildBandDetail()
 
   local box = env.CreateFrame("Frame", nil, w.detailLayer)
-  -- Under the title, which can take two lines.
-  box:SetPoint("TOPLEFT", w.detailTitle, "BOTTOMLEFT", 0, -8)
-  box:SetSize(196, 360)
+  box:SetPoint("TOPLEFT", w.detailLayer, "TOPLEFT", 12, -DisenchantView.PANE_TOP - 2)
+  box:SetSize(196, 300)
   box:Hide()
   self.editor = box
   local function label(text, y)
@@ -597,36 +605,32 @@ function DisenchantView:buildEditors()
   end
 
   label("Item types", 0)
+  -- Only the row's class's types show (#386); render places them.
   self.typeBoxes = {}
-  for i, t in ipairs(ns.Targets.TYPES) do
+  for _, t in ipairs(ns.Targets.TYPES) do
     local c = env.CreateFrame("CheckButton", nil, box, "UICheckButtonTemplate")
     c:SetSize(20, 20)
-    c:SetPoint("TOPLEFT", box, "TOPLEFT", ((i - 1) % 2) * 98, -14 - math.floor((i - 1) / 2) * 20)
     local text = c.Text
     if not text then
       text = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
       text:SetPoint("LEFT", c, "RIGHT", 1, 0)
     end
     text:SetText(t.label)
+    c.label = text
     if c.SetHitRectInsets then c:SetHitRectInsets(0, -70, 0, 0) end
     c:SetScript("OnClick", function(b) self:setType(t.id, b:GetChecked()) end)
     self.typeBoxes[t.id] = c
   end
 
-  label("Level band", -122)
-  self.bandDrop = ns.Dropdown.radio(env, box, { width = 196, height = 20, options = DisenchantView.bandOptions,
-    get = function()
-      local t = self:current()
-      return t and t.band
-    end,
-    set = function(min) self:setBand(min) end, empty = "-", title = "Level band",
-    tip = "The item level of the greens this target snipes, and the required level they usually have." })
-  self.bandDrop:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -139)
+  self.bandText = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  self.bandText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -78)
+  self.bandText:SetWidth(DisenchantView.DETAIL_WIDTH)
+  self.bandText:SetJustifyH("LEFT")
 
-  label("Target profit", -168)
+  label("Target profit", -100)
   local profit = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
   profit:SetSize(70, 20)
-  profit:SetPoint("TOPLEFT", box, "TOPLEFT", 6, -184)
+  profit:SetPoint("TOPLEFT", box, "TOPLEFT", 6, -116)
   profit:SetAutoFocus(false)
   -- What is typed belongs to the target (and unit) that had the box when typing started, whatever is
   -- selected by the time focus goes. Escape drops it.
@@ -645,36 +649,54 @@ function DisenchantView:buildEditors()
     self:saveProfit()
   end)
   self.profitInput = profit
-  self.goldButton = button("Gold", 50, -184, 84, function() self:setProfitKind("gold") end)
-  self.percentButton = button("%", 40, -184, 136, function() self:setProfitKind("percent") end)
+  self.goldButton = button("Gold", 50, -116, 84, function() self:setProfitKind("gold") end)
+  self.percentButton = button("%", 40, -116, 136, function() self:setProfitKind("percent") end)
   ns.Window.tooltip(env, self.percentButton, "Profit as a percent",
     "The share of what the item is worth disenchanted that you want to keep.")
 
   self.worthText = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  self.worthText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -214)
+  self.worthText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -146)
   self.worthText:SetWidth(196)
   self.worthText:SetJustifyH("LEFT")
-  label("Most it buys at", -240)
+  label("Most it buys at", -172)
   self.maxText = box:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  self.maxText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -256)
+  self.maxText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -188)
   -- The best listing right now and its profit (#246), in Profit now's colour.
   self.nowText = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  self.nowText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -278)
+  self.nowText:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -210)
   self.nowText:SetWidth(196)
   self.nowText:SetJustifyH("LEFT")
   self.editorStatus = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  self.editorStatus:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -294)
+  self.editorStatus:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -226)
   self.editorStatus:SetWidth(196)
   self.editorStatus:SetJustifyH("LEFT")
-  self.deleteButton = button("Delete target", 110, -336, 0, function() self:deleteTarget() end)
 end
 
--- The saved targets.
+-- Lays out the editor's item type boxes for a class: only that class's types, two to a line.
+function DisenchantView:placeTypeBoxes(class)
+  local i = 0
+  for _, t in ipairs(ns.Targets.TYPES) do
+    local c = self.typeBoxes[t.id]
+    if t.class == class then
+      c:ClearAllPoints()
+      c:SetPoint("TOPLEFT", self.editor, "TOPLEFT", (i % 2) * 98, -14 - math.floor(i / 2) * 20)
+      c:Show()
+      i = i + 1
+    else
+      c:Hide()
+    end
+  end
+end
+
+-- The saved targets: one per green band and class, in that order (#386). Saved lists from before the merge
+-- are rewritten on first use (Targets.normalize); after that it keeps every table where it is.
 function DisenchantView:targets()
   local addon = self.addon
   addon.disenchant = addon.disenchant or {}
   addon.disenchant.targets = addon.disenchant.targets or {}
-  return ns.Targets.new(addon.disenchant.targets)
+  local saved = addon.disenchant.targets
+  ns.Targets.normalize(saved, ns.Disenchant.greenBands())
+  return ns.Targets.new(saved)
 end
 
 -- Ends typing in the profit box (saving it for its target) before the selection moves on.
@@ -687,7 +709,7 @@ function DisenchantView:hideEditors()
   self:dropFocus()
   if self.snipe then self.snipe:hide() end
   if self.editor then self.editor:Hide() end
-  if self.makeButton then self.makeButton:Hide() end
+  if self.paneButtons then for _, b in pairs(self.paneButtons) do b:Hide() end end
   if self.bandDetail then self.bandDetail:Hide(); self.salvagerNote:Hide() end
   if self.results then self.results:hide() end
 end
@@ -707,42 +729,16 @@ function DisenchantView:setSalvager(on)
   self:render()
 end
 
-function DisenchantView:selectRow(index)
-  local row = self.list and self.list[index]
-  if not row then return end
-  self.selected = row.band.min
-  self:render()
-end
-
 function DisenchantView:selectTarget(index)
   self:dropFocus()
-  if not self:targets():list()[index] then return end
-  self.target, self.message = index, nil
+  local t = index and self:targets():list()[index]
+  if not t then return end
+  self.target, self.message, self.detailClass = index, nil, t.class
   self:render()
 end
 
 function DisenchantView:current()
   return self.target and self:targets():list()[self.target]
-end
-
--- class: "weapon" for a target of the three weapon types, else the four armor types.
-function DisenchantView:newTarget(band, class)
-  self:dropFocus()
-  local target, index = self:targets():add(band)
-  if class == "weapon" then
-    target.types = {}
-    for _, t in ipairs(ns.Targets.TYPES) do if t.class == "weapon" then target.types[t.id] = true end end
-  end
-  self.tab, self.target, self.message = "targets", index, nil
-  self:render()
-end
-
-function DisenchantView:deleteTarget()
-  self:dropFocus()
-  if not self:current() then return end
-  self:targets():remove(self.target)
-  self.target = nil
-  self:render()
 end
 
 function DisenchantView:setEnabled(index, on)
@@ -753,27 +749,10 @@ end
 
 function DisenchantView:setType(id, on)
   local t = self:current()
-  if not t then return end
+  local kind = ns.Targets.BY_ID[id]
+  if not (t and kind and kind.class == t.class) then return end
   t.types = t.types or {}
   t.types[id] = on and true or nil
-  self.message = nil
-  self:render()
-end
-
--- The level band drop-down's entries: { band.min, "ilvl 26-30 (req. 21-25)" } per green band.
-function DisenchantView.bandOptions()
-  local out = {}
-  for _, band in ipairs(ns.Disenchant.greenBands()) do
-    out[#out + 1] = { band.min, string.format("ilvl %s (req. %s)", range(band.min, band.max),
-      range(band.required.min, band.required.max, band.max)) }
-  end
-  return out
-end
-
-function DisenchantView:setBand(min)
-  local t = self:current()
-  if not t then return end
-  t.band = min
   self.message = nil
   self:render()
 end
@@ -846,8 +825,7 @@ function DisenchantView:render()
     return history[#history] and history[#history].day
   end
   local base = DisenchantView.baseline(addon, key)
-  -- Values, Targets and the sniper all price by the lower of market value and the latest scan's cheapest
-  -- (#250, #368), so the tabs agree.
+  -- Targets and the sniper price by the lower of market value and the latest scan's cheapest (#250, #368).
   self.list = DisenchantView.rows(DisenchantView.priceOf(prices, key, now), opts, dayOf,
     base and ns.ValueHistory.priceLookup(base))
   -- A target deleted or edited while sniping takes its finds with it at once (#206).
@@ -858,38 +836,35 @@ function DisenchantView:render()
   self.today = ns.MarketValue.day(now)
   self.salvagerButton:SetChecked(opts.salvager)
   for id, b in pairs(self.tabButtons) do ns.Window.markSelected(b, id == self.tab) end
-  self.valuesPanel:SetShown(self.tab == "values")
   self.targetsPanel:SetShown(self.tab == "targets")
   self.snipePanel:SetShown(self.tab == "snipe")
   if self.tab ~= "snipe" then self.snipe:hide() end
   self.resultsPanel:SetShown(self.tab == "results")
   if self.tab ~= "results" then self.results:hide() end
   -- Only hidden when it goes away: hiding the editor would take focus from the profit box.
-  if self.tab ~= "targets" then self.editor:Hide() end
-  if self.tab ~= "values" then
-    self.makeButton:Hide()
+  if self.tab ~= "targets" then
+    self.editor:Hide()
     self.bandDetail:Hide()
     self.salvagerNote:Hide()
+    for _, b in pairs(self.paneButtons) do b:Hide() end
   end
   if self.tab == "targets" then
-    self:renderTargets()
+    self:renderTargets(key, opts)
   elseif self.tab == "snipe" then
     self.snipe:render()
   elseif self.tab == "results" then
     self.results:render()
-  else
-    self:renderValues(key, opts)
   end
 end
 
-function DisenchantView:renderValues(key, opts)
+-- The line beside Scan materials: which scan the prices come from and what the green and red compare with
+-- (#143, #197). A materials scan's own message shows while it runs, and after it only when something failed
+-- or it found nothing; then the line still names the scan the prices come from.
+function DisenchantView:renderStatus(key)
   local addon, w = self.addon, self.window
   local scanning = (addon.auctionAPI and addon.auctionAPI.pending) or w.materialScan
   if scanning then self.materialsButton:Disable() else self.materialsButton:Enable() end
   w:showProgress(self.loading)
-  -- One short line (#143, #197): which scan the prices come from and what the green and red compare with.
-  -- A materials scan's own message shows while it runs, and after it only when something failed or it
-  -- found nothing; then the line still names the scan the prices come from.
   local own = w.materialStatus and w.materialMarket == key
   local alone = own and (w.materialScan ~= nil or w.materialStatus == ns.Window.MATERIALS_WAIT)
   own = own and not alone and not w.materialQuiet
@@ -908,35 +883,6 @@ function DisenchantView:renderValues(key, opts)
     text = "Open the auction house to see prices."
   end
   self.status:SetText(text)
-
-  local chosen
-  for r, cells in ipairs(self.rows) do
-    local row = self.list[r]
-    if row then
-      cells[1]:SetText(range(row.band.min, row.band.max))
-      cells[2]:SetText(DisenchantView.cellText(row.armor))
-      cells[3]:SetText(DisenchantView.cellText(row.weapon))
-      cells[4]:SetText(DisenchantView.ageText(row, self.today))
-      cells.button:Show()
-      if row.band.min == self.selected then chosen = row end
-    else
-      for _, cell in ipairs(cells) do cell:SetText("") end
-      cells.button:Hide()
-    end
-    cells.button.selectedTexture:SetShown(row ~= nil and row.band.min == self.selected)
-  end
-  if chosen then
-    w.detailTitle:SetText(string.format("Greens of item level %s", range(chosen.band.min, chosen.band.max)))
-    w.detailBody:SetText("")
-    local prices = addon.prices
-    self:renderBandDetail(chosen, opts, key and prices and function(id) return prices:history(key, "i:" .. id) end)
-    self.makeButton:Show()
-  else
-    w.detailTitle:SetText("")
-    w.detailBody:SetText("Select a band to see what each material adds.")
-    self.bandDetail:Hide()
-    self.salvagerNote:Hide()
-  end
 end
 
 -- Money that can be negative: "-45s 0c" for a loss.
@@ -1098,7 +1044,7 @@ function DisenchantView:showNowTip(owner, index)
   local now = self:targetNow(t, row)
   local money = ns.Money.format
   tip:SetOwner(owner, "ANCHOR_RIGHT")
-  tip:SetText("Profit now", 1, 1, 1)
+  tip:SetText(DisenchantView.targetName(t, row), 1, 1, 1)
   local b = now.best
   if b then
     local api = self.addon.auctionAPI
@@ -1119,6 +1065,12 @@ function DisenchantView:showNowTip(owner, index)
     tip:AddLine(now.loading and "Loading item details..." or "Nothing listed that this target takes.", 1, 1, 1)
   end
   tip:AddLine(DisenchantView.targetProfitLine(t, DisenchantView.targetWorth(t, row)), 1, 1, 1)
+  -- What Values showed in its own columns before the merge (#386): the last scan's change and the oldest price.
+  local change = row and row[t.class] and DisenchantView.changeText(row[t.class].change)
+  if change then tip:AddLine("Worth changed " .. change .. " since the scan before", 0.62, 0.62, 0.62) end
+  if row then tip:AddLine("Material prices: " .. DisenchantView.ageText(row, self.today), 0.62, 0.62, 0.62) end
+  local _, missing = DisenchantView.targetWorth(t, row)
+  if missing then tip:AddLine("* A material has no price yet, so worth is too low.", 1, 0.82, 0) end
   if row and row.band then
     local band = row.band
     tip:AddLine(string.format("Item level %s, usually required level %s", range(band.min, band.max),
@@ -1135,31 +1087,46 @@ function DisenchantView:showNowTip(owner, index)
   tip:Show()
 end
 
-function DisenchantView:renderTargets()
+function DisenchantView:renderTargets(key, opts)
   local w = self.window
+  self:renderStatus(key)
+  self.classDrop.refresh()
+  self.tickDrop.refresh()
   local list = self:targets():list()
   self.nowCache, self.scanCache = {}, nil
   if self.target and not list[self.target] then self.target = nil end
+  local shown = ns.Targets.visible(list, self:filter())
+  self.shown = shown
   local money = ns.Money.format
-  self.targetOffset = math.max(0, math.min(self.targetOffset, #list - #self.targetRows))
-  ns.Window.syncScrollBar(self.targetRows.scrollBar, self.targetOffset, #list)
+  self.targetOffset = math.max(0, math.min(self.targetOffset, #shown - #self.targetRows))
+  ns.Window.syncScrollBar(self.targetRows.scrollBar, self.targetOffset, #shown)
   for r, cells in ipairs(self.targetRows) do
-    local index = r + self.targetOffset
-    local t = list[index]
+    local index = shown[r + self.targetOffset]
+    local t = index and list[index]
     if t then
       local row = self:rowFor(t.band)
       local worth, missing = DisenchantView.targetWorth(t, row)
       local max = ns.Targets.maxPrice(t, worth)
       local now = self:targetNow(t, row)
       cells[2]:SetText(DisenchantView.targetName(t, row))
+      if t.enabled then cells[2]:SetTextColor(1, 1, 1) else cells[2]:SetTextColor(0.62, 0.62, 0.62) end
       cells[3]:SetText(worth and (money(worth) .. (missing and " *" or "")) or "-")
+      -- What the last scan changed, in green or red (#106); the amount is in the row's tooltip.
+      local change = row and row[t.class] and row[t.class].change
+      if change and change > 0 then
+        cells[3]:SetTextColor(0.12, 1, 0)
+      elseif change and change < 0 then
+        cells[3]:SetTextColor(1, 0.29, 0.23)
+      else
+        cells[3]:SetTextColor(1, 1, 1)
+      end
       cells[4]:SetText(max and money(max) or "-")
       cells[5]:SetText(now.best and money(now.best.price) or "-")
       cells[6]:SetText(DisenchantView.targetProfitText(t, worth))
       cells[7]:SetText(DisenchantView.nowText(now))
       local color = now.best and DisenchantView.NOW_COLORS[now.best.status]
       if color then cells[7]:SetTextColor(color[1], color[2], color[3]) else cells[7]:SetTextColor(0.62, 0.62, 0.62) end
-      local tint = now.best and now.best.status ~= "loss" and color
+      local tint = t.enabled and now.best and now.best.status ~= "loss" and color
       if tint then
         cells.tint:SetColorTexture(tint[1], tint[2], tint[3], DisenchantView.NOW_TINT)
         cells.tint:Show()
@@ -1175,9 +1142,17 @@ function DisenchantView:renderTargets()
     end
     cells.button.selectedTexture:SetShown(t ~= nil and index == self.target)
   end
-  self.targetsEmpty:SetShown(#list == 0)
+  self.targetsEmpty:SetShown(#shown == 0)
   local ticked = #self.snipe:runnable()
-  self.targetsLive:SetShown(self.snipe.running and true or false)
+  if self.snipe.running then
+    self.targetsCount:SetText(DisenchantView.TARGETS_LIVE_HINT)
+  else
+    local on = 0
+    for _, x in ipairs(list) do if x.enabled then on = on + 1 end end
+    local text = #shown == #list and string.format("%d rows, %d ticked", #list, on)
+      or string.format("%d of %d rows", #shown, #list)
+    self.targetsCount:SetText(text)
+  end
   if self.snipe.running then
     self.startButton:SetText("Sniping: show it")
   else
@@ -1188,18 +1163,43 @@ function DisenchantView:renderTargets()
 
   local t = self:current()
   if not t then
-    self.bandDrop:CloseMenu()
+    self:dropFocus()
     self.editor:Hide()
+    self.bandDetail:Hide()
+    self.salvagerNote:Hide()
+    for _, b in pairs(self.paneButtons) do b:Hide() end
     w.detailTitle:SetText("")
-    w.detailBody:SetText(#list > 0 and "Select a target to change it." or "")
+    w.detailBody:SetText("Select a target to change it or see its materials.")
     return
   end
   local row = self:rowFor(t.band)
   w.detailTitle:SetText(DisenchantView.targetName(t, row))
   w.detailBody:SetText("")
+  local pane = self:pane()
+  for id, b in pairs(self.paneButtons) do
+    b:Show()
+    ns.Window.markSelected(b, id == pane)
+  end
+  if pane == "materials" then
+    self:dropFocus()
+    self.editor:Hide()
+    if row then
+      local prices = self.addon.prices
+      self:renderBandDetail(row, opts, key and prices and function(id) return prices:history(key, "i:" .. id) end)
+    else
+      self.bandDetail:Hide()
+      self.salvagerNote:Hide()
+    end
+    return
+  end
+  self.bandDetail:Hide()
+  self.salvagerNote:Hide()
   self.editor:Show()
+  self:placeTypeBoxes(t.class)
   for id, c in pairs(self.typeBoxes) do c:SetChecked(t.types and t.types[id] == true) end
-  self.bandDrop.refresh()
+  local band = row and row.band
+  self.bandText:SetText(band and string.format("Item level %s, usually required level %s", range(band.min, band.max),
+    range(band.required.min, band.required.max, band.max)) or "")
   local percent = t.profit and t.profit.kind == "percent"
   if percent then
     self.percentButton:LockHighlight(); self.goldButton:UnlockHighlight()
@@ -1213,15 +1213,15 @@ function DisenchantView:renderTargets()
   local worth, missing = DisenchantView.targetWorth(t, row)
   local max = ns.Targets.maxPrice(t, worth)
   self.worthText:SetText(worth and ("Worth " .. money(worth) .. " after the cut")
-    or "No worth yet: scan materials on Values.")
+    or "No worth yet: press Scan materials.")
   self.maxText:SetText(max and money(max) or "-")
   local now = self:targetNow(t, row)
   self.nowText:SetText(DisenchantView.nowLine(now))
   local color = now.best and DisenchantView.NOW_COLORS[now.best.status]
   if color then self.nowText:SetTextColor(color[1], color[2], color[3]) else self.nowText:SetTextColor(1, 1, 1) end
   local note = self.message
-  if not note and not next(ns.Targets.classes(t)) then note = "Pick at least one item type to snipe." end
-  if not note and missing then note = "A material has no price yet, so this is too low. Scan materials on Values." end
+  if not note and not next(t.types or {}) then note = "Pick at least one item type to snipe." end
+  if not note and missing then note = "A material has no price yet, so this is too low. Press Scan materials." end
   if not note and max == 0 then note = "The profit is more than the item is worth, so nothing would be bought." end
   self.editorStatus:SetText(note or "Updates as material prices change.")
 end

@@ -1,7 +1,7 @@
 //! The Better AH tray icon (#383): shows whether the hourly sync works and offers Sync now,
 //! the sell times page and the sync log. It never syncs itself: the "Better AH sync" task does,
 //! so quitting the icon leaves the hourly sync running. The setup starts it at logon.
-//! It also checks GitHub for a newer companion daily and installs it on one click (#389).
+//! It also checks GitHub for a newer companion daily and installs it on its own (#389).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 // Off Windows only the tests use it.
@@ -89,7 +89,10 @@ mod win {
             result: Result<Option<Update>, String>,
             manual: bool,
         },
-        Downloaded(Result<(PathBuf, Version), String>),
+        Downloaded {
+            result: Result<(PathBuf, Version), String>,
+            manual: bool,
+        },
     }
 
     struct State {
@@ -112,6 +115,8 @@ mod win {
         downloading: Option<Version>,
         /// The setup was started; it closes this icon, or exits and is reported.
         updating: Option<(Version, std::process::Child)>,
+        /// A version whose setup failed: not installed on its own again, only from the menu.
+        failed: Option<Version>,
         to_ui: Sender<Worker>,
     }
 
@@ -230,7 +235,9 @@ mod win {
         }
     }
 
-    fn start_update() {
+    /// Downloads and installs the waiting update. Runs on its own after every check that finds
+    /// one (Christian chose fully automatic updates, #389); `manual` is a click in the menu.
+    fn start_update(manual: bool) {
         if BUSY.with(Cell::get) {
             return;
         }
@@ -247,8 +254,14 @@ mod win {
             spawn(
                 hwnd,
                 to_ui,
-                move || Worker::Downloaded(download(&u).map(|p| (p, u.version))),
-                Worker::Downloaded(Err("the download failed".into())),
+                move || Worker::Downloaded {
+                    result: download(&u).map(|p| (p, u.version)),
+                    manual,
+                },
+                Worker::Downloaded {
+                    result: Err("the download failed".into()),
+                    manual,
+                },
             );
             refresh(false);
         }
@@ -285,29 +298,38 @@ mod win {
     /// (say the addon folder is gone): say so and offer the update again.
     fn check_setup(hwnd: HWND) {
         let exited = with_state(|s| {
-            let (_, child) = s.updating.as_mut()?;
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    s.updating = None;
-                    Some(status.code().unwrap_or(-1))
-                }
-                Ok(None) => None,
-                Err(_) => {
-                    s.updating = None;
-                    Some(-1)
-                }
-            }
+            let (version, child) = s.updating.as_mut()?;
+            let version = *version;
+            let code = match child.try_wait() {
+                Ok(Some(status)) => status.code().unwrap_or(-1),
+                Ok(None) => return None,
+                Err(_) => -1,
+            };
+            s.updating = None;
+            s.failed = Some(version);
+            Some((version, code))
         })
         .flatten();
-        if let Some(code) = exited {
+        if let Some((version, code)) = exited {
             refresh(false);
+            // Shown once per version: a failed version is not retried on its own.
             message(
                 hwnd,
                 &format!(
-                    "The update didn't install (setup exit code {code}). See %LOCALAPPDATA%\\better-ah-companion\\update.log, or run the setup from the release page."
+                    "Better AH companion {v} didn't install (setup exit code {code}). See %LOCALAPPDATA%\\better-ah-companion\\update.log. Pick \"Install {v} now\" in the tray menu to try again.",
+                    v = update::show(version)
                 ),
             );
         }
+    }
+
+    /// The next automatic check (and install) in an hour, not a day.
+    fn retry_soon() {
+        with_state(|s| {
+            s.last_check = Instant::now()
+                .checked_sub(CHECK_EVERY - RETRY_AFTER)
+                .or(s.last_check)
+        });
     }
 
     fn worker_done(hwnd: HWND) {
@@ -325,39 +347,49 @@ mod win {
                     if result.is_ok() {
                         with_state(|s| s.update = found.clone());
                     } else if !manual {
-                        // Offline at logon or similar: try again in an hour, not a day.
-                        with_state(|s| {
-                            s.last_check = Instant::now()
-                                .checked_sub(CHECK_EVERY - RETRY_AFTER)
-                                .or(s.last_check)
-                        });
+                        retry_soon();
                     }
                     refresh(false);
-                    if manual {
-                        let text = match (result, found) {
-                            (Err(e), _) => format!(
-                                "Couldn't check for updates.\n{e}"
-                            ),
-                            (Ok(_), Some(u)) => format!(
-                                "Better AH companion {v} is out. Pick \"Update to {v}\" in the menu to install it.",
-                                v = update::show(u.version)
-                            ),
-                            (Ok(_), None) => format!(
+                    match (result, found) {
+                        // Install it right away; the tooltip shows the progress.
+                        (Ok(_), Some(u)) => {
+                            let failed = with_state(|s| s.failed).flatten();
+                            if manual || failed != Some(u.version) {
+                                start_update(manual)
+                            }
+                        }
+                        (Err(e), _) if manual => {
+                            message(hwnd, &format!("Couldn't check for updates.\n{e}"))
+                        }
+                        (Ok(_), None) if manual => message(
+                            hwnd,
+                            &format!(
                                 "You have the latest Better AH companion ({}).",
                                 update::show(current_version())
                             ),
-                        };
-                        message(hwnd, &text);
+                        ),
+                        _ => {}
                     }
                 }
-                Worker::Downloaded(Ok((path, version))) => {
+                Worker::Downloaded {
+                    result: Ok((path, version)),
+                    ..
+                } => {
                     with_state(|s| s.downloading = None);
                     run_setup(hwnd, &path, version)
                 }
-                Worker::Downloaded(Err(e)) => {
+                Worker::Downloaded {
+                    result: Err(e),
+                    manual,
+                } => {
                     with_state(|s| s.downloading = None);
                     refresh(false);
-                    message(hwnd, &format!("Couldn't download the update.\n{e}"))
+                    if manual {
+                        message(hwnd, &format!("Couldn't download the update.\n{e}"))
+                    } else {
+                        // Quietly try again in an hour.
+                        retry_soon();
+                    }
                 }
             }
         }
@@ -598,7 +630,7 @@ mod win {
             let offer = match (&s.updating, s.downloading, &s.update) {
                 (Some((v, _)), _, _) => Some(format!("Updating to {}...", update::show(*v))),
                 (None, Some(v), _) => Some(format!("Downloading {}...", update::show(v))),
-                (None, None, Some(u)) => Some(format!("Update to {}", update::show(u.version))),
+                (None, None, Some(u)) => Some(format!("Install {} now", update::show(u.version))),
                 _ => None,
             };
             (line, offer, s.updating.is_some())
@@ -667,7 +699,7 @@ mod win {
         };
         match cmd {
             CMD_SYNC => sync_now(hwnd),
-            CMD_UPDATE => start_update(),
+            CMD_UPDATE => start_update(true),
             CMD_CHECK => start_check(true),
             CMD_PAGE => open(hwnd, PAGE_URL),
             CMD_LOG => match log_path().filter(|p| p.is_file()) {
@@ -802,6 +834,7 @@ mod win {
                 last_check: None,
                 update: None,
                 downloading: None,
+                failed: None,
                 updating: None,
                 to_ui,
             };

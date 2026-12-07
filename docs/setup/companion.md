@@ -21,7 +21,7 @@ programs to `%LOCALAPPDATA%\better-ah-companion`, adds a Task Scheduler task cal
 **Better AH sync** and runs it once. The task runs hourly at :45 and a minute after you log on,
 and catches up after the PC was off.
 
-To upgrade, use **Update to …** in the tray icon's menu (see below), or run the setup of the new release. It stops a running sync first, skips the folder
+Upgrades install themselves from the tray icon (see below); you can also run the setup of the new release. It stops a running sync first, skips the folder
 page and keeps the folder you picked last time. It also works over a companion installed by hand
 with `better-ah-companion.exe install` (versions up to 0.2.0); pick the folder once.
 
@@ -39,10 +39,12 @@ install, to go without it; upgrades keep your choice.
 - Click it for the menu: **Sync now** (starts the Better AH sync task), **Open sell times page**,
   **Open sync log**, and **Quit**.
 - **Updates:** the icon checks GitHub for a newer companion a minute after it starts and then once a
-  day. When there is one, it gets a blue dot, the tooltip says "Update 0.4.0 available" and the menu
-  offers **Update to 0.4.0**: one click downloads the setup and runs it silently, keeping your folder
-  and tray choice. **Check for updates** checks right away. The setup's log is
-  `%LOCALAPPDATA%\better-ah-companion\update.log`.
+  day, and installs it on its own: it downloads the setup, checks it against the SHA-256 GitHub
+  lists and runs it silently, keeping your folder and tray choice. The tooltip shows "Downloading"
+  and "Updating" meanwhile. A failed automatic download is retried an hour later. A failed install
+  says so once and is not retried on its own; the menu then offers **Install X now**.
+  **Check for updates** checks (and installs) right away. The setup's log is
+  `%LOCALAPPDATA%\better-ah-companion\update.log`. Versions before 0.4.0 have no updater.
 - The icon only shows status. Quitting it does not stop the hourly sync, which the task does.
   It comes back at the next logon, or start `better-ah-companion-tray.exe` from
   `%LOCALAPPDATA%\better-ah-companion`.

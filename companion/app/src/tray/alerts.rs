@@ -1,7 +1,10 @@
-//! The tray's price alert checker (#395): every 15 minutes it downloads `prices.json` when it
-//! changed, checks the alerts set up in the Better AH window and shows Windows notifications.
-//! The tray runs from logon, so alerts work with the window closed. Windows only.
+//! The tray's alert checker (#395, #396): every 15 minutes it downloads `prices.json` and the
+//! sell-times index when they changed, and every 5 minutes it checks the alerts set up in the
+//! Better AH window and those of each open investment (read from the addon's SavedVariables
+//! after each logout), and shows Windows notifications. The tray runs from logon, so alerts
+//! work with the window closed. Windows only.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -13,7 +16,11 @@ use windows_sys::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 
-use crate::alerts_store::{self, Fetched, CHECK_MINUTES, NAMES_MAX_AGE_SECS, SITE};
+use bah_core::alerts::InvWatch;
+use bah_core::ledger::{self, Investment};
+
+use crate::addon_files;
+use crate::alerts_store::{self, Fetched, CHECK_MINUTES, NAMES_MAX_AGE_SECS, SITE, TICK_MINUTES};
 
 /// The name Windows shows notifications under (registered in HKCU, no installer needed).
 const APP_ID: &str = "BetterAH.Companion";
@@ -152,6 +159,57 @@ fn show(dir: &Path, t: &bah_core::alerts::Toast) {
     let _ = toast.show();
 }
 
+/// The investments in each account's SavedVariables, read again only when WoW rewrote the file.
+#[derive(Default)]
+struct Investments {
+    read: BTreeMap<PathBuf, (SystemTime, String, Vec<Investment>)>,
+}
+
+impl Investments {
+    /// The open investments to watch, or None while a file can't be read (WoW may be writing
+    /// it) or none is found yet: then the alerts keep what they know. A file that goes missing
+    /// (WoW swaps it at logout, a drive not mounted) keeps its last read, so its investments'
+    /// alerts are not forgotten and sent again.
+    fn watches(&mut self, dir: &Path) -> Option<Vec<InvWatch>> {
+        let files = addon_files::saved_files(&addon_files::wtf_here(Some(dir)));
+        if files.is_empty() && self.read.is_empty() {
+            return None;
+        }
+        let mut ok = true;
+        for (account, file) in &files {
+            let Ok(modified) = fs::metadata(file).and_then(|m| m.modified()) else {
+                ok = false;
+                continue;
+            };
+            if self.read.get(file).is_some_and(|(t, _, _)| *t == modified) {
+                continue;
+            }
+            match fs::read_to_string(file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| ledger::read(&t))
+            {
+                Ok(data) => {
+                    self.read
+                        .insert(file.clone(), (modified, account.clone(), data.investments));
+                }
+                Err(_) => ok = false,
+            }
+        }
+        if !ok {
+            return None;
+        }
+        let by_account: BTreeMap<String, Vec<Investment>> = self
+            .read
+            .values()
+            .map(|(_, a, list)| (a.clone(), list.clone()))
+            .collect();
+        Some(alerts_store::inv_watches(
+            &by_account,
+            &alerts_store::ids_by_name(dir),
+        ))
+    }
+}
+
 /// Starts the checker thread.
 pub fn start() {
     let Some(dir) = data_dir() else {
@@ -161,14 +219,24 @@ pub fn start() {
         register(&dir);
         // Let logon settle first.
         std::thread::sleep(Duration::from_secs(30));
+        let mut invs = Investments::default();
+        let every = CHECK_MINUTES / TICK_MINUTES;
+        let mut tick = 0u64;
         loop {
-            refresh_names(&dir);
-            if let Ok(toasts) = alerts_store::check_once(&dir, now(), &fetch) {
+            let prices_due = tick.is_multiple_of(every);
+            tick += 1;
+            if prices_due {
+                refresh_names(&dir);
+            }
+            let watches = invs.watches(&dir);
+            if let Ok(toasts) =
+                alerts_store::check_once(&dir, now(), &fetch, watches.as_deref(), prices_due)
+            {
                 for t in &toasts {
                     show(&dir, t);
                 }
             }
-            std::thread::sleep(Duration::from_secs(CHECK_MINUTES * 60));
+            std::thread::sleep(Duration::from_secs(TICK_MINUTES * 60));
         }
     });
 }

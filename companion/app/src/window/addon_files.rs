@@ -64,6 +64,21 @@ pub fn wtf_candidates(
     out
 }
 
+/// The WTF folders to look in on this PC: one set by hand in settings.json (`"wtf"`), next to
+/// the addon folder the sync task uses (task.xml), then the usual install folder. `dir` is the
+/// companion's data folder.
+pub fn wtf_here(dir: Option<&Path>) -> Vec<PathBuf> {
+    let by_hand = dir
+        .and_then(|d| fs::read_to_string(d.join("settings.json")).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("wtf")?.as_str().map(PathBuf::from));
+    let addon = dir
+        .and_then(|d| fs::read(d.join("task.xml")).ok())
+        .and_then(|b| target_from_task_xml(&decode_task_xml(&b)));
+    let pf = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+    wtf_candidates(by_hand.as_deref(), addon.as_deref(), pf.as_deref())
+}
+
 /// Each account's BetterAH.lua under the first WTF folder that has any: (account name, file).
 pub fn saved_files(candidates: &[PathBuf]) -> Vec<(String, PathBuf)> {
     for wtf in candidates {

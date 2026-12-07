@@ -22,6 +22,10 @@ mod update;
 #[path = "../window/alerts_store.rs"]
 mod alerts_store;
 
+#[allow(dead_code)]
+#[path = "../window/addon_files.rs"]
+mod addon_files;
+
 #[cfg(windows)]
 #[path = "../tray/alerts.rs"]
 mod alerts;

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="256" height="256" role="img" aria-label="Better AH">
+  <!-- Better AH logo (#383, Christian's pick D5): price bars cut out of a gold coin. -->
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#1d3557"/>
+  <circle cx="16" cy="16" r="12" fill="#f1c453" stroke="#b8860b" stroke-width="1.2"/>
+  <rect x="9" y="16" width="3.2" height="7" rx="1" fill="#1d3557"/>
+  <rect x="14.4" y="10" width="3.2" height="13" rx="1" fill="#1d3557"/>
+  <rect x="19.8" y="14" width="3.2" height="9" rx="1" fill="#1d3557"/>
+</svg>

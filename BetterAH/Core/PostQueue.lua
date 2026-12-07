@@ -74,6 +74,11 @@ function PostQueue:setEntries(entries)
   return need
 end
 
+-- Forget every item's listings (Refresh, #378): the next setEntries looks them all up again.
+function PostQueue:forgetAll()
+  self.found = {}
+end
+
 -- What an item's lookup found: listings, or nil and the reason it failed.
 function PostQueue:setListings(item, listings, reason)
   self.found[item] = listings and { listings = listings } or { failed = reason or "lookup failed" }

@@ -13,6 +13,8 @@ PostView.COLUMNS = {
 }
 PostView.FILTERS = { { "all", "All items" }, { "mats", "Disenchant mats" } }
 PostView.FILTER_HEIGHT = 26
+PostView.REFRESH_WIDTH = 80
+PostView.REFRESH_ROOM = PostView.REFRESH_WIDTH + 30 -- the status line's width given up for Refresh
 local DURATION_LABELS = { "AUCTION_DURATION_ONE", "AUCTION_DURATION_TWO", "AUCTION_DURATION_THREE" }
 local DURATION_FALLBACK = { "2 hours", "8 hours", "24 hours" } -- Forever's, if the client gives no labels
 
@@ -301,10 +303,20 @@ function PostView:build(f, x, y, width, height)
 
   local status = list:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -6)
-  status:SetWidth(width)
+  status:SetWidth(width - PostView.REFRESH_ROOM)
   status:SetJustifyH("LEFT")
   self.status = status
-  self.loading = ns.Loading.attach(env, list, status, { "TOPLEFT", list, "TOPLEFT", 0, -6, width })
+  -- Check every price again (#378), without closing and reopening the auction house: at the right end of
+  -- the status line, where it never meets the tabs and Floor rule however narrow the list gets.
+  local refresh = env.CreateFrame("Button", nil, list, "UIPanelButtonTemplate")
+  refresh:SetSize(PostView.REFRESH_WIDTH, 20)
+  refresh:SetPoint("TOPRIGHT", list, "TOPRIGHT", -24, -2)
+  refresh:SetText("Refresh")
+  refresh:SetScript("OnClick", function() self:recheck() end)
+  ns.Window.tooltip(env, refresh, "Refresh", "Check the prices of what's in your bags again.")
+  self.refreshButton = refresh
+  self.loading = ns.Loading.attach(env, list, status,
+    { "TOPLEFT", list, "TOPLEFT", 0, -6, width - PostView.REFRESH_ROOM })
   self.rows = self.window:buildRows(list, PostView.COLUMNS, function(index) self:selectRow(index) end,
     function(offset) self.offset = offset; self:render() end)
 
@@ -364,10 +376,10 @@ end
 function PostView:layoutPanes(listWidth, detailWidth)
   self.panel:SetWidth(listWidth)
   self.list:SetWidth(listWidth)
-  self.status:SetWidth(listWidth)
+  self.status:SetWidth(listWidth - PostView.REFRESH_ROOM)
   -- With a spinner or bar showing, the status line starts right of it: Loading places it.
   if self.loading and self.loading.at then
-    self.loading.at[6] = listWidth
+    self.loading.at[6] = listWidth - PostView.REFRESH_ROOM
     self.loading:reflow()
   end
   ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(PostView.COLUMNS, listWidth, true), listWidth)
@@ -1042,6 +1054,21 @@ function PostView:refresh()
   self:render()
 end
 
+-- Refresh (#378): forget every price found this visit and look each item up again, as reopening the
+-- auction house did. Skips stay until it closes. Not while prices are still being checked or a post is
+-- under way.
+function PostView:recheck()
+  if not self.queue or self.busy then return end
+  local done, total = self.queue:progress()
+  if done < total then return end
+  self:dropConfirm()
+  self.queue:forgetAll()
+  self.tries = {}
+  -- Read the client's owned auctions list again rather than the cached copy.
+  self.owned = nil
+  self:refresh()
+end
+
 -- Looks up an item's listings (once at a time, and a few tries per visit) and hands them to the queue.
 function PostView:lookup(api, e)
   self.tries = self.tries or {}
@@ -1381,6 +1408,7 @@ function PostView:render()
   end
   local mats, all = self.queue:counts()
   self.ruleButton:SetShown(self.queue.filter == "mats" and ns.MatFloors ~= nil)
+  self.refreshButton:SetEnabled(not self.busy and not self.unavailable and total > 0 and done >= total)
   if self.queue.filter ~= "mats" then self.ruleShown = nil end
   for id, b in pairs(self.filterButtons) do
     ns.Window.markSelected(b, id == self.queue.filter)

@@ -7,6 +7,7 @@ pub mod backfill;
 pub mod export;
 pub mod history;
 pub mod infer;
+pub mod prices;
 pub mod rank;
 pub mod snapshot;
 pub mod stats;

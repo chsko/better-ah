@@ -362,8 +362,6 @@ describe("Window", function()
       assert.is_true(lastCell.points.LEFT.x + lastCell.width <= rows.width, "list " .. i .. ": columns fit the rows")
     end
     assert.equal(140, w.disenchantView.targetRows[1][2].width, "target names keep their room")
-    assert.is_nil(w.disenchantView.rows.scrollBar, "the band table doesn't scroll")
-    assert.equal(540, w.disenchantView.rows.width, "and keeps the full width")
   end)
 
   describe("Prices and history", function()
@@ -914,11 +912,6 @@ describe("Window", function()
   end)
 
   describe("Disenchant", function()
-    local function band(w, r)
-      local out = {}
-      for c, cell in ipairs(w.disenchantView.rows[r]) do out[c] = cell:GetText() end
-      return out
-    end
     -- Christian's prices from his spreadsheet: Soul Dust, Greater Astral Essence, Large Glimmering Shard.
     local function deSetup()
       local env, w, ns = setup()
@@ -967,7 +960,7 @@ describe("Window", function()
       v.results:setPeriod("today")
       assert.is_false(v.results.detail:IsShown(), "a new period drops the pick")
       assert.equal("Armor 26-30", rows[1][1]:GetText(), "bought today, so still shown")
-      v.tabButtons.values:Click()
+      v.tabButtons.targets:Click()
       assert.is_false(v.results.detail:IsShown(), "the detail goes with the tab")
     end)
 
@@ -1031,25 +1024,108 @@ describe("Window", function()
       assert.is_false(v.results.rows[1].button:IsShown())
     end)
 
-    it("lists every green band with what one is worth after the auction house cut", function()
+    local function typeIn(box, text)
+      box:SetFocus()
+      box:SetText(text)
+      box.scripts.OnEnterPressed(box)
+    end
+
+    local function target(w, r)
+      local out = {}
+      for c = 1, #w.disenchantView.targetRows[r] do out[c] = w.disenchantView.targetRows[r][c]:GetText() or "" end
+      return out
+    end
+
+    it("lists every green band, armor and weapons, as a potential target with its worth (#386)", function()
       local env, w, ns = deSetup()
+      local v = w.disenchantView
       assert.is_true(w.disenchantPanel:IsShown())
       assert.is_false(w.placeholder:IsShown())
       assert.is_false(w.pricesPanel:IsShown())
-      assert.same({ "5-15", "-", "-", "0 of 2 priced" }, band(w, 1))
-      local cells = band(w, 4)
-      assert.same({ "26-30", "14s 20c", "3 of 4 priced" }, { cells[1], cells[2], cells[4] })
+      assert.equal(22, #ns.disenchant.targets, "a row for each of 11 bands and both classes")
+      assert.same({ "", "Armor, ilvl 5-15", "-", "-", "-", "10%", "-" }, target(w, 1))
+      assert.same({ "", "Armor, ilvl 26-30", "14s 20c", "12s 78c", "-", "1s 42c", "-" }, target(w, 7))
+      assert.equal("Weapons, ilvl 26-30", target(w, 8)[2])
+      assert.matches("^%d+s %d+c %*$", target(w, 8)[3], "weapons miss Greater Magic Essence: marked as too low")
+      assert.is_false(v.targetRows[7].check:GetChecked(), "nothing is sniped until ticked")
+      assert.same({ 0.62, 0.62, 0.62 }, v.targetRows[7][2].textColor, "unticked names are grey")
+      assert.equal("22 rows, 0 ticked", v.targetsCount:GetText())
+      assert.equal("Prices from ruleset 1, Horde.", v.status:GetText())
+      assert.equal(18, #v.targetRows, "rows that fit under the filters and over Start sniping")
+      assert.is_true(v.targetRows.scrollBar:IsShown())
       ns.prices:recordScan("/1/Horde", env.now, { { item = "i:10940", name = "Strange Dust", count = 5, buyout = 500 },
         { item = "i:10939", name = "Greater Magic Essence", count = 5, buyout = 5000 },
         { item = "i:10998", name = "Lesser Astral Essence", count = 5, buyout = 2000 },
         { item = "i:10978", name = "Small Glimmering Shard", count = 5, buyout = 2500 } }, true)
-      w.disenchantView:render()
-      assert.equal("today", band(w, 3)[4], "how old the oldest material price is")
-      assert.matches("^%d+s %d+c %*$", cells[3], "weapons miss Greater Magic Essence: marked as too low")
-      assert.equal("61+", band(w, 11)[1])
-      assert.equal(4, #band(w, 11), "no Required level column: bands are item level (#283)")
-      assert.is_false(w.disenchantView.rows[12].button:IsShown())
-      assert.equal("Prices from ruleset 1, Horde.", w.disenchantView.status:GetText())
+      v:render()
+      local tip = { lines = {} }
+      function tip:SetOwner() self.lines = {} end
+      function tip:SetText(text) self.lines[#self.lines + 1] = text end
+      function tip:AddLine(text) self.lines[#self.lines + 1] = text end
+      function tip.Show() end
+      function tip.Hide() end
+      env.GameTooltip = tip
+      v.targetRows[5].button.scripts.OnEnter(v.targetRows[5].button)
+      assert.equal("Armor, ilvl 21-25", tip.lines[1])
+      assert.equal("Material prices: today", tip.lines[#tip.lines - 2], "how old the oldest material price is")
+      v.targetRows[9].button.scripts.OnEnter(v.targetRows[9].button)
+      assert.equal("* A material has no price yet, so worth is too low.", tip.lines[#tip.lines - 2])
+    end)
+
+    it("ticks a band to snipe it, and keeps its settings when unticked (#386)", function()
+      local _, w, ns = deSetup()
+      local v = w.disenchantView
+      v.targetRows[7].check:Click()
+      assert.is_true(ns.disenchant.targets[7].enabled, "ticked: sniped")
+      assert.same({ 1, 1, 1 }, v.targetRows[7][2].textColor)
+      assert.equal("Start sniping 1 target", v.startButton:GetText())
+      v.targetRows[7].button:Click()
+      typeIn(v.profitInput, "30")
+      v.targetRows[7].check:Click()
+      assert.is_false(ns.disenchant.targets[7].enabled, "kept but not sniped")
+      assert.same({ kind = "percent", amount = 30 }, ns.disenchant.targets[7].profit)
+      assert.equal(22, #ns.disenchant.targets, "never a second target for a band")
+    end)
+
+    it("moves saved targets onto their rows, one per band and class (#386)", function()
+      local env, w = setup()
+      local both = { types = { cloth = true, onehand = true }, band = 26, profit = { kind = "gold", amount = 300 },
+        enabled = true }
+      local twin = { types = { plate = true }, band = 26, profit = { kind = "percent", amount = 5 }, enabled = false }
+      w.addon.disenchant = { targets = { twin, both } }
+      env.openAuctionHouse()
+      w:select("disenchant")
+      local saved = w.addon.disenchant.targets
+      assert.equal(22, #saved)
+      assert.equal(both, saved[7], "the ticked one wins its row")
+      assert.same({ cloth = true }, both.types)
+      assert.same({ onehand = true }, saved[8].types, "its weapon half gets the weapons row")
+      assert.is_true(saved[8].enabled)
+    end)
+
+    it("filters by armor or weapons and by ticked, and remembers the filters (#386)", function()
+      local _, w, ns = deSetup()
+      local v = w.disenchantView
+      v.targetRows[7].check:Click()
+      v.classDrop:Click()
+      fake.pick(v.classDrop, "Weapons")
+      assert.equal("weapon", ns.disenchant.filter.class)
+      assert.equal("Weapons, ilvl 5-15", target(w, 1)[2])
+      assert.equal("11 of 22 rows", v.targetsCount:GetText())
+      v.tickDrop:Click()
+      fake.pick(v.tickDrop, "Ticked")
+      assert.is_true(v.targetsEmpty:IsShown(), "no ticked weapons")
+      assert.is_false(v.targetRows[1].button:IsShown())
+      v.classDrop:Click()
+      fake.pick(v.classDrop, "Armor and weapons")
+      assert.is_nil(ns.disenchant.filter.class)
+      assert.equal("Armor, ilvl 26-30", target(w, 1)[2])
+      assert.is_false(v.targetRows[2].button:IsShown())
+      v.targetRows[1].button:Click()
+      assert.equal(7, v.target, "the row on screen picks its saved target")
+      v.targetRows[1].check:Click()
+      assert.is_false(ns.disenchant.targets[7].enabled)
+      assert.is_true(v.targetsEmpty:IsShown(), "unticked, it leaves the Ticked filter")
     end)
 
     it("counts the Arcane Salvager unless it is turned off, and remembers the choice", function()
@@ -1059,19 +1135,25 @@ describe("Window", function()
       box:Click()
       assert.is_false(box:GetChecked())
       assert.is_false(ns.disenchant.salvager, "saved")
-      assert.equal("11s 12c", band(w, 4)[2])
+      assert.equal("11s 12c", target(w, 7)[3])
       box:Click()
       assert.is_true(ns.disenchant.salvager)
-      assert.equal("14s 20c", band(w, 4)[2])
+      assert.equal("14s 20c", target(w, 7)[3])
     end)
 
-    it("explains a band's materials in the detail panel", function()
+    it("explains a band's materials on the Materials page (#52, #386)", function()
       local _, w, ns = deSetup()
-      assert.equal("Select a band to see what each material adds.", w.detailBody:GetText())
-      w.disenchantView.rows[4].button:Click()
-      assert.is_true(w.disenchantView.rows[4].button.selectedTexture:IsShown())
-      assert.equal("Greens of item level 26-30", w.detailTitle:GetText())
       local v = w.disenchantView
+      assert.equal("Select a target to change it or see its materials.", w.detailBody:GetText())
+      assert.is_false(v.paneButtons.target:IsShown())
+      v.targetRows[7].button:Click()
+      assert.is_true(v.targetRows[7].button.selectedTexture:IsShown())
+      assert.equal("Armor, ilvl 26-30", w.detailTitle:GetText())
+      assert.is_true(v.editor:IsShown(), "the Target page first")
+      assert.is_false(v.bandDetail:IsShown())
+      v.paneButtons.materials:Click()
+      assert.equal("materials", ns.disenchant.pane, "remembered")
+      assert.is_false(v.editor:IsShown())
       assert.is_true(v.bandDetail:IsShown())
       assert.equal("Usually required level 21-25", v.bandRequired:GetText())
       local armor, weapon = v.classBoxes.armor, v.classBoxes.weapon
@@ -1101,16 +1183,19 @@ describe("Window", function()
       v.tabButtons.snipe:Click()
       assert.is_false(v.bandDetail:IsShown())
       assert.is_false(v.salvagerNote:IsShown())
-      v.tabButtons.values:Click()
+      assert.is_false(v.paneButtons.materials:IsShown())
+      v.tabButtons.targets:Click()
       assert.is_true(weapon.selected, "the class stays chosen")
       w:select("prices")
       assert.is_false(v.bandDetail:IsShown())
       w:select("disenchant")
-      assert.equal("Greens of item level 26-30", w.detailTitle:GetText(), "the selection stays")
-      v.makeButton:Click()
-      v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
-      assert.same({ onehand = true, twohand = true, ranged = true }, ns.disenchant.targets[1].types,
-        "a target for the weapons shown")
+      assert.equal("Armor, ilvl 26-30", w.detailTitle:GetText(), "the selection stays")
+      v.targetRows[8].button:Click()
+      assert.is_true(v.bandDetail:IsShown(), "the page stays chosen")
+      assert.equal("What weapons give", v.materialsTitle:GetText(), "a weapons row shows weapons")
+      v.paneButtons.target:Click()
+      assert.is_true(v.editor:IsShown())
+      assert.is_false(v.bandDetail:IsShown())
     end)
 
     it("redraws when a full scan finishes, and keeps the detail panel its own", function()
@@ -1121,11 +1206,11 @@ describe("Window", function()
       w:startScan()
       w:select("disenchant")
       assert.is_false(w.disenchantView.materialsButton:IsEnabled(), "no materials scan during a full scan")
-      w.disenchantView.rows[4].button:Click()
+      w.disenchantView.targetRows[7].button:Click()
       env.runTimers()
       assert.is_true(w.disenchantView.materialsButton:IsEnabled())
-      assert.equal("Greens of item level 26-30", w.detailTitle:GetText())
-      assert.matches("^%d+s %d+c %*$", band(w, 4)[2], "the scanned Soul Dust counts")
+      assert.equal("Armor, ilvl 26-30", w.detailTitle:GetText())
+      assert.matches("^%d+s %d+c %*$", target(w, 7)[3], "the scanned Soul Dust counts")
     end)
 
     it("drops the materials scan message once a full scan starts", function()
@@ -1139,72 +1224,49 @@ describe("Window", function()
       assert.equal("Full scan just now.", w.disenchantView.status:GetText())
     end)
 
-    local function typeIn(box, text)
-      box:SetFocus()
-      box:SetText(text)
-      box.scripts.OnEnterPressed(box)
-    end
-
-    local function target(w, r)
-      local out = {}
-      for c, cell in ipairs(w.disenchantView.targetRows[r]) do out[c] = cell:GetText() end
-      return out
-    end
-
-    it("opens on Values, with Targets and Snipe beside it", function()
+    it("opens on Targets, with Snipe and Results beside it", function()
       local _, w = deSetup()
       local v = w.disenchantView
-      assert.is_true(v.valuesPanel:IsShown())
-      assert.is_false(v.targetsPanel:IsShown())
-      assert.is_true(v.tabButtons.values.selectedTexture:IsShown())
-      assert.is_true(v.tabButtons.snipe:IsEnabled())
-      v.tabButtons.targets:Click()
       assert.is_true(v.targetsPanel:IsShown())
-      assert.is_false(v.valuesPanel:IsShown())
-      assert.is_true(v.targetsEmpty:IsShown())
-      assert.is_false(v.targetRows[1].button:IsShown())
+      assert.is_true(v.tabButtons.targets.selectedTexture:IsShown())
+      assert.is_nil(v.tabButtons.values, "Values is part of Targets (#386)")
+      assert.is_true(v.tabButtons.snipe:IsEnabled())
+      assert.is_false(v.targetsEmpty:IsShown())
+      assert.is_true(v.targetRows[1].button:IsShown())
       assert.is_true(v.salvagerButton:IsShown(), "the Salvager counts on every tab")
     end)
 
-    it("adds a target and shows its max price from the band's worth", function()
-      local _, w, ns = deSetup()
+    it("shows a target's max price from the band's worth", function()
+      local _, w = deSetup()
       local v = w.disenchantView
-      v.tabButtons.targets:Click()
-      v.newButton:Click()
-      assert.same({ "", "Armor, ilvl 26-30", "14s 20c", "12s 78c", "-", "1s 42c", "-" }, target(w, 1))
-      assert.is_false(v.targetRows[1].check:GetChecked(), "a new target starts unticked (#206)")
-      assert.equal(1, #ns.disenchant.targets, "saved")
+      v.targetRows[7].button:Click()
       assert.is_true(v.editor:IsShown())
       assert.equal("Armor, ilvl 26-30", w.detailTitle:GetText())
       assert.equal("12s 78c", v.maxText:GetText())
       assert.equal("Worth 14s 20c after the cut", v.worthText:GetText())
-      v.targetRows[1].check:Click()
-      assert.is_true(ns.disenchant.targets[1].enabled, "ticked: sniped")
-      v.targetRows[1].check:Click()
-      assert.is_false(ns.disenchant.targets[1].enabled, "kept but not sniped")
+      assert.equal("Item level 26-30, usually required level 21-25", v.bandText:GetText())
+      assert.is_true(v.typeBoxes.jewelry:IsShown())
+      assert.is_false(v.typeBoxes.onehand:IsShown(), "only the row's class's types")
     end)
 
     it("prices a target's materials at the latest scan's cheapest when it is under market value (#250)", function()
       local env, w, ns = deSetup()
       local v = w.disenchantView
-      v.tabButtons.targets:Click()
-      v.newButton:Click()
-      assert.equal("14s 20c", target(w, 1)[3], "market value alone before a scan lists the dust cheaper")
+      assert.equal("14s 20c", target(w, 7)[3], "market value alone before a scan lists the dust cheaper")
       -- One Soul Dust listed at 1s: under its market value, which the rest of the listings keep near 4s 46c.
       local listings = { { item = "i:11083", name = "Soul Dust", count = 1, buyout = 100 } }
       for _ = 1, 9 do listings[#listings + 1] = { item = "i:11083", name = "Soul Dust", count = 1, buyout = 446 } end
       ns.prices:recordScan("/1/Horde", env.now, listings, true)
       v:render()
       assert.same({ "Armor, ilvl 26-30", "9s 27c", "8s 34c", "93c" },
-        { target(w, 1)[2], target(w, 1)[3], target(w, 1)[4], target(w, 1)[6] })
+        { target(w, 7)[2], target(w, 7)[3], target(w, 7)[4], target(w, 7)[6] })
+      v.targetRows[7].button:Click()
       assert.equal("Worth 9s 27c after the cut", v.worthText:GetText())
-      v.tabButtons.values:Click()
-      assert.equal("9s 27c", band(w, 4)[2], "Values prices like Targets (#368)")
-      v.rows[4].button:Click()
+      v.paneButtons.materials:Click()
       assert.equal("9s 27c", v.classBoxes.armor.value:GetText(), "and so does the band's detail")
     end)
 
-    it("saves Values' snapshots at the price Targets pays, and doesn't compare with an older kind (#368)", function()
+    it("saves snapshots at the price Targets pays, and doesn't compare with an older kind (#368)", function()
       local env, w, ns = deSetup()
       local v = w.disenchantView
       -- A snapshot from before #368, at market value only: no buy mark.
@@ -1220,55 +1282,49 @@ describe("Window", function()
       assert.equal(100, saved[2].prices[11083], "the scan's cheapest, under market value")
       assert.is_true(saved[2].buy)
       v:render()
-      assert.equal("9s 27c", band(w, 4)[2], "no change against a market-value snapshot")
+      assert.equal("9s 27c", target(w, 7)[3])
+      assert.same({ 1, 1, 1 }, v.targetRows[7][3].textColor, "no change against a market-value snapshot")
       assert.is_nil(v.status:GetText():find("Changes since", 1, true))
     end)
 
-    it("edits a target's types, band and profit", function()
+    it("edits a target's types and profit", function()
       local _, w, ns = deSetup()
       local v = w.disenchantView
-      v.tabButtons.targets:Click()
-      v.newButton:Click()
-      v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
+      v.targetRows[7].check:Click()
+      v.targetRows[7].button:Click()
       v.typeBoxes.plate:Click()
       v.typeBoxes.mail:Click()
-      assert.equal("Cloth, Leather, ilvl 26-30", target(w, 1)[2])
+      assert.same({ cloth = true, leather = true }, ns.disenchant.targets[7].types)
+      assert.equal("Armor, ilvl 26-30", target(w, 7)[2], "the row keeps its name")
+      v:setType("onehand", true)
+      assert.is_nil(ns.disenchant.targets[7].types.onehand, "no weapon types on an armor row")
       v.goldButton:Click()
-      assert.same({ kind = "gold", amount = 142 }, ns.disenchant.targets[1].profit, "the max price stays put")
+      assert.same({ kind = "gold", amount = 142 }, ns.disenchant.targets[7].profit, "the max price stays put")
       typeIn(v.profitInput, "3s")
       assert.equal("11s 20c", v.maxText:GetText())
-      assert.equal("3s 0c", target(w, 1)[6], "Target profit, beside Profit now (#283)")
+      assert.equal("3s 0c", target(w, 7)[6], "Target profit, beside Profit now (#283)")
       typeIn(v.profitInput, "lots")
       assert.equal("Type an amount like 3s or 1g 5s.", v.editorStatus:GetText())
       v.percentButton:Click()
-      assert.same({ kind = "percent", amount = 21 }, ns.disenchant.targets[1].profit)
+      assert.same({ kind = "percent", amount = 21 }, ns.disenchant.targets[7].profit)
       typeIn(v.profitInput, "150")
       assert.equal("Type a percent from 0 to 99, like 20.", v.editorStatus:GetText())
-      local bands = fake.menuLabels(v.bandDrop)
-      local at
-      for i, label in ipairs(bands) do if label == v.bandDrop:GetText() then at = i end end
-      assert.equal("ilvl 26-30 (req. 21-25)", bands[at])
-      v.bandDrop:Click()
-      fake.pick(v.bandDrop, bands[at + 1])
-      assert.equal(31, ns.disenchant.targets[1].band)
-      assert.equal(bands[at + 1], v.bandDrop:GetText())
-      assert.equal("Cloth, Leather, ilvl 31-35", w.detailTitle:GetText())
-      assert.matches("%*$", target(w, 1)[3], "only Soul Dust is priced for that band")
-      assert.equal("A material has no price yet, so this is too low. Scan materials on Values.",
+      v.targetRows[9].button:Click()
+      assert.equal("Armor, ilvl 31-35", w.detailTitle:GetText())
+      assert.matches("%*$", target(w, 9)[3], "only Soul Dust is priced for that band")
+      assert.equal("A material has no price yet, so this is too low. Press Scan materials.",
         v.editorStatus:GetText())
-      v.deleteButton:Click()
-      assert.equal(0, #ns.disenchant.targets)
-      assert.is_false(v.editor:IsShown())
+      v.typeBoxes.cloth:Click()
+      v.typeBoxes.leather:Click()
+      v.typeBoxes.mail:Click()
+      v.typeBoxes.plate:Click()
+      assert.equal("Pick at least one item type to snipe.", v.editorStatus:GetText())
+      assert.equal("Armor, ilvl 31-35", target(w, 9)[2], "a row without types keeps its place")
     end)
 
     it("saves what was typed to the target it was typed for, and drops it on Escape", function()
       local _, w, ns = deSetup()
       local v = w.disenchantView
-      v.tabButtons.targets:Click()
-      v.newButton:Click()
-      v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
-      v.newButton:Click()
-      v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
       v.selectTarget(v, 1)
       v.profitInput:SetFocus()
       v.profitInput:SetText("30")
@@ -1285,38 +1341,16 @@ describe("Window", function()
       assert.equal("10", v.profitInput:GetText())
     end)
 
-    it("scrolls through more targets than fit", function()
+    it("scrolls through the rows that don't fit", function()
       local _, w, ns = deSetup()
       local v = w.disenchantView
-      v.tabButtons.targets:Click()
-      for _ = 1, 22 do v.newButton:Click() end
-      assert.is_true(v.targetRows.scrollBar:IsShown())
-      assert.equal(19, #v.targetRows, "a row fewer, to clear Start sniping (#212)")
       v.targetRows.scrollBar:drag(1)
-      assert.equal(3, v.targetOffset)
-      v.targetRows[19].button:Click()
+      assert.equal(4, v.targetOffset)
+      v.targetRows[18].button:Click()
       assert.equal(22, v.target)
-      v.targetRows[19].check:Click()
+      v.targetRows[18].check:Click()
       assert.is_true(ns.disenchant.targets[22].enabled)
-      v.deleteButton:Click()
-      assert.equal(21, #ns.disenchant.targets)
-    end)
-
-    it("makes a target from a band on Values", function()
-      local _, w, ns = deSetup()
-      local v = w.disenchantView
-      assert.is_false(v.makeButton:IsShown())
-      v.rows[3].button:Click()
-      assert.is_true(v.makeButton:IsShown())
-      v.makeButton:Click()
-      v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
-      assert.equal("targets", v.tab)
-      assert.equal(21, ns.disenchant.targets[1].band)
-      assert.equal("Armor, ilvl 21-25", w.detailTitle:GetText())
-      w:select("prices")
-      assert.is_false(v.editor:IsShown(), "no editor over other views")
-      assert.is_false(v.makeButton:IsShown())
-      assert.is_false(v.bandDetail:IsShown())
+      assert.equal("Weapons, ilvl 61+", w.detailTitle:GetText())
     end)
 
     it("scans materials from the view and shows the new values", function()
@@ -1330,7 +1364,7 @@ describe("Window", function()
       assert.is_false(w.disenchantView.loading.barFrame:IsShown())
       assert.equal("Materials scan just now.", w.disenchantView.status:GetText(), "a clean result is one short line")
       assert.is_true(w.disenchantView.materialsButton:IsEnabled())
-      assert.are_not.equal("14s 20c", band(w, 4)[2], "the new Soul Dust price counts")
+      assert.are_not.equal("14s 20c", target(w, 7)[3], "the new Soul Dust price counts")
     end)
 
     it("a full scan updates the values and the status line names it (#143)", function()
@@ -1362,13 +1396,13 @@ describe("Window", function()
       env.listings[11083] = { { unitPrice = 500, quantity = 50 } }
       v.materialsButton:Click()
       env.runTimers()
-      assert.is_nil(band(w, 4)[2]:find("|c", 1, true), "nothing to compare the first scan with")
+      assert.same({ 1, 1, 1 }, v.targetRows[7][3].textColor, "nothing to compare the first scan with")
       assert.is_nil(v.status:GetText():find("Changes since", 1, true))
       env.listings[11083] = { { unitPrice = 900, quantity = 50 } }
       v.materialsButton:Click()
       env.runTimers()
       assert.equal(2, #ns.disenchant.snapshots["/1/Horde"])
-      assert.matches("|cff1eff00+", band(w, 4)[2], 1, true)
+      assert.same({ 0.12, 1, 0 }, v.targetRows[7][3].textColor, "worth went up: green")
       assert.equal("Materials scan just now. Changes since a moment ago.", v.status:GetText())
       w.materialStatus, w.materialQuiet = "Materials: 23 updated, 0 not listed by others, 1 failed (x).", false
       v:render()
@@ -1378,7 +1412,8 @@ describe("Window", function()
       v:render()
       assert.equal(w.MATERIALS_WAIT, v.status:GetText(), "the wait message stands alone")
       w.materialStatus, w.materialQuiet = nil, true
-      v.rows[4].button:Click()
+      v.targetRows[7].button:Click()
+      v.paneButtons.materials:Click()
       assert.matches("^|cff1eff00%+", v.classBoxes.armor.change:GetText())
       assert.matches("^|cff1eff00%+", v.materialLines[1].change:GetText(), "Soul Dust went up")
       assert.equal("same", v.materialLines[2].change:GetText(), "Greater Astral Essence didn't move")
@@ -1392,7 +1427,8 @@ describe("Window", function()
     it("charts the chosen class's daily value with a trend line (#106)", function()
       local env, w, ns = deSetup()
       local v = w.disenchantView
-      v.rows[4].button:Click()
+      v.targetRows[7].button:Click()
+      v.paneButtons.materials:Click()
       assert.equal(1, #v.chartSeries)
       assert.equal("One day of prices so far: no trend yet.", v.trendText:GetText())
       assert.equal("Armor: daily value", v.chartTitle:GetText())
@@ -1418,8 +1454,7 @@ describe("Window", function()
         local env, w, ns = deSetup()
         local v = w.disenchantView
         v.tabButtons.targets:Click()
-        v.newButton:Click()
-        v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
+        v:setEnabled(7, true) -- Armor, ilvl 26-30
         env.browseResults = {
           { itemKey = { itemID = 5001, itemLevel = 28 }, minPrice = 900, totalQuantity = 2 },
           { itemKey = { itemID = 5002, itemLevel = 28 }, minPrice = 5000, totalQuantity = 1 },
@@ -1467,16 +1502,18 @@ describe("Window", function()
             { item = "i:10940", name = "Strange Dust", count = 5, buyout = 500 } })
           local v = w.disenchantView
           v.tabButtons.targets:Click()
-          assert.same({ "", "Armor, ilvl 26-30", "14s 20c", "12s 78c", "9s 0c", "1s 42c", "5s 20c" }, target(w, 1))
-          local cells = v.targetRows[1]
+          assert.same({ "", "Armor, ilvl 26-30", "14s 20c", "12s 78c", "9s 0c", "1s 42c", "5s 20c" }, target(w, 7))
+          local cells = v.targetRows[7]
           assert.same({ 0.12, 1, 0 }, cells[7].textColor, "green")
           assert.is_true(cells.tint:IsShown())
+          cells.button:Click()
           assert.equal("Now 9s 0c: 5s 20c profit", v.nowText:GetText())
           local tip = fakeTip(env)
           cells.button.scripts.OnEnter(cells.button)
-          assert.same({ "Profit now", "Ridgeback Bracers", "9s 0c, worth 14s 20c after the cut",
+          assert.same({ "Armor, ilvl 26-30", "Ridgeback Bracers", "9s 0c, worth 14s 20c after the cut",
             "5s 20c profit: the sniper buys it", "Target profit: 1s 42c (10% of worth)",
-            "Item level 26-30, usually required level 21-25", "From the full scan 6 min ago" }, tip.lines)
+            "Material prices: 3 of 4 priced", "Item level 26-30, usually required level 21-25",
+            "From the full scan 6 min ago" }, tip.lines)
         end)
 
         it("shows it for an unticked target too", function()
@@ -1486,9 +1523,9 @@ describe("Window", function()
             buyout = 900 } })
           local v = w.disenchantView
           v.tabButtons.targets:Click()
-          v.targetRows[1].check:Click()
-          assert.is_false(ns.disenchant.targets[1].enabled)
-          assert.equal("5s 20c", target(w, 1)[7])
+          v.targetRows[7].check:Click()
+          assert.is_false(ns.disenchant.targets[7].enabled)
+          assert.equal("5s 20c", target(w, 7)[7])
         end)
 
         it("is yellow under the target's profit and red at a loss", function()
@@ -1498,17 +1535,17 @@ describe("Window", function()
             buyout = 1300 } })
           local v = w.disenchantView
           v.tabButtons.targets:Click()
-          assert.equal("1s 20c", target(w, 1)[7])
-          assert.same({ 1, 0.8, 0.2 }, v.targetRows[1][7].textColor, "yellow")
+          assert.equal("1s 20c", target(w, 7)[7])
+          assert.same({ 1, 0.8, 0.2 }, v.targetRows[7][7].textColor, "yellow")
           local tip = fakeTip(env)
-          v.targetRows[1].button.scripts.OnEnter(v.targetRows[1].button)
+          v.targetRows[7].button.scripts.OnEnter(v.targetRows[7].button)
           assert.equal("1s 20c profit, under your target profit", tip.lines[4])
           ns.prices:recordScan("/1/Horde", env.now + 1, { { item = "i:5001", name = "Ridgeback Bracers", count = 1,
             buyout = 2000 } })
           v:render()
-          assert.equal("-5s 80c", target(w, 1)[7])
-          assert.same({ 1, 0.29, 0.23 }, v.targetRows[1][7].textColor, "red")
-          assert.is_false(v.targetRows[1].tint:IsShown(), "a loss isn't tinted")
+          assert.equal("-5s 80c", target(w, 7)[7])
+          assert.same({ 1, 0.29, 0.23 }, v.targetRows[7][7].textColor, "red")
+          assert.is_false(v.targetRows[7].tint:IsShown(), "a loss isn't tinted")
         end)
 
         it("shows a dash with nothing listed, and waits for item details", function()
@@ -1516,14 +1553,14 @@ describe("Window", function()
           instant(env)
           local v = w.disenchantView
           v.tabButtons.targets:Click()
-          assert.equal("-", target(w, 1)[7], "no full scan")
+          assert.equal("-", target(w, 7)[7], "no full scan")
           env.uncached[5001] = true
           ns.prices:recordScan("/1/Horde", env.now, { { item = "i:5001", name = "Ridgeback Bracers", count = 1,
             buyout = 900 } })
           v:render()
-          assert.equal("...", target(w, 1)[7], "loading")
+          assert.equal("...", target(w, 7)[7], "loading")
           env.runTimers(1)
-          assert.equal("5s 20c", target(w, 1)[7], "drawn again once the details load")
+          assert.equal("5s 20c", target(w, 7)[7], "drawn again once the details load")
         end)
 
         it("takes the sniper's check over an older full scan", function()
@@ -1535,12 +1572,13 @@ describe("Window", function()
           v.snipe:start()
           env.runTimers()
           v.tabButtons.targets:Click()
-          assert.equal("9s 0c", target(w, 1)[5], "the check's cheapest")
+          assert.equal("9s 0c", target(w, 7)[5], "the check's cheapest")
           local tip = fakeTip(env)
-          v.targetRows[1].button.scripts.OnEnter(v.targetRows[1].button)
+          v.targetRows[7].button.scripts.OnEnter(v.targetRows[7].button)
           assert.matches("^From the sniper's check", tip.lines[#tip.lines])
+          v.targetRows[7].button:Click()
           v.typeBoxes.mail:Click() -- a different query: the check no longer counts
-          assert.equal("20s 0c", target(w, 1)[5], "back to the full scan")
+          assert.equal("20s 0c", target(w, 7)[5], "back to the full scan")
         end)
 
         it("keeps a check to the market it was made on", function()
@@ -1549,9 +1587,9 @@ describe("Window", function()
           local v = w.disenchantView
           v.snipe:start()
           env.runTimers()
-          v.snipe.listed[ns.disenchant.targets[1]].market = "/1/Alliance"
+          v.snipe.listed[ns.disenchant.targets[7]].market = "/1/Alliance"
           v.tabButtons.targets:Click()
-          assert.equal("-", target(w, 1)[5], "no full scan here, and the check was elsewhere")
+          assert.equal("-", target(w, 7)[5], "no full scan here, and the check was elsewhere")
         end)
 
         it("only waits on item details of the target's own types", function()
@@ -1566,7 +1604,7 @@ describe("Window", function()
           ns.prices:recordScan("/1/Horde", env.now, { { item = "i:5009", name = "Sword", count = 1, buyout = 900 } })
           local v = w.disenchantView
           v.tabButtons.targets:Click()
-          assert.equal("-", target(w, 1)[7], "an armor target doesn't wait on a sword")
+          assert.equal("-", target(w, 7)[7], "an armor target doesn't wait on a sword")
         end)
       end)
 
@@ -1769,24 +1807,37 @@ describe("Window", function()
         local env, w, ns, s = snipeSetup()
         local v = w.disenchantView
         v.tabButtons.targets:Click()
-        v.newButton:Click() -- unticked; a profit of 1 copper would make the bracers a buy if it were sniped
-        ns.disenchant.targets[2].profit = { kind = "gold", amount = 1 }
-        v.newButton:Click() -- a second unticked one: watch rounds take them in turn
         env.browseResults[1].minPrice = 1300 -- over the ticked target's max: no find pauses the checks
         env.browseResults[2].minPrice = 1400
         v.tabButtons.snipe:Click()
         s.startButton:Click()
         env.runTimers(ns.Sniper.WATCH_EVERY * 2)
         assert.is_true(#env.browses >= ns.Sniper.WATCH_EVERY, "rounds ran")
-        assert.is_not_nil(s.listed[ns.disenchant.targets[2]], "the unticked target was checked")
-        assert.is_not_nil(s.listed[ns.disenchant.targets[3]], "and the other one in turn")
+        assert.is_not_nil(s.listed[ns.disenchant.targets[1]], "an unticked band was checked")
+        assert.is_not_nil(s.listed[ns.disenchant.targets[2]], "and the next one in turn")
         assert.equal(0, #env.searches, "and nothing was looked up or bought for them")
         assert.is_nil(s.shownFind)
-        assert.is_nil(s.seen[ns.disenchant.targets[2]], "the sniping status only counts ticked targets")
+        assert.is_nil(s.seen[ns.disenchant.targets[1]], "the sniping status only counts ticked targets")
       end)
 
-      it("checks only ticked targets when none is unticked (#270)", function()
+      it("checks no unticked target the filters hide: Ticked turns the watch rounds off (#386)", function()
         local env, _, ns, s = snipeSetup()
+        ns.disenchant.filter = { ticked = "ticked" }
+        env.browseResults[1].minPrice = 1300
+        assert.same({}, s:watchable())
+        ns.disenchant.filter = { class = "weapon" }
+        for _, e in ipairs(s:watchable()) do assert.equal("weapon", e.target.class) end
+        assert.equal(11, #s:watchable(), "every unticked weapons row")
+        ns.disenchant.filter = { ticked = "ticked" }
+        s.startButton:Click()
+        env.runTimers(ns.Sniper.WATCH_EVERY * 2)
+        for _, b in ipairs(env.browses) do assert.equal(21, b.minLevel) end
+        assert.equal(0, s.watchIndex, "with no watch rounds")
+      end)
+
+      it("checks only ticked targets when no unticked one has item types (#270)", function()
+        local env, w, ns, s = snipeSetup()
+        for i, t in ipairs(w.disenchantView:targets():list()) do if i ~= 7 then t.types = {} end end
         env.browseResults[1].minPrice = 1300
         s.startButton:Click()
         env.runTimers(ns.Sniper.WATCH_EVERY * 2)
@@ -1796,26 +1847,21 @@ describe("Window", function()
         assert.equal(0, s.watchIndex, "with no watch rounds")
       end)
 
-      it("doesn't blink the rows each target brings in on its first check (#201)", function()
-        local env, w, _, s = snipeSetup()
-        local v = w.disenchantView
-        v.tabButtons.targets:Click()
-        v.newButton:Click()
-        v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
-        v.tabButtons.snipe:Click()
+      it("doesn't blink the rows a target brings in on its first check (#201)", function()
+        local env, _, _, s = snipeSetup()
         env.GetTime = function() return 100 end
         env.browseResults[1].minPrice = 1300 -- over the max, so no find pauses the checks
         env.browseResults[2].minPrice = 1400
         s.startButton:Click()
         env.runTimers(3)
-        assert.is_true(#env.browses >= 2, "both targets checked")
-        assert.equal(4, #s.nearList, "the two look-alike targets each list both items")
+        assert.is_true(#env.browses >= 2, "checked more than once")
+        assert.equal(2, #s.nearList, "both items listed")
         assert.same({}, s.flashes, "nothing changed")
         env.browseResults[2].minPrice = 1350
         env.runTimers(3)
         local n = 0
         for _ in pairs(s.flashes) do n = n + 1 end
-        assert.equal(2, n, "a later check that moves a price blinks its row, under each target")
+        assert.equal(1, n, "a later check that moves a price blinks its row")
       end)
 
       it("shows what is left from the lookup in the closest list after a buy (#145)", function()
@@ -1839,28 +1885,23 @@ describe("Window", function()
         assert.equal("Ridgeback Boots", s.nearRows[1][1]:GetText(), "nothing left of the bracers: their row goes")
       end)
 
-      it("says under New target that ticking or changing a target acts at once while sniping (#206, #212)",
+      it("says on the filter line that ticking or changing a target acts at once while sniping (#206, #386)",
         function()
         local env, w, ns, s = snipeSetup()
         local v = w.disenchantView
         v.tabButtons.targets:Click()
-        assert.equal(ns.DisenchantView.TARGETS_HINT, v.targetsHint:GetText())
-        assert.is_false(v.targetsLive:IsShown())
-        v.newButton:Click()
-        assert.is_false(v:targets():list()[2].enabled, "a new target starts unticked")
+        assert.equal("22 rows, 1 ticked", v.targetsCount:GetText())
         s.startButton:Click()
         env.runTimers()
         v.tabButtons.targets:Click()
-        assert.is_true(v.targetsLive:IsShown())
-        assert.matches("takes effect right away", v.targetsLive:GetText())
-        assert.equal(v.newButton, v.targetsLive.points.TOPLEFT.rel, "under New target")
-        assert.equal(ns.DisenchantView.TARGETS_HINT, v.targetsHint:GetText(), "the usual hint stays beside it")
+        assert.equal(ns.DisenchantView.TARGETS_LIVE_HINT, v.targetsCount:GetText())
+        assert.matches("act at once", v.targetsCount:GetText())
         s:stop()
         v:render()
-        assert.is_false(v.targetsLive:IsShown())
+        assert.equal("22 rows, 1 ticked", v.targetsCount:GetText())
       end)
 
-      it("ignores lookup answers for a target deleted while they were out (#206)", function()
+      it("ignores lookup answers for a target unticked while they were out (#206)", function()
         local env, w, ns, s = snipeSetup()
         local v = w.disenchantView
         local api, pending = ns.snipeAPI, {}
@@ -1875,11 +1916,10 @@ describe("Window", function()
         env.runTimers()
         assert.is_true(#pending > 0, "a lookup is out")
         v.tabButtons.targets:Click()
-        v:selectTarget(1)
-        v:deleteTarget()
+        v:setEnabled(7, false)
         for _, f in ipairs(pending) do f() end
         env.runTimers()
-        assert.is_nil(s.session:next(), "no find from the deleted target")
+        assert.is_nil(s.session:next(), "no find from the unticked target")
         assert.equal(0, sounds, "and no sound")
       end)
 
@@ -1895,24 +1935,17 @@ describe("Window", function()
         assert.equal(find, s.session:next())
       end)
 
-      it("drops the finds of a target deleted while sniping (#206)", function()
+      it("drops the finds of a target unticked while sniping (#206)", function()
         local env, w, _, s = snipeSetup()
         local v = w.disenchantView
-        v:targets():list()[1].profit = { kind = "percent", amount = 50 } -- 9s bracers are over its max
-        v.tabButtons.targets:Click()
-        v.newButton:Click() -- a second target, 10% profit: it takes the bracers
-        v:setEnabled(#v:targets():list(), true) -- new targets start unticked (#206)
-        v.tabButtons.snipe:Click()
         env.GetTime = function() return 100 end
         s.startButton:Click()
         env.runTimers(3)
-        assert.is_not_nil(s.session:next(), "the second target's find")
+        assert.is_not_nil(s.session:next(), "the target's find")
         v.tabButtons.targets:Click()
-        v:selectTarget(2)
-        v:deleteTarget()
+        v.targetRows[7].check:Click()
         assert.is_nil(s.session:next(), "its finds go with it")
         v.tabButtons.snipe:Click()
-        assert.equal("Nothing under your max prices yet", s.cardName:GetText())
         s.buyButton:Click()
         assert.equal(0, #env.bids)
       end)
@@ -1923,7 +1956,7 @@ describe("Window", function()
         s.startButton:Click()
         env.runTimers()
         assert.equal("Buy for 9s 0c", s.buyButton:GetText())
-        local t = v:targets():list()[1]
+        local t = v:targets():list()[7]
         t.profit = { kind = "percent", amount = 99 }
         v:render()
         assert.is_nil(s.session:next(), "9s is now over the max")
@@ -2285,10 +2318,10 @@ describe("Window", function()
         assert.equal(1, #env.searches, "nothing cheaper: the slot goes to other items")
         assert.equal("Ridgeback Bracers", s.nearRows[1][1]:GetText())
         assert.is_false(s.nearRows[1].bg:IsShown(), "passed: still under the max, but nothing to buy")
-        ns.disenchant.targets[1].profit = { kind = "gold", amount = 1000 }
+        ns.disenchant.targets[7].profit = { kind = "gold", amount = 1000 }
         w.disenchantView:render()
         assert.equal("4s 20c", s.nearRows[1][4]:GetText(), "an edited target's max shows at once")
-        ns.disenchant.targets[1].profit = { kind = "percent", amount = 10 }
+        ns.disenchant.targets[7].profit = { kind = "percent", amount = 10 }
         env.browseResults[1].minPrice = 800
         env.listings[5001][4] = { buyoutAmount = 800, auctionID = 80, itemLink = "[Ridgeback Bracers]" }
         env.runTimers(2)
@@ -2604,7 +2637,7 @@ describe("Window", function()
       it("asks for the auction house and a ticked target before it starts", function()
         local env, w, _, s = snipeSetup()
         w.disenchantView.tabButtons.targets:Click()
-        w.disenchantView.targetRows[1].check:Click()
+        w.disenchantView.targetRows[7].check:Click()
         w.disenchantView.tabButtons.snipe:Click()
         s.startButton:Click()
         assert.is_falsy(s.running)

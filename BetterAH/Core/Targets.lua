@@ -165,7 +165,7 @@ function Targets.profitText(target)
   return ns.Money.format(math.floor(tonumber(p.amount) or 0))
 end
 
--- The saved list of targets (BetterAHDB.disenchant.targets).
+-- The saved list of targets (BetterAHDB.disenchant.targets), one per band and class (Targets.normalize).
 function Targets.new(saved)
   return setmetatable({ saved = saved }, Targets)
 end
@@ -174,18 +174,125 @@ function Targets:list()
   return self.saved
 end
 
--- A new target for the four armor types, with a 10% profit. band: an item level band's min. It starts
--- unticked (not sniped), so a running sniper doesn't buy for it before it is set up (#206).
-function Targets:add(band)
-  local types = {}
-  for _, id in ipairs(Targets.ARMOR) do types[id] = true end
-  local target = { types = types, band = band, profit = { kind = "percent", amount = 10 }, enabled = false }
-  self.saved[#self.saved + 1] = target
-  return target, #self.saved
+-- One target per item level band and disenchant class (#386): every band has an armor and a weapons row,
+-- ticked or not, and ticking makes it a target. Each target keeps its class, so a row whose item types are
+-- all unticked still knows what it is.
+Targets.CLASSES = { "armor", "weapon" }
+Targets.DEFAULT_PROFIT = 10 -- percent, for a row no saved target covers
+
+-- The item types a new row starts with: the four body armor types, or all three weapon types.
+function Targets.defaultTypes(class)
+  local out = {}
+  if class == "weapon" then
+    for _, t in ipairs(Targets.TYPES) do if t.class == "weapon" then out[t.id] = true end end
+  else
+    for _, id in ipairs(Targets.ARMOR) do out[id] = true end
+  end
+  return out
 end
 
-function Targets:remove(index)
-  return table.remove(self.saved, index)
+-- Keeps only a target's types of one class. The types table stays the same one when nothing goes.
+local function keepClass(target, class)
+  target.class = class
+  local clean = type(target.types) == "table"
+  if clean then
+    for id, on in pairs(target.types) do
+      if on ~= true or not Targets.BY_ID[id] or Targets.BY_ID[id].class ~= class then clean = false end
+    end
+  end
+  if clean then return end
+  local types = {}
+  for id, on in pairs(type(target.types) == "table" and target.types or {}) do
+    if on and Targets.BY_ID[id] and Targets.BY_ID[id].class == class then types[id] = true end
+  end
+  target.types = types
+end
+
+-- Whether the saved list already is one row per band and class, in order, each of its own class only.
+local function isNormal(saved, bands)
+  if #saved ~= 2 * #bands then return false end
+  for b, band in ipairs(bands) do
+    for c, class in ipairs(Targets.CLASSES) do
+      local t = saved[(b - 1) * 2 + c]
+      if type(t) ~= "table" or t.band ~= band.min or t.class ~= class or type(t.types) ~= "table" then return false end
+      for id, on in pairs(t.types) do
+        if on ~= true or not Targets.BY_ID[id] or Targets.BY_ID[id].class ~= class then return false end
+      end
+    end
+  end
+  return true
+end
+
+local function copy(target)
+  local out = {}
+  for k, v in pairs(target) do out[k] = v end
+  if type(target.profit) == "table" then out.profit = { kind = target.profit.kind, amount = target.profit.amount } end
+  return out
+end
+
+-- Rewrites the saved list (in place, keeping the tables it already holds) as one row per band in `bands`
+-- (Disenchant.greenBands) and class, armor before weapons. A saved target that covers armor and weapons is
+-- split into both rows; of two for the same row the ticked one stays, else the first, and a second ticked
+-- one adds its item types to it, so nothing that was sniped stops being sniped; a target of a band that no
+-- longer exists, or with neither a class nor item types, is dropped. Missing rows get the usual types, a
+-- 10% profit, unticked. A list that already has that shape is left as it is.
+function Targets.normalize(saved, bands)
+  if isNormal(saved, bands) then return saved end
+  local known, slots = {}, {}
+  for _, b in ipairs(bands) do known[b.min] = true end
+  local function offer(t)
+    local key = t.band .. ":" .. t.class
+    local held = slots[key]
+    if not held or (t.enabled == true and held.enabled ~= true) then
+      slots[key] = t
+    elseif t.enabled == true and held.enabled == true then
+      for id in pairs(t.types) do held.types[id] = true end
+    end
+  end
+  for _, t in ipairs(saved) do
+    if type(t) == "table" and known[tonumber(t.band)] then
+      t.band = tonumber(t.band)
+      if t.class == "armor" or t.class == "weapon" then
+        keepClass(t, t.class)
+        offer(t)
+      else
+        local classes = Targets.classes(t)
+        if classes.armor and classes.weapon then
+          local weapons = copy(t)
+          keepClass(t, "armor")
+          keepClass(weapons, "weapon")
+          offer(t)
+          offer(weapons)
+        elseif classes.armor or classes.weapon then
+          keepClass(t, classes.armor and "armor" or "weapon")
+          offer(t)
+        end
+      end
+    end
+  end
+  for i = #saved, 1, -1 do saved[i] = nil end
+  for _, b in ipairs(bands) do
+    for _, class in ipairs(Targets.CLASSES) do
+      saved[#saved + 1] = slots[b.min .. ":" .. class] or { band = b.min, class = class,
+        types = Targets.defaultTypes(class), profit = { kind = "percent", amount = Targets.DEFAULT_PROFIT },
+        enabled = false }
+    end
+  end
+  return saved
+end
+
+-- The indexes of the rows the filters let through. filter.class: "armor", "weapon" or nil for both;
+-- filter.ticked: "ticked", "unticked" or nil for all.
+function Targets.visible(saved, filter)
+  filter = filter or {}
+  local out = {}
+  for i, t in ipairs(saved) do
+    local class = not (filter.class == "armor" or filter.class == "weapon") or t.class == filter.class
+    local on = t.enabled == true
+    local ticked = (filter.ticked ~= "ticked" or on) and (filter.ticked ~= "unticked" or not on)
+    if class and ticked then out[#out + 1] = i end
+  end
+  return out
 end
 
 ns.Targets = Targets

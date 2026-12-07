@@ -804,7 +804,7 @@ function Window:scanMaterials()
         self.statusText = string.format("Scanning materials: %d of %d.", scan.done, scan.total)
       else
         self.materialScan = nil
-        -- A clean result needn't stay on the Values line (#197).
+        -- A clean result needn't stay on the Targets status line (#197).
         self.materialQuiet = scan.failed == 0 and scan.found > 0
         -- The values' changes (#106) are measured from one finished scan to the next.
         if scan.found > 0 then

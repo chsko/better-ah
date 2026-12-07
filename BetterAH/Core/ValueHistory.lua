@@ -47,7 +47,7 @@ function ValueHistory.latest(store, key)
   return list and list[#list] or nil
 end
 
--- The Values status line (#143, shortened in #197): which scan the prices come from and what the green and
+-- The Disenchant status line (#143, shortened in #197): which scan the prices come from and what the green and
 -- red changes compare with, like "Full scan 3 min ago. Changes since 2 h ago." Either part is left out
 -- without its snapshot; opts.skipSource leaves out the first (a materials scan's message says it).
 -- Returns "" for nothing to say.

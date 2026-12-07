@@ -2930,6 +2930,18 @@ describe("Window", function()
       assert.is_false(w.postView.refreshButton:IsEnabled())
     end)
 
+    it("leaves Refresh greyed and does nothing while a post is under way (#378)", function()
+      local env, w = postSetup()
+      env.openAuctionHouse()
+      local pv = w.postView
+      pv.busy = { item = "i:2589" }
+      pv:render()
+      assert.is_false(pv.refreshButton:IsEnabled())
+      local searches = #env.searches
+      pv:recheck()
+      assert.equal(searches, #env.searches)
+    end)
+
     it("is the first view, and checks the price of each item in the bags", function()
       local env, w = postSetup()
       env.openAuctionHouse()

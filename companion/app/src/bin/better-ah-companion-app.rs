@@ -30,6 +30,7 @@ fn main() {
 mod win {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use serde_json::{json, Value};
@@ -48,6 +49,9 @@ mod win {
     };
     use wry::{WebContext, WebViewBuilder};
 
+    use bah_core::ledger::Archive;
+    use bah_core::summary::{self, Period};
+
     use crate::addon_files::{self, Watch};
     use crate::place::{self, Place, MIN_SIZE};
 
@@ -60,6 +64,47 @@ mod win {
         Ready,
         /// The Ledger state as the page shows it.
         Ledger(Value),
+        /// The page wants the overview for a period and character.
+        Overview {
+            period: Period,
+            name: String,
+            char: Option<String>,
+        },
+    }
+
+    type Shared = Arc<Mutex<Archive>>;
+
+    /// The overview page's data (#393): the core summary plus open investments at cost.
+    fn overview_json(
+        archive: &Archive,
+        period: Period,
+        period_name: &str,
+        char: Option<&str>,
+    ) -> Value {
+        let now = unix(SystemTime::now());
+        let mut v = serde_json::to_value(summary::overview(archive, period, char, now))
+            .unwrap_or(Value::Null);
+        let invs: Vec<Value> = archive
+            .investments
+            .values()
+            .flatten()
+            .filter(|i| !i.closed)
+            .map(|i| {
+                json!({
+                    "name": i.name,
+                    "left": (i.n - i.used - i.sold).max(0),
+                    "cost": i.cost,
+                    "low": i.low,
+                    "high": i.high,
+                })
+            })
+            .filter(|i| i["left"].as_i64().unwrap_or(0) > 0)
+            .collect();
+        v["investments"] = Value::Array(invs);
+        // Echoed, so the page can drop a reply for a choice it has moved on from.
+        v["period"] = json!(period_name);
+        v["char"] = json!(char);
+        v
     }
 
     const CLASS: &str = "BetterAHApp";
@@ -173,7 +218,7 @@ mod win {
 
     /// The background reader: merges each BetterAH.lua into the archive after WoW rewrites it,
     /// and tells the window.
-    fn read_ledger(proxy: EventLoopProxy<Note>) {
+    fn read_ledger(proxy: EventLoopProxy<Note>, shared: Shared) {
         let Some(path) = data_dir().map(|d| d.join("ledger.json")) else {
             return;
         };
@@ -192,6 +237,9 @@ mod win {
                 return;
             }
         };
+        if let Ok(mut s) = shared.lock() {
+            *s = archive.clone();
+        }
         let _ = proxy.send_event(Note::Ledger(status(&archive, None)));
         let mut watch = Watch::default();
         let mut shown_error: Option<String> = None;
@@ -213,6 +261,11 @@ mod win {
                     }
                     // WoW may still be writing it: try again next time.
                     Err(e) => errors.push(short_error(&file, &e)),
+                }
+            }
+            if changed {
+                if let Ok(mut s) = shared.lock() {
+                    *s = archive.clone();
                 }
             }
             if unsaved {
@@ -257,9 +310,11 @@ mod win {
 
         let event_loop = EventLoopBuilder::<Note>::with_user_event().build();
         let proxy = event_loop.create_proxy();
+        let shared: Shared = Arc::default();
         std::thread::spawn({
             let proxy = proxy.clone();
-            move || read_ledger(proxy)
+            let shared = shared.clone();
+            move || read_ledger(proxy, shared)
         });
         let screens: Vec<place::Area> = event_loop
             .available_monitors()
@@ -294,8 +349,19 @@ mod win {
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_html(HTML)
             .with_ipc_handler(move |req| {
-                if req.body() == "ready" {
+                let body = req.body();
+                if body == "ready" {
                     let _ = proxy.send_event(Note::Ready);
+                    return;
+                }
+                let Ok(msg) = serde_json::from_str::<Value>(body) else {
+                    return;
+                };
+                if msg["cmd"] == "overview" {
+                    let name = msg["period"].as_str().unwrap_or("30d").to_string();
+                    let period = Period::parse(&name).unwrap_or(Period::Days30);
+                    let char = msg["char"].as_str().map(str::to_string);
+                    let _ = proxy.send_event(Note::Overview { period, name, char });
                 }
             })
             .with_background_color((15, 27, 45, 255))
@@ -323,6 +389,14 @@ mod win {
                 Event::UserEvent(Note::Ledger(v)) => {
                     ledger = v;
                     push(&ledger);
+                    return;
+                }
+                Event::UserEvent(Note::Overview { period, name, char }) => {
+                    if let Ok(a) = shared.lock() {
+                        let v = overview_json(&a, period, &name, char.as_deref());
+                        let _ =
+                            webview.evaluate_script(&format!("window.bah && bah.overview({v})"));
+                    }
                     return;
                 }
                 other => other,

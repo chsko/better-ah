@@ -13,6 +13,7 @@ pub mod rank;
 pub mod savedvars;
 pub mod snapshot;
 pub mod stats;
+pub mod summary;
 pub mod tz;
 
 pub use infer::{infer, Inference, Sale};

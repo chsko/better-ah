@@ -16,8 +16,11 @@ base64 = "0.22"
 # SHA-256 of a downloaded update (#389); already in the tree through rustls.
 ring = "0.17"
 
-# The tray icon (#383) talks to Windows directly.
+# The tray icon (#383) talks to Windows directly. The Better AH window (#391) is a WebView2
+# window from tao + wry (ADR 0007).
 [target.'cfg(windows)'.dependencies]
+tao = "0.38"
+wry = "0.58"
 windows-sys = { version = "0.52", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

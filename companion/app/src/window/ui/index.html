@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Better AH</title>
+<style>
+:root{--bg:#0f1b2d;--panel:#13223a;--line:#22324a;--navy:#1d3557;--gold:#f1c453;--text:#e8edf5;--soft:#c9d3e3;--muted:#9aa8bd}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+.app{display:flex;height:100%}
+nav{width:220px;flex:none;background:var(--panel);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 12px 14px;font-weight:600;font-size:15px}
+nav button{all:unset;cursor:pointer;padding:10px 12px;border-radius:6px;color:var(--soft)}
+nav button:hover{background:#1a2c47}
+nav button:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
+nav button[aria-current=page]{background:var(--navy);color:var(--gold);font-weight:600}
+.fresh{margin-top:auto;padding:10px 12px;font-size:12px;line-height:1.5;color:var(--muted)}
+main{flex:1;min-width:0;overflow:auto;padding:24px 28px}
+h1{margin:0 0 16px;font-size:22px}
+.empty{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:28px;color:var(--soft);max-width:560px;line-height:1.5}
+</style>
+</head>
+<body>
+<div class="app">
+  <nav aria-label="Pages">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="1" width="22" height="22" rx="5" fill="#1d3557"/><circle cx="12" cy="12" r="8" fill="#f1c453" stroke="#b8860b"/><rect x="7.5" y="11" width="2.4" height="5" fill="#1d3557"/><rect x="10.8" y="7.5" width="2.4" height="8.5" fill="#1d3557"/><rect x="14.1" y="9.5" width="2.4" height="6.5" fill="#1d3557"/></svg>
+      Better AH
+    </div>
+    <button data-page="overview" aria-current="page">Overview</button>
+    <button data-page="transactions">Transactions</button>
+    <button data-page="items">Items</button>
+    <button data-page="sniping">Sniping</button>
+    <button data-page="investments">Investments</button>
+    <button data-page="alerts">Alerts</button>
+    <div class="fresh" id="fresh">Ledger not read yet<br>Prices not checked yet</div>
+  </nav>
+  <main>
+    <h1 id="title">Overview</h1>
+    <div class="empty" id="body">Coming soon.</div>
+  </main>
+</div>
+<script>
+const titles = { overview: "Overview", transactions: "Transactions", items: "Items", sniping: "Sniping", investments: "Investments", alerts: "Alerts" };
+for (const b of document.querySelectorAll("nav button")) {
+  b.addEventListener("click", () => {
+    for (const o of document.querySelectorAll("nav button")) o.removeAttribute("aria-current");
+    b.setAttribute("aria-current", "page");
+    document.getElementById("title").textContent = titles[b.dataset.page];
+  });
+}
+</script>
+</body>
+</html>

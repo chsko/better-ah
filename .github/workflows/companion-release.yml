@@ -34,20 +34,34 @@ jobs:
             echo "::error::version must look like 0.1.0"
             exit 1
           fi
+          # --version and the setup must agree: bump app/Cargo.toml first.
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' app/Cargo.toml)
+          if [ "$cargo_version" != "$VERSION" ]; then
+            echo "::error::app/Cargo.toml says $cargo_version, not $VERSION"
+            exit 1
+          fi
       - run: cargo test --locked
       # Static C runtime, so the exe runs without the Visual C++ redistributable.
       - run: cargo build --release --locked
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
+      - name: Build the setup
+        shell: pwsh
+        run: installer/build-setup.ps1 -Version $env:VERSION -BinDir target/release -OutDir dist
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Test the setup
+        shell: pwsh
+        run: installer/test-setup.ps1 -Setup dist/BetterAH-Companion-Setup.exe
       - name: Publish the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
-          mkdir -p dist
           cp target/release/better-ah-companion.exe target/release/better-ah-companion-task.exe dist/
-          gh release create "companion-v$VERSION" dist/*.exe \
+          notes="Download **BetterAH-Companion-Setup.exe** and run it. It installs or upgrades the companion for your Windows user (no administrator rights), asks for your BetterAH addon folder and turns on the hourly sync. Windows SmartScreen may say it protected your PC because the setup is not signed: click More info, then Run anyway. The two loose .exe files are for running by hand; see docs/setup/companion.md."
+          gh release create "companion-v$VERSION" dist/BetterAH-Companion-Setup.exe dist/better-ah-companion.exe dist/better-ah-companion-task.exe \
             --target "$GITHUB_SHA" \
             --title "Better AH companion $VERSION" \
-            --notes "Download both .exe files into one folder, open a terminal there and run \`better-ah-companion.exe install\`. See docs/setup/companion.md."
+            --notes "$notes"

@@ -5,6 +5,7 @@
 //! `sync`, `install` and `uninstall` run on the player's PC: they copy the addon's data file
 //! from the Pages site into the BetterAH folder, by hand or from a scheduled task (#220).
 
+mod console;
 mod install;
 mod sync;
 
@@ -69,6 +70,15 @@ fn main() -> ExitCode {
             Ok(())
         }),
         Some("uninstall") => install::uninstall().map(|()| println!("Removed the \"{}\" task.", install::TASK_NAME)),
+        Some("--version") => {
+            println!("better-ah-companion {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        // Double-clicked in Explorer (#382): explain instead of flashing the usage and closing.
+        None if console::is_own_window() => {
+            console::explain_and_wait();
+            Ok(())
+        }
         _ => Err(USAGE.to_string()),
     };
     match result {

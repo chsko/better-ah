@@ -70,6 +70,43 @@ describe("PostingAPI", function()
     assert.matches("Not Loaded x2: not sellable", table.concat(ns.PostingAPI.slotReport(env), "\n"), 1, true)
   end)
 
+  it("never names an item with the bag's empty name while its data loads (#375)", function()
+    local env, _, ns = setup()
+    local asked, names = {}, {}
+    env.C_Item = {
+      RequestLoadItemDataByID = function(id) asked[#asked + 1] = id end,
+      GetItemNameByID = function(id) return names[id] end,
+    }
+    env.containers[0] = { { itemID = 10940, count = 2, name = "" }, { itemID = 10940, count = 3, name = "" },
+      { itemID = 2589, count = 20, name = "" } }
+    names[2589] = "Linen Cloth"
+    local once = {}
+    local entries = ns.PostingAPI.readBags(env, {}, once)
+    assert.equal(2, #entries)
+    local byItem = {}
+    for _, e in ipairs(entries) do byItem[e.item] = e end
+    assert.equal("Linen Cloth", byItem["i:2589"].name, "from the item cache when the bag has none")
+    assert.is_nil(byItem["i:10940"].name, "missing, not blank")
+    ns.PostingAPI.readBags(env, {}, once)
+    assert.same({ 10940 }, asked, "its data asked for once, so a load event reads the bags again")
+    names[10940] = "Strange Dust"
+    entries = ns.PostingAPI.readBags(env, {}, once)
+    assert.equal("Strange Dust", entries[2].name)
+  end)
+
+  it("takes the name from the bag slot's link when the cache has none (#375)", function()
+    local env, _, ns = setup()
+    env.C_Item = { RequestLoadItemDataByID = function() end, GetItemNameByID = function() return "" end }
+    env.containers[0] = { { itemID = 10940, count = 2, name = "" } }
+    local slot = env.C_Container.GetContainerItemInfo
+    env.C_Container.GetContainerItemInfo = function(bag, i)
+      local info = slot(bag, i)
+      if info then info.hyperlink = "|cffffffff|Hitem:10940::::::::60:::::|h[Strange Dust]|h|r" end
+      return info
+    end
+    assert.equal("Strange Dust", ns.PostingAPI.readBags(env)[1].name)
+  end)
+
   it("says what is missing on a client without the functions", function()
     local env, _, ns = setup()
     env.ItemLocation = nil

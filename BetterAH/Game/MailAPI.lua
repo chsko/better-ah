@@ -240,7 +240,8 @@ function MailAPI:bagStack(bag, slot)
   local info = c and try(c.GetContainerItemInfo, bag, slot)
   if type(info) ~= "table" or not info.itemID then return nil end
   local s = { bag = bag, slot = slot, itemID = info.itemID, count = tonumber(info.stackCount) or 1,
-    name = info.itemName, quality = info.quality, bound = info.isBound and true or false,
+    -- An uncached item's name is "" on Forever (#375): nil, so GetItemInfo's name can fill it.
+    name = info.itemName ~= "" and info.itemName or nil, quality = info.quality, bound = info.isBound and true or false,
     locked = info.isLocked and true or false }
   local instant = items and items.GetItemInfoInstant or env.GetItemInfoInstant
   local _, _, _, equip, _, classID, subclassID = try(instant, info.itemID)

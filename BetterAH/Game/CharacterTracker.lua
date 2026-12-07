@@ -64,7 +64,9 @@ function CharacterTracker.readContainers(env, containers)
     for slot = 1, n do
       local info = try(api.GetContainerItemInfo, bag, slot)
       if type(info) == "table" and info.itemID then
-        items[#items + 1] = { item = "i:" .. info.itemID, count = info.stackCount or 1, name = info.itemName }
+        -- An uncached item's name is "" on Forever (#375): leave it out rather than store a blank.
+        local name = info.itemName ~= "" and info.itemName or nil
+        items[#items + 1] = { item = "i:" .. info.itemID, count = info.stackCount or 1, name = name }
       end
     end
     slots = slots + n

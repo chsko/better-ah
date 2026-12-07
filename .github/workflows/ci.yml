@@ -59,3 +59,9 @@ jobs:
           target/debug/better-ah-companion.exe install --target "$addon"
           schtasks //Query //TN "Better AH sync" //XML
           target/debug/better-ah-companion.exe uninstall
+      # The one-download setup (#382): build it, then install, upgrade and uninstall silently.
+      - name: setup install / upgrade / uninstall test
+        shell: pwsh
+        run: |
+          installer/build-setup.ps1 -Version 0.0.0 -BinDir target/debug -OutDir "$env:RUNNER_TEMP/dist"
+          installer/test-setup.ps1 -Setup "$env:RUNNER_TEMP/dist/BetterAH-Companion-Setup.exe"

@@ -5,27 +5,28 @@ The companion app keeps Better AH's sell times and price history data fresh on y
 hour and at logon, so the in-game hint and the Browse price history are up to date after a `/reload`.
 Spec #215, tickets #220 and #332.
 
-Updating from an older version: install the new release the same way (step 2 again). Versions
-before 0.2.0 only download `SellTimes.lua`.
-
-## Install
+## Install or upgrade
 
 1. Open the latest **Better AH companion** release on GitHub (Releases, tag `companion-v…`) and
-   download both `better-ah-companion.exe` and `better-ah-companion-task.exe` into the same folder.
-2. Open a terminal in that folder and run:
+   download **`BetterAH-Companion-Setup.exe`**.
+2. Run it. Windows SmartScreen may say "Windows protected your PC" because the setup is not
+   signed: click **More info**, then **Run anyway**.
+3. Pick your BetterAH addon folder, the one with `BetterAH.toc` in it. The setup offers
+   `%USERPROFILE%\better-ah\BetterAH` (or the BetterAH folder in WoW's `_forever_\Interface\AddOns`)
+   when it finds the addon there, and refuses a folder without `BetterAH.toc`.
+4. The last page says **Sync is on**. `/reload` in game once the first sync has finished.
 
-   ```powershell
-   .\better-ah-companion.exe install
-   ```
+The setup installs for your Windows user only and needs no administrator rights. It copies both
+programs to `%LOCALAPPDATA%\better-ah-companion`, adds a Task Scheduler task called
+**Better AH sync** and runs it once. The task runs hourly at :45 and a minute after you log on,
+and catches up after the PC was off.
 
-   The default addon folder is `%USERPROFILE%\better-ah\BetterAH`. If yours is elsewhere, add
-   `--target "<path to the BetterAH folder>"`. The folder must contain `BetterAH.toc`.
+To upgrade, run the setup of the new release. It stops a running sync first, skips the folder
+page and keeps the folder you picked last time. It also works over a companion installed by hand
+with `better-ah-companion.exe install` (versions up to 0.2.0); pick the folder once.
 
-`install` copies both programs to `%LOCALAPPDATA%\better-ah-companion` (the downloads can be
-deleted afterwards), adds a Task Scheduler task called **Better AH sync**, and runs it once.
-The task runs hourly at :45 and a minute after you log on, and catches up after the PC was off.
-It needs no administrator rights. If Windows refuses with "Access is denied", run the same
-command from a terminal opened with "Run as administrator".
+Silent install, for scripts: `BetterAH-Companion-Setup.exe /VERYSILENT /TARGET="C:\…\BetterAH"`.
+It exits with a non-zero code when the folder has no `BetterAH.toc` or the task can't be added.
 
 ## Check it
 
@@ -37,19 +38,33 @@ command from a terminal opened with "Run as administrator".
   `git status` stays clean.
 - In game, `/reload` picks up the new file.
 
-## Sync by hand or remove
+## Remove
+
+Settings › Apps › Installed apps › **Better AH companion** › Uninstall. It removes the task and
+`%LOCALAPPDATA%\better-ah-companion` (the programs and `sync.log`). The addon folder and its data
+files stay.
+
+## Sync by hand
+
+Double-clicking `better-ah-companion.exe` only explains what it is. In a terminal:
 
 ```powershell
-.\better-ah-companion.exe sync        # download now
-.\better-ah-companion.exe uninstall   # remove the task
+schtasks /Run /TN "Better AH sync"     # sync now, into the folder you picked in the setup
+cd $env:LOCALAPPDATA\better-ah-companion
+.\better-ah-companion.exe sync --target "<your BetterAH folder>"
+.\better-ah-companion.exe --version
 ```
 
-`uninstall` leaves `%LOCALAPPDATA%\better-ah-companion` (the programs and `sync.log`); delete
-that folder by hand if you want them gone.
+`better-ah-companion.exe install [--target <folder>]` and `uninstall` still add and remove the task
+by hand; `install` copies the two programs from the folder it runs in, so keep both from the same
+release together.
 
 The addon works as before without the file. The sell time hint just doesn't show.
 
 ## Publishing a new version (maintainers)
 
 Actions › **Companion release** › Run workflow, with a version like `0.1.0`. It tests, builds
-the Windows binaries and creates the `companion-v<version>` release.
+the Windows binaries, builds `BetterAH-Companion-Setup.exe` with Inno Setup
+(`companion/installer/companion.iss`), installs, upgrades and uninstalls it silently, and creates
+the `companion-v<version>` release with the setup and both programs. CI runs the same setup test on
+every pull request.

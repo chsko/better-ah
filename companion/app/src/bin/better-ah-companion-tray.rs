@@ -1,5 +1,5 @@
-//! The Better AH tray icon (#383): shows whether the hourly sync works and offers Sync now,
-//! the sell times page and the sync log. It never syncs itself: the "Better AH sync" task does,
+//! The Better AH tray icon (#383): shows whether the hourly sync works and offers the Better AH
+//! window (#391), Sync now, the sell times page and the sync log. It never syncs itself: the "Better AH sync" task does,
 //! so quitting the icon leaves the hourly sync running. The setup starts it at logon.
 //! It also checks GitHub for a newer companion daily and installs it on its own (#389).
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -82,6 +82,9 @@ mod win {
     const CMD_QUIT: usize = 4;
     const CMD_UPDATE: usize = 5;
     const CMD_CHECK: usize = 6;
+    const CMD_APP: usize = 7;
+    /// The desktop app window (#391), installed next to this exe.
+    const APP_EXE: &str = "better-ah-companion-app.exe";
 
     /// What a background thread reports back.
     enum Worker {
@@ -600,6 +603,23 @@ mod win {
         }
     }
 
+    /// Opens the Better AH window. The app itself keeps one window: a second start brings the
+    /// open one to the front.
+    fn open_app(hwnd: HWND) {
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(APP_EXE)));
+        let started = exe
+            .filter(|p| p.is_file())
+            .is_some_and(|p| Command::new(p).spawn().is_ok());
+        if !started {
+            message(
+                hwnd,
+                "Couldn't open Better AH. Run BetterAH-Companion-Setup.exe again to repair it.",
+            );
+        }
+    }
+
     /// Starts the scheduled task, so a manual sync never overlaps an hourly one.
     fn sync_now(hwnd: HWND) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -649,6 +669,7 @@ mod win {
             items.push((MF_STRING | busy_flag, CMD_UPDATE, offer));
         }
         items.extend([
+            (MF_STRING, CMD_APP, "Open Better AH".into()),
             (MF_STRING, CMD_SYNC, "Sync now".into()),
             (MF_STRING, CMD_PAGE, "Open sell times page".into()),
             (MF_STRING, CMD_LOG, "Open sync log".into()),
@@ -677,7 +698,7 @@ mod win {
             let default = if items.iter().any(|(_, id, _)| *id == CMD_UPDATE) {
                 CMD_UPDATE
             } else {
-                CMD_SYNC
+                CMD_APP
             };
             SetMenuDefaultItem(menu, default as u32, 0);
             let mut pt = POINT { x: 0, y: 0 };
@@ -698,6 +719,7 @@ mod win {
             cmd as usize
         };
         match cmd {
+            CMD_APP => open_app(hwnd),
             CMD_SYNC => sync_now(hwnd),
             CMD_UPDATE => start_update(true),
             CMD_CHECK => start_check(true),

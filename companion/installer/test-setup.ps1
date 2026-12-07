@@ -35,7 +35,7 @@ Write-Host '--- install'
 # A trailing backslash must not break the quoted --target the setup passes on.
 $code = Run-Setup @("/TARGET=`"$addon\`"", "/LOG=`"$env:RUNNER_TEMP\setup-install.log`"")
 if ($code -ne 0) { Get-Content "$env:RUNNER_TEMP\setup-install.log"; throw "install exited $code" }
-foreach ($f in 'better-ah-companion.exe', 'better-ah-companion-task.exe', 'better-ah-companion-tray.exe', 'better-ah.ico', 'unins000.exe') {
+foreach ($f in 'better-ah-companion.exe', 'better-ah-companion-task.exe', 'better-ah-companion-tray.exe', 'better-ah-companion-app.exe', 'better-ah.ico', 'unins000.exe') {
   if (-not (Test-Path (Join-Path $app $f))) { throw "missing $f" }
 }
 if (-not ((Task-Xml) -like "*$addon*")) { throw 'task does not sync the chosen folder' }

@@ -20,6 +20,8 @@
 
 #define TaskName "Better AH sync"
 #define TrayExe "better-ah-companion-tray.exe"
+; The Better AH window (#391), opened from the tray.
+#define AppExe "better-ah-companion-app.exe"
 ; HKCU Run value that starts the tray icon at logon.
 #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 #define RunValue "Better AH companion tray"
@@ -66,6 +68,7 @@ FinishedHeadingLabel=Sync is on
 Source: "{#BinDir}\better-ah-companion.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\better-ah-companion-task.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\{#TrayExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#LogoDir}\better-ah.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [UninstallRun]
@@ -73,6 +76,7 @@ Source: "{#LogoDir}\better-ah.ico"; DestDir: "{app}"; Flags: ignoreversion
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM {#TrayExe}"; Flags: runhidden; RunOnceId: "CloseTray"
 Filename: "{sys}\timeout.exe"; Parameters: "/T 2 /NOBREAK"; Flags: runhidden; RunOnceId: "WaitTray"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#TrayExe}"; Flags: runhidden; RunOnceId: "KillTray"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"
 Filename: "{sys}\schtasks.exe"; Parameters: "/End /TN ""{#TaskName}"""; Flags: runhidden; RunOnceId: "EndTask"
 Filename: "{app}\better-ah-companion.exe"; Parameters: "uninstall"; Flags: runhidden; RunOnceId: "RemoveTask"
 
@@ -191,6 +195,8 @@ begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#TrayExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(1500);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#TrayExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  { The Better AH window (#391) has nothing unsaved but its place, so it is simply closed. }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
 end;
 

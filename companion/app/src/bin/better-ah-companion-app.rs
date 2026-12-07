@@ -15,6 +15,10 @@ mod ico;
 #[path = "../window/addon_files.rs"]
 mod addon_files;
 
+#[allow(dead_code)]
+#[path = "../window/alerts_store.rs"]
+mod alerts_store;
+
 #[cfg(windows)]
 fn main() {
     win::run();
@@ -49,10 +53,12 @@ mod win {
     };
     use wry::{WebContext, WebViewBuilder};
 
+    use bah_core::alerts::Kind;
     use bah_core::ledger::Archive;
     use bah_core::summary::{self, Period};
 
     use crate::addon_files::{self, Watch};
+    use crate::alerts_store;
     use crate::place::{self, Place, MIN_SIZE};
 
     /// How often the SavedVariables files are checked for a logout or /reload.
@@ -70,6 +76,99 @@ mod win {
             name: String,
             char: Option<String>,
         },
+        /// Any other request from the page (Alerts, #395).
+        Ipc(Value),
+        /// A script to run in the page, from a background download.
+        Script(String),
+    }
+
+    /// The Alerts page's data: each alert with the lowest listing now and its status.
+    fn alerts_json(dir: &Path) -> Value {
+        let rules = alerts_store::load_rules(dir).rules;
+        let checked = alerts_store::load_checked(dir);
+        let prices = alerts_store::cached_prices(dir);
+        let list: Vec<Value> = rules
+            .iter()
+            .map(|r| {
+                let offer = prices.as_ref().and_then(|p| p.items.get(&r.item));
+                let st = checked.state.rules.get(&r.id);
+                let sent = st.filter(|s| !s.armed).and_then(|s| s.sent_at);
+                json!({
+                    "id": r.id, "item": r.item, "name": r.name, "kind": r.kind, "price": r.price,
+                    "on": r.on, "lowest": offer.map(|o| o.0), "units": offer.map(|o| o.1),
+                    "sent": sent,
+                })
+            })
+            .collect();
+        json!({
+            "rules": list,
+            "recent": checked.recent,
+            "pricesAt": prices.map(|p| p.exported_at),
+        })
+    }
+
+    /// One item's lowest listing now (cached prices) and median from its sell times file.
+    fn item_json(dir: &Path, item: u32) -> Value {
+        let offer = alerts_store::cached_prices(dir).and_then(|p| p.items.get(&item).copied());
+        let median = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(20))
+            .user_agent("better-ah-companion")
+            .build()
+            .get(&format!("{}items/{item}.json", alerts_store::SITE))
+            .call()
+            .ok()
+            .and_then(|r| r.into_json::<Value>().ok())
+            .and_then(|v| v.get("median")?.as_i64());
+        json!({ "item": item, "lowest": offer.map(|o| o.0), "units": offer.map(|o| o.1), "median": median })
+    }
+
+    /// Handles a request from the Alerts page; returns the script that answers it.
+    fn alerts_ipc(msg: &Value, proxy: &EventLoopProxy<Note>) -> Option<String> {
+        let dir = data_dir()?;
+        let id = msg["id"].as_u64();
+        let error = match msg["cmd"].as_str()? {
+            "alerts" => None,
+            "names" => {
+                let names = fs::read_to_string(dir.join("names.json"))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({}));
+                return Some(format!("window.bah && bah.names({names})"));
+            }
+            "item" => {
+                let item = u32::try_from(msg["item"].as_u64()?).ok()?;
+                let proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    let v = item_json(&dir, item);
+                    let _ = proxy.send_event(Note::Script(format!("window.bah && bah.item({v})")));
+                });
+                return None;
+            }
+            "add" => {
+                let kind = match msg["kind"].as_str()? {
+                    "over" => Kind::Over,
+                    _ => Kind::Under,
+                };
+                let item = u32::try_from(msg["item"].as_u64()?).ok()?;
+                alerts_store::add(
+                    &dir,
+                    item,
+                    msg["name"].as_str().unwrap_or(""),
+                    kind,
+                    msg["price"].as_str().unwrap_or(""),
+                )
+                .err()
+            }
+            "toggle" => alerts_store::set_on(&dir, id?, None).err(),
+            "delete" => alerts_store::delete(&dir, id?).err(),
+            _ => return None,
+        };
+        let mut v = alerts_json(&dir);
+        v["error"] = json!(error);
+        // Echoed, so the page knows which reply answers its Add.
+        v["req"] = msg["req"].clone();
+        Some(format!("window.bah && bah.alerts({v})"))
     }
 
     type Shared = Arc<Mutex<Archive>>;
@@ -345,9 +444,15 @@ mod win {
         };
         set_icon(&window);
         // WebView2's own files go beside window.json, not into the install folder.
+        // "--page=alerts" from a notification's Open button.
+        let start_page = std::env::args()
+            .find_map(|a| a.strip_prefix("--page=").map(str::to_string))
+            .unwrap_or_else(|| "overview".into());
+        let loop_proxy = proxy.clone();
         let mut context = WebContext::new(data_dir().map(|d| d.join("webview")));
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_html(HTML)
+            .with_initialization_script(format!("window.__startPage = {};", json!(start_page)))
             .with_ipc_handler(move |req| {
                 let body = req.body();
                 if body == "ready" {
@@ -362,6 +467,8 @@ mod win {
                     let period = Period::parse(&name).unwrap_or(Period::Days30);
                     let char = msg["char"].as_str().map(str::to_string);
                     let _ = proxy.send_event(Note::Overview { period, name, char });
+                } else {
+                    let _ = proxy.send_event(Note::Ipc(msg));
                 }
             })
             .with_background_color((15, 27, 45, 255))
@@ -397,6 +504,16 @@ mod win {
                         let _ =
                             webview.evaluate_script(&format!("window.bah && bah.overview({v})"));
                     }
+                    return;
+                }
+                Event::UserEvent(Note::Ipc(msg)) => {
+                    if let Some(script) = alerts_ipc(&msg, &loop_proxy) {
+                        let _ = webview.evaluate_script(&script);
+                    }
+                    return;
+                }
+                Event::UserEvent(Note::Script(script)) => {
+                    let _ = webview.evaluate_script(&script);
                     return;
                 }
                 other => other,

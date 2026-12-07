@@ -166,6 +166,7 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     );
     let _ = writeln!(out, "-- code = betterBy * 16 + advice * 4 + rating (betterBy 0-999, 1000 = none;\n-- advice 0 wait, 1 = 2h, 2 = 8h, 3 = 24h; rating 0 best, 1 good, 2 average, 3 slow).");
     let _ = writeln!(out, "-- split: run lengths like hints, code = price * 10000 + sales: the best window as a percentage\n-- of the next 3 hours (100 = same), 0 = no sales expected now.");
+    let _ = writeln!(out, "-- sold, price: units estimated sold over the whole data window and the estimated sale price in\n-- the best window's first hour (both count cancelled listings); low: the best window's\n-- lowest listed unit price (copper, 0 = never listed), what a post then undercuts.");
     let _ = writeln!(out, "local _, ns = ...");
     let _ = writeln!(out, "ns.SellTimesData = {{");
     let _ = writeln!(out, "  version = {VERSION},");
@@ -176,7 +177,7 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "  items = {{");
     for (item, rows) in &stats.items {
         let r = rank_local(rows, first, hour_of(now), offset);
-        let Some(hints) = r.hints else { continue };
+        let Some(ref hints) = r.hints else { continue };
         let days: Vec<String> = r
             .day_best
             .iter()
@@ -184,15 +185,16 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
             .collect();
         let _ = writeln!(
             out,
-            "    [{item}] = {{ sold = {}, price = {}, best = {}, dayBest = {{ {} }}, hints = {{",
+            "    [{item}] = {{ sold = {}, price = {}, low = {}, best = {}, dayBest = {{ {} }}, hints = {{",
             r.sold,
             r.cells[r.best_start].price,
+            r.window_low(r.best_start),
             r.best_start,
             days.join(", ")
         );
-        write_codes(&mut out, &run_lengths(&hints));
+        write_codes(&mut out, &run_lengths(hints));
         let _ = writeln!(out, "    }}, split = {{");
-        write_codes(&mut out, &split_run_lengths(&hints));
+        write_codes(&mut out, &split_run_lengths(hints));
         let _ = writeln!(out, "    }} }},");
     }
     let _ = writeln!(out, "  }},");

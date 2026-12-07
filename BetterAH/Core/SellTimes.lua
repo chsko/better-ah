@@ -116,8 +116,9 @@ end
 --   else 2, 8 or 24 hours), window and short (the week's best window in local time), today and todayShort
 --   (today's best 3 hours in local time, #263, or nil), inToday (now is in them), line (the Post screen's
 --   sentence) and lead (its coloured start), better and advice (the parts of its tail), compareLabel and
---   compare (the tooltip's "Thu vs now" row, nil in the best window) and todo (its Advice row), price
---   (typical price in the best window, copper), sold, days, market (name).
+--   compare (the tooltip's "Thu vs now" row, nil in the best window) and todo (its Advice row), low
+--   (lowest listed unit price in the best window, copper, #380; nil in older data files), price and sold
+--   (estimated sale price and item-wide units, both counting cancelled listings), days, market (name).
 function SellTimes.hint(data, id, market, now, offset)
   if type(data) ~= "table" or data.version ~= SellTimes.VERSION or type(data.items) ~= "table" then return nil end
   if not market or data.market ~= market then return nil end
@@ -156,6 +157,7 @@ function SellTimes.hint(data, id, market, now, offset)
   end
   local out = { rating = rating, word = SellTimes.WORDS[rating], betterBy = betterBy, duration = duration,
     window = window, short = short, price = entry.price, sold = entry.sold, days = data.days,
+    low = type(entry.low) == "number" and entry.low or nil,
     market = SellTimes.marketName(data.market), generated = data.generated }
   -- Today's best 3 hours (#263): dayBest holds one UTC weekday-hour per day, Monday first, with days
   -- as the companion cut them (data.utcOffset hours east of UTC: Oslo). Shown in the player's local time.
@@ -241,9 +243,10 @@ function SellTimes.details(h, money)
   local lines = {
     string.format("%s, last %s.", h.market, h.days == 1 and "day" or ((h.days or 0) .. " days")),
     h.today and ("Best today: " .. h.today .. ".") or false,
-    "Best this week: " .. h.window
-      .. (h.price and h.price > 0 and money and (", typically " .. money(h.price) .. " each") or "") .. ".",
-    string.format("Sold in that time: %d.", h.sold or 0),
+    "Best this week: " .. h.window .. ".",
+    -- The lowest listing in those hours, the price a post then undercuts (#380). Not the old estimated
+    -- sale price or item-wide sold count: both counted cancelled listings and didn't match Post.
+    h.low and h.low > 0 and money and ("Lowest listing then: " .. money(h.low) .. " each.") or false,
     h.explain,
     SellTimes.NOTE,
   }

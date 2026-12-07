@@ -103,7 +103,7 @@ pub struct Split {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ranked {
     pub cells: Vec<Cell>,
-    /// Units estimated sold in the window.
+    /// Units estimated sold in the whole data window (every hour of up to 30 days).
     pub sold: u64,
     /// The item's median sale price (copper per unit), which [`Cell::score`] compares with.
     pub median_price: u64,
@@ -114,6 +114,29 @@ pub struct Ranked {
     pub day_best: [Option<usize>; 7],
     /// 168 hints, one per weekday-hour, or `None` when there is too little data.
     pub hints: Option<Vec<Hint>>,
+}
+
+impl Ranked {
+    /// The 3 hours starting at weekday-hour `start`, wrapping from Sunday into Monday.
+    fn window_cells(&self, start: usize) -> impl Iterator<Item = &Cell> {
+        (0..WINDOW_LEN).map(move |i| &self.cells[(start + i) % WEEK_HOURS])
+    }
+
+    /// The lowest listed unit price (copper) in the window starting at `start` (#380): the
+    /// average of its hours' [`Cell::min_price`], over the hours it was listed in; 0 when it
+    /// was never listed then. This is what a post there undercuts, unlike [`Cell::price`],
+    /// which is estimated from listings that vanished, cancelled ones included.
+    pub fn window_low(&self, start: usize) -> u64 {
+        let listed: Vec<u64> = self
+            .window_cells(start)
+            .map(|c| c.min_price)
+            .filter(|&p| p > 0)
+            .collect();
+        if listed.is_empty() {
+            return 0;
+        }
+        listed.iter().sum::<u64>() / listed.len() as u64
+    }
 }
 
 fn median(mut v: Vec<u64>) -> Option<u64> {
@@ -504,6 +527,31 @@ mod tests {
         assert_eq!(week_hour(MONDAY + 23), 23);
         assert_eq!(week_hour(MONDAY + 6 * 24 + 23), 167);
         assert_eq!(week_hour(MONDAY + 168), 0);
+    }
+
+    #[test]
+    fn window_low_covers_only_the_three_hours() {
+        // Sunday 19-22 UTC: 6, 5, 4 a week at 9500 listed, Wednesday noon 2 a week at 1.
+        let mut rows = Vec::new();
+        for (w, n) in [(163, 6), (164, 5), (165, 4)] {
+            rows.extend(weekly(w, n, 9500));
+        }
+        rows.extend(weekly(60, 2, 1));
+        let r = rank_local(&rows, MONDAY, now(), 0);
+        assert_eq!(r.best_start, 163);
+        assert_eq!(r.window_low(163), 9500);
+        assert_eq!(r.sold, 68, "the item total counts every hour");
+        // Only hours it was listed in count toward the lowest price; never listed is 0.
+        assert_eq!(r.window_low(59), 1);
+        assert_eq!(r.window_low(0), 0);
+    }
+
+    #[test]
+    fn window_low_wraps_from_sunday_into_monday() {
+        let mut rows = weekly(167, 3, 900);
+        rows.extend(weekly(0, 3, 300));
+        let r = rank_local(&rows, MONDAY, now(), 0);
+        assert_eq!(r.window_low(166), 600);
     }
 
     #[test]

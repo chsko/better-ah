@@ -68,6 +68,13 @@ local function matName(id)
   return m and m.name or ("item " .. tostring(id))
 end
 
+-- What to call a row's item: its name, or while that loads a disenchant material's known name or
+-- "item <id>", never a blank (#375).
+local function rowName(row)
+  if row.name and row.name ~= "" then return row.name end
+  return matName(tonumber(tostring(row.item):match("%d+")))
+end
+
 local function percent(share)
   return string.format("%d%%", math.floor(share * 100 + 0.5))
 end
@@ -1105,7 +1112,7 @@ function PostView:debugLines()
   if self.queue then
     lines[#lines + 1] = "filter " .. self.queue.filter
     for _, row in ipairs(self.queue:rows()) do
-      lines[#lines + 1] = string.format("%s: %s%s", row.name or row.item, row.state,
+      lines[#lines + 1] = string.format("%s: %s%s", rowName(row), row.state,
         row.reason and (" (" .. tostring(row.reason) .. ")") or "")
     end
   else
@@ -1386,7 +1393,7 @@ function PostView:render()
     local row = rows[r + self.offset]
     if row then
       local plan = row.plan or {}
-      cells[1]:SetText(row.name or row.item)
+      cells[1]:SetText(rowName(row))
       cells[2]:SetText(tostring(row.have))
       cells[3]:SetText(plan.price and row.state == "ready" and PostView.priceText(plan.price, self:outlook(row)) or "")
       cells[4]:SetText(plan.floor and money(plan.floor) or "")
@@ -1412,12 +1419,12 @@ function PostView:render()
     self.postButton:SetText("Posting...")
     self.postButton:Disable()
   elseif self.confirming then
-    self.postButton:SetText(string.format("Confirm post: %s, %d for %s each", nextRow.name or nextRow.item,
+    self.postButton:SetText(string.format("Confirm post: %s, %d for %s each", rowName(nextRow),
       nextRow.plan.quantity, money(nextRow.plan.price)))
     self.postButton:Enable()
   elseif nextRow then
     local plan = nextRow.plan
-    self.postButton:SetText(string.format("Post next: %s, %d for %s each", nextRow.name or nextRow.item,
+    self.postButton:SetText(string.format("Post next: %s, %d for %s each", rowName(nextRow),
       plan.quantity, money(plan.price)))
     self.postButton:Enable()
   else
@@ -1433,7 +1440,7 @@ function PostView:render()
     return
   end
   if selected then
-    w.detailTitle:SetText(selected.name or selected.item)
+    w.detailTitle:SetText(rowName(selected))
     local own = self.addon.posting and self.addon.posting:floor(self.key, selected.item)
     self:setDetail(PostView.detailText(selected, own, self:marketValue(selected.item), self.queue.step),
       selected.item, PostView.targetSum(self:outlook(selected)))

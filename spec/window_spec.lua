@@ -3025,6 +3025,22 @@ describe("Window", function()
       assert.is_nil(ns.PostView.targetSum(nil))
     end)
 
+    it("names an item whose data hasn't loaded, never with a blank (#375)", function()
+      local env, w, ns = postSetup()
+      env.containers[1] = { { itemID = 10940, count = 40, name = "" }, { itemID = 2589, count = 20, name = "" } }
+      env.listings[10940] = { { unitPrice = 1800, quantity = 60 } }
+      env.listings[2589] = { { unitPrice = 100, quantity = 60 } }
+      ns.prices:importPrices("/1/Horde", env.now, { ["i:10940"] = { value = 2000 }, ["i:2589"] = { value = 120 } })
+      env.openAuctionHouse()
+      local pv = w.postView
+      local names = {}
+      for r = 1, 2 do names[#names + 1] = cells(w, r)[1] end
+      table.sort(names)
+      assert.same({ "Linen Cloth", "Strange Dust" }, names, "from the item cache, or a material's known name")
+      assert.matches("^Post next: [^,]+[^ ], ", pv.postButton:GetText())
+      assert.not_matches("^Post next: ,", pv.postButton:GetText())
+    end)
+
     it("shows only disenchant materials with their floors from the rule (#71)", function()
       local env, w, ns = postSetup()
       env.containers[1] = { { itemID = 10938, count = 9, name = "Lesser Magic Essence" },

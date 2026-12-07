@@ -25,6 +25,19 @@ local function try(fn, ...)
   return nil
 end
 
+local function nonEmpty(s)
+  if type(s) == "string" and s ~= "" then return s end
+  return nil
+end
+
+-- A bag item's name: the slot's own, the item cache's, or the one in the slot's link. Forever hands back
+-- an empty name (not nil) while the item isn't cached (#375); nil then, never "".
+local function bagItemName(env, info)
+  local items = env.C_Item
+  return nonEmpty(info.itemName) or nonEmpty(items and try(items.GetItemNameByID, info.itemID))
+    or nonEmpty(type(info.hyperlink) == "string" and info.hyperlink:match("|h%[(.-)%]|h"))
+end
+
 -- How many fit in one stack, from C_Item or GetItemInfo's 8th return; nil while the item isn't cached.
 local function maxStack(env, id)
   local n = env.C_Item and try(env.C_Item.GetItemMaxStackSizeByID, id)
@@ -87,8 +100,15 @@ function PostingAPI.readBags(env, known, asked)
         if status == ITEM or status == COMMODITY then
           local entry = byItem[item]
           if not entry then
+            local name = bagItemName(env, info)
+            -- No name yet: ask for the item's data once, and ITEM_DATA_LOAD_RESULT reads the bags again.
+            if not name and not asked[info.itemID] then
+              asked[info.itemID] = true
+              local items = env.C_Item
+              if items and items.RequestLoadItemDataByID then try(items.RequestLoadItemDataByID, info.itemID) end
+            end
             entry = {
-              item = item, itemID = info.itemID, name = info.itemName, have = 0, slots = {},
+              item = item, itemID = info.itemID, name = name, have = 0, slots = {},
               commodity = status == COMMODITY, itemKey = try(ah.GetItemKeyFromItem, location),
               maxStack = maxStack(env, info.itemID),
             }
@@ -127,7 +147,8 @@ function PostingAPI.slotReport(env)
         if valid and (status == ITEM or status == COMMODITY) and not info.isLocked then
           fine = fine + 1
         elseif not info.isBound then
-          out[#out + 1] = string.format("%d/%d %s x%d: %s%s", bag, slot, tostring(info.itemName or info.itemID),
+          out[#out + 1] = string.format("%d/%d %s x%d: %s%s", bag, slot,
+            tostring(bagItemName(env, info) or info.itemID),
             info.stackCount or 1, info.isLocked and "locked, " or "",
             valid and (STATUS[status] or tostring(status)) or "not sellable")
         end

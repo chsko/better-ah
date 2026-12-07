@@ -44,10 +44,40 @@ select{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:20px}
 .row{display:flex;gap:10px;padding:7px 0;border-top:1px solid var(--line);font-size:13px}
 .row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row .m{color:var(--muted)}
+.row .m,.rule .m{color:var(--muted)}
 .row .p{width:90px;text-align:right;font-weight:600}
 .note{font-size:12px;color:var(--muted);margin-top:8px}
 .none{font-size:13px;color:var(--muted);padding:7px 0;border-top:1px solid var(--line)}
+.alerts{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
+.alerts .left{flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.alerts aside{flex:1 1 260px;min-width:0}
+form.add{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
+form.add label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);min-width:0}
+form.add select,form.add label input{width:100%}
+form.add input,form.add select{background:var(--bg);color:var(--text);border:1px solid #2c3f5c;border-radius:6px;padding:9px 10px;font:inherit;font-size:14px}
+form.add input:focus,form.add select:focus{outline:2px solid var(--gold);outline-offset:-1px}
+.itembox{position:relative;flex:2 1 200px}
+.itembox input{width:100%}
+.sugg{position:absolute;z-index:5;left:0;right:0;top:100%;margin-top:2px;background:#0b1626;border:1px solid #2c3f5c;border-radius:6px;max-height:240px;overflow:auto}
+.sugg div{padding:7px 10px;font-size:13px;cursor:pointer;color:var(--soft)}
+.sugg div[aria-selected=true],.sugg div:hover{background:var(--navy);color:var(--gold)}
+button.primary{min-height:40px;padding:0 18px;border:0;border-radius:6px;background:var(--gold);color:var(--bg);font:inherit;font-weight:700;cursor:pointer}
+button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
+.hint{flex-basis:100%;font-size:12px;color:var(--muted);min-height:16px}
+.hint.err{color:#ffb4a2}
+.thead{display:flex;gap:10px;font-size:12px;color:var(--muted);padding:4px 0}
+.rule{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+.c-item{flex:2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.c-when{flex:2;min-width:0;color:var(--soft)}
+.c-now{width:90px;text-align:right}.c-st{width:110px}.c-act{width:72px;display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.sw{width:40px;height:22px;border-radius:11px;border:0;padding:2px;cursor:pointer;display:flex;background:var(--gold);justify-content:flex-end}
+.sw i{width:18px;height:18px;border-radius:9px;background:var(--bg)}
+.sw[aria-checked=false]{background:#2c3f5c;justify-content:flex-start}.sw[aria-checked=false] i{background:var(--muted)}
+.sw:focus-visible,.del:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+.del{all:unset;cursor:pointer;color:var(--muted);font-size:16px;width:20px;text-align:center;border-radius:4px}
+.del:hover{color:#ff9b85}
+.recent{padding:9px 0;border-top:1px solid var(--line);font-size:13px;line-height:1.45}
+.recent .t{display:flex;gap:8px}.recent .t b{flex:1;font-weight:600}.recent .t span{color:var(--muted);font-size:12px}
+.recent .b{color:var(--soft)}
 </style>
 </head>
 <body>
@@ -63,7 +93,7 @@ select{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
     <button data-page="sniping">Sniping</button>
     <button data-page="investments">Investments</button>
     <button data-page="alerts">Alerts</button>
-    <div class="fresh"><div id="ledger">Ledger not read yet</div><div id="entries"></div><div id="prices">Prices not checked yet</div><div id="error" class="warn"></div></div>
+    <div class="fresh"><div id="ledger">Ledger not read yet</div><div id="entries"></div><div id="prices">Prices not checked yet</div><div id="pricesOld" class="warn"></div><div id="error" class="warn"></div></div>
   </nav>
   <main>
     <section id="page-overview">
@@ -92,6 +122,31 @@ select{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
         <div class="card"><h2 style="margin-bottom:10px">Open investments</h2><div id="invs"></div><div class="note">At cost. Value at lowest listing comes later.</div></div>
       </div>
     </section>
+    <section id="page-alerts" hidden>
+      <div class="alerts">
+        <div class="left">
+          <h1>Alerts</h1>
+          <form class="card add" id="addForm" autocomplete="off">
+            <div class="itembox"><label>Item
+              <input id="item" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sugg" placeholder="Type an item name"></label>
+              <div class="sugg" id="sugg" role="listbox" hidden></div>
+            </div>
+            <label style="flex:1 1 150px">When
+              <select id="kind"><option value="under">Lowest at or under</option><option value="over">Lowest at or over</option></select></label>
+            <label style="flex:1 1 110px">Price
+              <input id="price" placeholder="38g"></label>
+            <button class="primary" type="submit">Add alert</button>
+            <div class="hint" id="hint" aria-live="polite"></div>
+          </form>
+          <section class="card">
+            <h2 style="margin-bottom:8px">Your alerts</h2>
+            <div class="thead"><span class="c-item">Item</span><span class="c-when">When</span><span class="c-now">Lowest now</span><span class="c-st">Status</span><span class="c-act"></span></div>
+            <div id="rules"></div>
+          </section>
+        </div>
+        <aside class="card"><h2 style="margin-bottom:8px">Recent</h2><div id="recent"></div></aside>
+      </div>
+    </section>
     <section id="page-other" hidden>
       <h1 id="title">Overview</h1>
       <div class="empty">Coming soon.</div>
@@ -100,16 +155,18 @@ select{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 </div>
 <script>
 const titles = { overview: "Overview", transactions: "Transactions", items: "Items", sniping: "Sniping", investments: "Investments", alerts: "Alerts" };
-for (const b of document.querySelectorAll("nav button")) {
-  b.addEventListener("click", () => {
-    for (const o of document.querySelectorAll("nav button")) o.removeAttribute("aria-current");
-    b.setAttribute("aria-current", "page");
-    const p = b.dataset.page;
-    document.getElementById("page-overview").hidden = p !== "overview";
-    document.getElementById("page-other").hidden = p === "overview";
-    document.getElementById("title").textContent = titles[p];
-  });
+const built = ["overview", "alerts"];
+function show(p) {
+  if (!titles[p]) p = "overview";
+  for (const o of document.querySelectorAll("nav button")) {
+    if (o.dataset.page === p) o.setAttribute("aria-current", "page"); else o.removeAttribute("aria-current");
+  }
+  for (const id of built) document.getElementById("page-" + id).hidden = p !== id;
+  document.getElementById("page-other").hidden = built.includes(p);
+  document.getElementById("title").textContent = titles[p];
+  if (p === "alerts") askAlerts();
 }
+for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => show(b.dataset.page));
 // The app pushes state in through these (#392).
 const n0 = new Intl.NumberFormat();
 function when(unix) {
@@ -196,6 +253,66 @@ window.bah = {
       sel.value = o.characters.includes(view.char) ? view.char : "";
     }
   },
+  alerts(a) {
+    alertsState = a;
+    const at = a.pricesAt;
+    document.getElementById("prices").textContent = at ? "Prices " + when(at) : "Prices not checked yet";
+    document.getElementById("pricesOld").textContent = at && Date.now() / 1000 - at > 3 * 3600 ? "Prices are old" : "";
+    if (pendingAdd && a.req === pendingAdd) {
+      if (a.error) hint(a.error, true);
+      else { hint("Alert added", false); document.getElementById("price").value = ""; }
+      pendingAdd = 0;
+    } else if (a.error && a.req != null) hint(a.error, true);
+    const el = document.getElementById("rules"); el.replaceChildren();
+    if (!a.rules.length) { const d = document.createElement("div"); d.className = "none"; d.textContent = "No alerts yet. Add one above."; el.append(d); }
+    for (const r of a.rules) {
+      const row = document.createElement("div"); row.className = "rule";
+      const cell = (cls, text) => { const c = document.createElement("span"); c.className = cls; c.textContent = text; row.append(c); return c; };
+      cell("c-item", r.name || ("Item " + r.item)).title = r.name || "";
+      cell("c-when", (r.kind === "over" ? "Lowest at or over " : "Lowest at or under ") + money(r.price));
+      cell("c-now", r.lowest == null ? "Not listed" : money(r.lowest)).classList.toggle("m", r.lowest == null);
+      const st = cell("c-st", !r.on ? "Off" : r.sent ? "Sent " + when(r.sent) : "Waiting");
+      st.style.color = !r.on ? "#7d8aa0" : r.sent ? "var(--gold)" : "var(--soft)";
+      const act = cell("c-act", "");
+      const sw = document.createElement("button"); sw.type = "button"; sw.className = "sw";
+      sw.setAttribute("role", "switch"); sw.setAttribute("aria-checked", String(!!r.on));
+      sw.setAttribute("aria-label", (r.on ? "Turn off " : "Turn on ") + (r.name || "alert"));
+      sw.append(document.createElement("i"));
+      sw.addEventListener("click", () => send({ cmd: "toggle", req: ++reqs, id: r.id }));
+      const del = document.createElement("button"); del.type = "button"; del.className = "del"; del.textContent = "\u00d7";
+      del.setAttribute("aria-label", "Delete alert for " + (r.name || "item"));
+      del.title = "Delete";
+      del.addEventListener("click", () => send({ cmd: "delete", req: ++reqs, id: r.id }));
+      act.append(sw, del);
+      el.append(row);
+    }
+    const rec = document.getElementById("recent"); rec.replaceChildren();
+    if (!a.recent.length) { const d = document.createElement("div"); d.className = "none"; d.textContent = "No notifications yet"; rec.append(d); }
+    for (const e of a.recent) {
+      const d = document.createElement("div"); d.className = "recent";
+      const t = document.createElement("div"); t.className = "t";
+      const b = document.createElement("b"); b.textContent = e.title;
+      const s2 = document.createElement("span"); s2.textContent = when(e.t);
+      t.append(b, s2);
+      const body = document.createElement("div"); body.className = "b"; body.textContent = e.body;
+      d.append(t, body); rec.append(d);
+    }
+  },
+  names(n) {
+    const list = Object.entries(n || {}).filter(([, name]) => typeof name === "string")
+      .map(([id, name]) => ({ id: Number(id), name, low: name.toLowerCase() }));
+    names = list.length ? list : null;
+    if (!names) return;
+    names.sort((x, y) => x.name.localeCompare(y.name));
+    suggest();
+  },
+  item(i) {
+    if (!picked || i.item !== picked.id) return;
+    const parts = [];
+    parts.push(i.lowest == null ? "Not listed now" : "Lowest now " + money(i.lowest));
+    if (i.median != null) parts.push("Median " + money(i.median));
+    hint(parts.join(" \u00b7 "), false);
+  },
   ledger(s) {
     ask();
     document.getElementById("ledger").textContent = s.readAt ? "Ledger read " + when(s.readAt) + " after logout" : "Ledger not read yet";
@@ -205,9 +322,75 @@ window.bah = {
     err.style.whiteSpace = "pre-line";
   }
 };
+// Alerts page (#395).
+let alertsState = null, names = null, picked = null, pendingAdd = 0, reqs = 0, sel = -1;
+function send(m) { window.ipc.postMessage(JSON.stringify(m)); }
+function askAlerts() { send({ cmd: "alerts" }); if (!names) send({ cmd: "names" }); }
+function hint(t, err) { const h = document.getElementById("hint"); h.textContent = t; h.classList.toggle("err", !!err); }
+const itemIn = document.getElementById("item"), sugg = document.getElementById("sugg");
+function matches() {
+  const q = itemIn.value.trim().toLowerCase();
+  if (!names || q.length < 2) return [];
+  const starts = [], has = [];
+  for (const x of names) {
+    if (x.low.startsWith(q)) starts.push(x); else if (x.low.includes(q)) has.push(x);
+    if (starts.length >= 8) break;
+  }
+  return starts.concat(has).slice(0, 8);
+}
+function suggest() {
+  const list = document.activeElement === itemIn && !(picked && picked.name === itemIn.value) ? matches() : [];
+  sugg.replaceChildren();
+  sel = Math.min(sel, list.length - 1);
+  list.forEach((x, i) => {
+    const d = document.createElement("div"); d.setAttribute("role", "option"); d.id = "opt" + i;
+    d.textContent = x.name; d.setAttribute("aria-selected", String(i === sel));
+    d.addEventListener("mousedown", (ev) => { ev.preventDefault(); pick(x); });
+    sugg.append(d);
+  });
+  sugg.hidden = !list.length;
+  itemIn.setAttribute("aria-expanded", String(!!list.length));
+  if (sel >= 0) itemIn.setAttribute("aria-activedescendant", "opt" + sel); else itemIn.removeAttribute("aria-activedescendant");
+  sugg._list = list;
+}
+function pick(x) {
+  picked = x; itemIn.value = x.name; sel = -1; suggest();
+  hint("Checking price\u2026", false);
+  send({ cmd: "item", item: x.id });
+  document.getElementById("price").focus();
+}
+itemIn.addEventListener("input", () => { picked = null; sel = -1; hint("", false); suggest(); });
+itemIn.addEventListener("focus", suggest);
+itemIn.addEventListener("blur", () => { sugg.hidden = true; itemIn.setAttribute("aria-expanded", "false"); });
+itemIn.addEventListener("keydown", (ev) => {
+  const list = sugg._list || [];
+  if (ev.key === "ArrowDown" && list.length) { sel = (sel + 1) % list.length; suggest(); ev.preventDefault(); }
+  else if (ev.key === "ArrowUp" && list.length) { sel = (sel - 1 + list.length) % list.length; suggest(); ev.preventDefault(); }
+  else if (ev.key === "Enter" && list.length && !sugg.hidden) { pick(list[Math.max(sel, 0)]); ev.preventDefault(); }
+  else if (ev.key === "Escape") { sugg.hidden = true; itemIn.setAttribute("aria-expanded", "false"); }
+});
+document.getElementById("addForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (!picked) { hint(names ? "Pick an item from the list" : "Item names are not downloaded yet. Try again in a minute.", true); itemIn.focus(); return; }
+  const price = document.getElementById("price").value.trim();
+  if (!price) { hint("Type a price like 38g, 1g 60s or 95s", true); document.getElementById("price").focus(); return; }
+  pendingAdd = ++reqs;
+  send({ cmd: "add", req: pendingAdd, item: picked.id, name: picked.name, kind: document.getElementById("kind").value, price });
+});
 window.ipc.postMessage("ready");
+send({ cmd: "alerts" });
+show(window.__startPage || "overview");
 // Today moves on while the window stays open.
 setInterval(ask, 60000);
+// The tray checks prices every 15 minutes; pick up its results.
+// On the Alerts page every 30 seconds, elsewhere every 5 minutes (only the sidebar needs it).
+let ticks = 0;
+setInterval(() => {
+  ticks++;
+  const onAlerts = !document.getElementById("page-alerts").hidden;
+  if (onAlerts || ticks % 10 === 0) send({ cmd: "alerts" });
+  if (onAlerts && !names) send({ cmd: "names" });
+}, 30000);
 </script>
 </body>
 </html>

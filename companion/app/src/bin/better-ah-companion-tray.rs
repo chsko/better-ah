@@ -17,6 +17,15 @@ mod ico;
 #[path = "../tray/update.rs"]
 mod update;
 
+// Shared with the window, which uses the parts that edit alerts.
+#[allow(dead_code)]
+#[path = "../window/alerts_store.rs"]
+mod alerts_store;
+
+#[cfg(windows)]
+#[path = "../tray/alerts.rs"]
+mod alerts;
+
 #[cfg(windows)]
 fn main() {
     win::run();
@@ -797,6 +806,8 @@ mod win {
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             return;
         }
+        // Price alerts (#395) run in the tray, so they work with the window closed.
+        crate::alerts::start();
         let class = wide("BetterAHCompanionTray");
         let title = wide("Better AH companion");
         let taskbar = wide("TaskbarCreated");

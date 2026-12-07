@@ -22,7 +22,8 @@ fn fixture() -> (Stats, i64) {
                 hour: h0 + week * 168 + w,
                 sold,
                 gold: u64::from(sold) * 9500,
-                min_price: 9500,
+                // Listed lower than it sold, so the export's price and low differ (#380).
+                min_price: 9000,
                 supply: 40,
             });
         }

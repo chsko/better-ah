@@ -22,4 +22,6 @@ read_globals = {
 }
 
 files["spec/"] = { std = "+busted" }
+-- Generated data: one item per line, as long as its numbers make it.
+files["companion/core/tests/golden/SellTimes.lua"] = { max_line_length = false }
 files["spec/fake_client.lua"] = { self = false } -- stub methods ignore self

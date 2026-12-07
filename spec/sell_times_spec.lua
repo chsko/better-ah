@@ -18,7 +18,7 @@ describe("SellTimes (#221)", function()
   -- Best window Sunday 19:00 UTC (weekday-hour 163).
   local function data(entryHints, extra)
     local d = { version = 1, generated = MONDAY + 2 * 86400, market = "/Normal/Horde", days = 26,
-      items = { [16204] = { sold = 680, price = 9500, best = 163, hints = entryHints } } }
+      items = { [16204] = { sold = 680, price = 9500, low = 7200, best = 163, hints = entryHints } } }
     for k, v in pairs(extra or {}) do d[k] = v end
     return d
   end
@@ -208,9 +208,28 @@ describe("SellTimes (#221)", function()
     local h = SellTimes.hint(data(hints(58, code(120, 0, 3))), 16204, "/Normal/Horde", WED_10, 3600)
     local lines = SellTimes.details(h, function(c) return c .. "c" end)
     assert.equal("Horde Normal, last 26 days.", lines[1])
-    assert.equal("Best this week: Sun 20:00-23:00, typically 9500c each.", lines[2])
-    assert.equal("Sold in that time: 680.", lines[3])
+    assert.equal("Best this week: Sun 20:00-23:00.", lines[2])
+    assert.equal("Lowest listing then: 7200c each.", lines[3])
+    assert.equal(5, #lines)
     assert.matches("Cancelled auctions count as sales", lines[5])
+    for _, l in ipairs(lines) do
+      assert.is_nil(l:find("9500", 1, true), "no estimated sale price (#380)")
+      assert.is_nil(l:find("Sold", 1, true), "no item-wide sold count (#380)")
+    end
+    assert.matches("about a week", SellTimes.details({ none = true })[1])
+  end)
+
+  it("leaves the lowest listing out with an older data file (#380)", function()
+    local d = data(hints(58, code(120, 0, 3)))
+    d.items[16204].low = nil
+    local h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
+    local lines = SellTimes.details(h, function(c) return c .. "c" end)
+    assert.equal("Best this week: Sun 20:00-23:00.", lines[2])
+    assert.equal(4, #lines)
+    assert.is_nil(h.low)
+    d.items[16204].low = 0
+    h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
+    assert.equal(4, #SellTimes.details(h, function(c) return c .. "c" end), "never listed then: no line")
     assert.matches("about a week", SellTimes.details({ none = true })[1])
   end)
 
@@ -233,7 +252,8 @@ describe("SellTimes (#221)", function()
       assert.equal("Average now. Best today 19-22, this week Sun 20-23, 40% better.", h.line)
       local lines = SellTimes.details(h, function(c) return c .. "c" end)
       assert.equal("Best today: 19:00-22:00.", lines[2])
-      assert.equal("Best this week: Sun 20:00-23:00, typically 9500c each.", lines[3])
+      assert.equal("Best this week: Sun 20:00-23:00.", lines[3])
+      assert.equal("Lowest listing then: 7200c each.", lines[4])
     end)
 
     it("says so when now is in today's best hours and rates good", function()

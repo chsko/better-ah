@@ -11,6 +11,10 @@ mod place;
 #[path = "../tray/ico.rs"]
 mod ico;
 
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../window/addon_files.rs"]
+mod addon_files;
+
 #[cfg(windows)]
 fn main() {
     win::run();
@@ -25,12 +29,14 @@ fn main() {
 #[cfg(windows)]
 mod win {
     use std::fs;
-    use std::path::PathBuf;
-    use std::time::{Duration, Instant};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use serde_json::{json, Value};
 
     use tao::dpi::{LogicalPosition, LogicalSize};
     use tao::event::{Event, WindowEvent};
-    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
     use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
     use tao::window::{Window, WindowBuilder};
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
@@ -42,7 +48,19 @@ mod win {
     };
     use wry::{WebContext, WebViewBuilder};
 
+    use crate::addon_files::{self, Watch};
     use crate::place::{self, Place, MIN_SIZE};
+
+    /// How often the SavedVariables files are checked for a logout or /reload.
+    const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+    /// What the background reader tells the window.
+    enum Note {
+        /// The page asked for the current state.
+        Ready,
+        /// The Ledger state as the page shows it.
+        Ledger(Value),
+    }
 
     const CLASS: &str = "BetterAHApp";
     const TITLE: &str = "Better AH";
@@ -131,6 +149,97 @@ mod win {
         })
     }
 
+    fn unix(t: SystemTime) -> i64 {
+        t.duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    }
+
+    /// WoW's WTF folders to look in: one set by hand in settings.json (`"wtf"`), next to the
+    /// addon folder the sync task uses, then the usual install folder.
+    fn wtf_candidates() -> Vec<PathBuf> {
+        let dir = data_dir();
+        let by_hand = dir
+            .as_ref()
+            .and_then(|d| fs::read_to_string(d.join("settings.json")).ok())
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("wtf")?.as_str().map(PathBuf::from));
+        let addon = dir
+            .as_ref()
+            .and_then(|d| fs::read(d.join("task.xml")).ok())
+            .and_then(|b| addon_files::target_from_task_xml(&addon_files::decode_task_xml(&b)));
+        let pf = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
+        addon_files::wtf_candidates(by_hand.as_deref(), addon.as_deref(), pf.as_deref())
+    }
+
+    /// The background reader: merges each BetterAH.lua into the archive after WoW rewrites it,
+    /// and tells the window.
+    fn read_ledger(proxy: EventLoopProxy<Note>) {
+        let Some(path) = data_dir().map(|d| d.join("ledger.json")) else {
+            return;
+        };
+        let status = |archive: &bah_core::ledger::Archive, error: Option<String>| {
+            json!({
+                "readAt": archive.last_read(),
+                "entries": archive.entries.len(),
+                "error": error,
+            })
+        };
+        let mut archive = match addon_files::load_archive(&path) {
+            Ok(a) => a,
+            Err(e) => {
+                // Never overwrite a file we can't read: show why and stop.
+                let _ = proxy.send_event(Note::Ledger(json!({ "error": e })));
+                return;
+            }
+        };
+        let _ = proxy.send_event(Note::Ledger(status(&archive, None)));
+        let mut watch = Watch::default();
+        let mut shown_error: Option<String> = None;
+        // Set until the archive is saved: a failed save is tried again on every check.
+        let mut unsaved = false;
+        loop {
+            let files = addon_files::saved_files(&wtf_candidates());
+            let mut errors = Vec::new();
+            if files.is_empty() {
+                errors.push("No BetterAH saved data found yet".to_string());
+            }
+            let mut changed = false;
+            for (account, file, modified) in watch.changed(&files) {
+                match addon_files::merge_file(&mut archive, &account, &file, unix(modified)) {
+                    Ok(_) => {
+                        watch.done(&file, modified);
+                        changed = true;
+                        unsaved = true;
+                    }
+                    // WoW may still be writing it: try again next time.
+                    Err(e) => errors.push(short_error(&file, &e)),
+                }
+            }
+            if unsaved {
+                match addon_files::save_archive(&path, &archive) {
+                    Ok(()) => unsaved = false,
+                    Err(e) => errors.push(format!("Couldn't save the Ledger archive ({e})")),
+                }
+            }
+            let error = (!errors.is_empty()).then(|| errors.join("\n"));
+            if changed || error != shown_error {
+                let _ = proxy.send_event(Note::Ledger(status(&archive, error.clone())));
+                shown_error = error;
+            }
+            std::thread::sleep(CHECK_EVERY);
+        }
+    }
+
+    fn short_error(file: &Path, e: &str) -> String {
+        let account = file
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        format!("Couldn't read {account}'s saved data ({e})")
+    }
+
     pub fn run() {
         let name = wide("Local\\BetterAHCompanionApp");
         // SAFETY: NUL-terminated name; the mutex lives as long as the process.
@@ -146,7 +255,12 @@ mod win {
             return;
         }
 
-        let event_loop = EventLoop::new();
+        let event_loop = EventLoopBuilder::<Note>::with_user_event().build();
+        let proxy = event_loop.create_proxy();
+        std::thread::spawn({
+            let proxy = proxy.clone();
+            move || read_ledger(proxy)
+        });
         let screens: Vec<place::Area> = event_loop
             .available_monitors()
             .map(|m| {
@@ -179,6 +293,11 @@ mod win {
         let mut context = WebContext::new(data_dir().map(|d| d.join("webview")));
         let webview = WebViewBuilder::new_with_web_context(&mut context)
             .with_html(HTML)
+            .with_ipc_handler(move |req| {
+                if req.body() == "ready" {
+                    let _ = proxy.send_event(Note::Ready);
+                }
+            })
             .with_background_color((15, 27, 45, 255))
             .build(&window);
         let Ok(webview) = webview else {
@@ -189,9 +308,25 @@ mod win {
             return;
         };
 
+        let mut ledger = json!({ "readAt": null, "entries": 0 });
         event_loop.run(move |event, _, flow| {
             *flow = ControlFlow::Wait;
-            let _keep = (&webview, &context);
+            let _keep = &context;
+            let push = |v: &Value| {
+                let _ = webview.evaluate_script(&format!("window.bah && bah.ledger({v})"));
+            };
+            let event = match event {
+                Event::UserEvent(Note::Ready) => {
+                    push(&ledger);
+                    return;
+                }
+                Event::UserEvent(Note::Ledger(v)) => {
+                    ledger = v;
+                    push(&ledger);
+                    return;
+                }
+                other => other,
+            };
             if let Event::WindowEvent { event, .. } = event {
                 match event {
                     WindowEvent::Moved(_) | WindowEvent::Resized(_) => {

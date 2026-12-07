@@ -15,6 +15,7 @@ nav button:hover{background:#1a2c47}
 nav button:focus-visible{outline:2px solid var(--gold);outline-offset:-2px}
 nav button[aria-current=page]{background:var(--navy);color:var(--gold);font-weight:600}
 .fresh{margin-top:auto;padding:10px 12px;font-size:12px;line-height:1.5;color:var(--muted)}
+.fresh .warn{color:#ffb4a2}
 main{flex:1;min-width:0;overflow:auto;padding:24px 28px}
 h1{margin:0 0 16px;font-size:22px}
 .empty{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:28px;color:var(--soft);max-width:560px;line-height:1.5}
@@ -33,7 +34,7 @@ h1{margin:0 0 16px;font-size:22px}
     <button data-page="sniping">Sniping</button>
     <button data-page="investments">Investments</button>
     <button data-page="alerts">Alerts</button>
-    <div class="fresh" id="fresh">Ledger not read yet<br>Prices not checked yet</div>
+    <div class="fresh"><div id="ledger">Ledger not read yet</div><div id="entries"></div><div id="prices">Prices not checked yet</div><div id="error" class="warn"></div></div>
   </nav>
   <main>
     <h1 id="title">Overview</h1>
@@ -49,6 +50,24 @@ for (const b of document.querySelectorAll("nav button")) {
     document.getElementById("title").textContent = titles[b.dataset.page];
   });
 }
+// The app pushes state in through these (#392).
+const n0 = new Intl.NumberFormat();
+function when(unix) {
+  const d = new Date(unix * 1000), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return time;
+  return d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
+}
+window.bah = {
+  ledger(s) {
+    document.getElementById("ledger").textContent = s.readAt ? "Ledger read " + when(s.readAt) + " after logout" : "Ledger not read yet";
+    document.getElementById("entries").textContent = s.readAt ? n0.format(s.entries) + " entries" : "";
+    const err = document.getElementById("error");
+    err.textContent = s.error || "";
+    err.style.whiteSpace = "pre-line";
+  }
+};
+window.ipc.postMessage("ready");
 </script>
 </body>
 </html>

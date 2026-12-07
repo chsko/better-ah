@@ -1064,8 +1064,9 @@ function PostView:recheck()
   self:dropConfirm()
   self.queue:forgetAll()
   self.tries = {}
-  -- Read the client's owned auctions list again rather than the cached copy.
-  self.owned = nil
+  -- An earlier message ("didn't take that post") is old news now. And the owned auctions list may be asked
+  -- for again, as on opening, so an item held at its Post at most limit can free up (#364).
+  self.message, self.ownedAsked, self.ownedTries = nil, nil, nil
   self:refresh()
 end
 

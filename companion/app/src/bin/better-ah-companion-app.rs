@@ -53,8 +53,12 @@ mod win {
     };
     use wry::{WebContext, WebViewBuilder};
 
-    use bah_core::alerts::Kind;
+    use std::collections::BTreeMap;
+
+    use bah_core::alerts::{self, Kind};
     use bah_core::ledger::Archive;
+    use bah_core::ledger::Investment;
+    use bah_core::rank::WINDOW_LEN;
     use bah_core::summary::{self, Period};
 
     use crate::addon_files::{self, Watch};
@@ -82,28 +86,56 @@ mod win {
         Script(String),
     }
 
-    /// The Alerts page's data: each alert with the lowest listing now and its status.
-    fn alerts_json(dir: &Path) -> Value {
+    /// The Alerts page's data: each alert with the lowest listing now and its status, and the
+    /// automatic alerts of each open investment (#396).
+    fn alerts_json(dir: &Path, investments: &BTreeMap<String, Vec<Investment>>) -> Value {
         let rules = alerts_store::load_rules(dir).rules;
         let checked = alerts_store::load_checked(dir);
         let prices = alerts_store::cached_prices(dir);
+        let best = alerts_store::cached_best(dir);
+        let now = unix(SystemTime::now());
+        let lowest = |item: u32| prices.as_ref().and_then(|p| p.items.get(&item).copied());
+        // Start of the current or next best window, and whether it is on now.
+        let window = |item: u32| {
+            best.get(&item).map(|&b| {
+                let (start, inside) = alerts::window_at(b, now);
+                let until = start + WINDOW_LEN as i64 * 3600;
+                json!({ "start": start, "until": until, "inside": inside })
+            })
+        };
+        let sent = |st: Option<&alerts::RuleState>| st.filter(|s| !s.armed).and_then(|s| s.sent_at);
         let list: Vec<Value> = rules
             .iter()
             .map(|r| {
-                let offer = prices.as_ref().and_then(|p| p.items.get(&r.item));
+                let offer = lowest(r.item);
                 let st = checked.state.rules.get(&r.id);
-                let sent = st.filter(|s| !s.armed).and_then(|s| s.sent_at);
                 json!({
                     "id": r.id, "item": r.item, "name": r.name, "kind": r.kind, "price": r.price,
                     "on": r.on, "lowest": offer.map(|o| o.0), "units": offer.map(|o| o.1),
-                    "sent": sent,
+                    "sent": if r.kind == Kind::Window { st.and_then(|s| s.sent_at) } else { sent(st) },
+                    "window": if r.kind == Kind::Window { window(r.item) } else { None },
+                })
+            })
+            .collect();
+        let ids = alerts_store::ids_by_name(dir);
+        let invs: Vec<Value> = alerts_store::inv_watches(investments, &ids)
+            .iter()
+            .map(|w| {
+                let st = |end: &str| checked.state.investments.get(&format!("{}/{end}", w.key));
+                json!({
+                    "item": w.item, "name": w.name, "low": w.low, "high": w.high,
+                    "lowest": lowest(w.item).map(|o| o.0),
+                    "sentLow": sent(st("low")), "sentHigh": sent(st("high")),
+                    "window": window(w.item),
                 })
             })
             .collect();
         json!({
             "rules": list,
+            "investments": invs,
             "recent": checked.recent,
             "pricesAt": prices.map(|p| p.exported_at),
+            "now": now,
         })
     }
 
@@ -123,7 +155,11 @@ mod win {
     }
 
     /// Handles a request from the Alerts page; returns the script that answers it.
-    fn alerts_ipc(msg: &Value, proxy: &EventLoopProxy<Note>) -> Option<String> {
+    fn alerts_ipc(
+        msg: &Value,
+        proxy: &EventLoopProxy<Note>,
+        investments: &BTreeMap<String, Vec<Investment>>,
+    ) -> Option<String> {
         let dir = data_dir()?;
         let id = msg["id"].as_u64();
         let error = match msg["cmd"].as_str()? {
@@ -148,6 +184,7 @@ mod win {
             "add" => {
                 let kind = match msg["kind"].as_str()? {
                     "over" => Kind::Over,
+                    "window" => Kind::Window,
                     _ => Kind::Under,
                 };
                 let item = u32::try_from(msg["item"].as_u64()?).ok()?;
@@ -164,7 +201,7 @@ mod win {
             "delete" => alerts_store::delete(&dir, id?).err(),
             _ => return None,
         };
-        let mut v = alerts_json(&dir);
+        let mut v = alerts_json(&dir, investments);
         v["error"] = json!(error);
         // Echoed, so the page knows which reply answers its Add.
         v["req"] = msg["req"].clone();
@@ -298,21 +335,8 @@ mod win {
             .map_or(0, |d| d.as_secs() as i64)
     }
 
-    /// WoW's WTF folders to look in: one set by hand in settings.json (`"wtf"`), next to the
-    /// addon folder the sync task uses, then the usual install folder.
     fn wtf_candidates() -> Vec<PathBuf> {
-        let dir = data_dir();
-        let by_hand = dir
-            .as_ref()
-            .and_then(|d| fs::read_to_string(d.join("settings.json")).ok())
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v.get("wtf")?.as_str().map(PathBuf::from));
-        let addon = dir
-            .as_ref()
-            .and_then(|d| fs::read(d.join("task.xml")).ok())
-            .and_then(|b| addon_files::target_from_task_xml(&addon_files::decode_task_xml(&b)));
-        let pf = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from);
-        addon_files::wtf_candidates(by_hand.as_deref(), addon.as_deref(), pf.as_deref())
+        addon_files::wtf_here(data_dir().as_deref())
     }
 
     /// The background reader: merges each BetterAH.lua into the archive after WoW rewrites it,
@@ -507,7 +531,12 @@ mod win {
                     return;
                 }
                 Event::UserEvent(Note::Ipc(msg)) => {
-                    if let Some(script) = alerts_ipc(&msg, &loop_proxy) {
+                    // Only the investments, and the lock let go before any file is read.
+                    let investments = shared
+                        .lock()
+                        .map(|a| a.investments.clone())
+                        .unwrap_or_default();
+                    if let Some(script) = alerts_ipc(&msg, &loop_proxy, &investments) {
                         let _ = webview.evaluate_script(&script);
                     }
                     return;

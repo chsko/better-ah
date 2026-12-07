@@ -1,13 +1,22 @@
-//! Price alerts (#395, spec #388): rules the player sets in the Better AH window, checked
-//! against each new `prices.json` export. Pure: rules, state and prices in; notifications out.
+//! Price alerts (#395, #396, spec #388): rules the player sets in the Better AH window, and
+//! automatic ones for each open investment, checked against each new `prices.json` export and
+//! against the clock for best-time-to-sell windows. Pure: rules, state and prices in;
+//! notifications out.
 //!
 //! An alert notifies once when the lowest listing crosses its line, then stays quiet until the
-//! price goes back across (it re-arms) and crosses again. One export is checked once.
+//! price goes back across (it re-arms) and crosses again. One export is checked once. A
+//! sell-window alert notifies once when its item's best window starts, and re-arms once the
+//! window is over.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::rank::{week_hour, WINDOW_LEN};
+use crate::tz::oslo_offset;
+
+const WEEK_HOURS: usize = 168;
 
 /// What an alert waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +26,8 @@ pub enum Kind {
     Under,
     /// Lowest listing at or over the price.
     Over,
+    /// The item's best time to sell starts (no price).
+    Window,
 }
 
 /// One alert. `price` is copper per unit.
@@ -60,6 +71,21 @@ pub struct State {
     /// The last export checked, so it is never checked twice.
     pub checked_export: Option<i64>,
     pub rules: BTreeMap<u64, RuleState>,
+    /// The automatic investment alerts, by [`InvWatch::key`] plus "/low", "/high" or "/window".
+    #[serde(default)]
+    pub investments: BTreeMap<String, RuleState>,
+}
+
+/// An open investment to watch (#396): low and high ends of its target range, and its best
+/// time to sell. Copper per unit; 0 for no target.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvWatch {
+    /// Unique and stable: account folder and investment id.
+    pub key: String,
+    pub item: u32,
+    pub name: String,
+    pub low: i64,
+    pub high: i64,
 }
 
 /// One export's lowest listings: item -> (lowest unit price, units listed).
@@ -91,21 +117,56 @@ impl Prices {
     }
 }
 
-/// An alert that fired.
+/// Why an alert fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Why {
+    /// Lowest listing at or under this price.
+    Under(i64),
+    /// Lowest listing at or over this price.
+    Over(i64),
+    /// An investment's low end reached: start selling.
+    Start(i64),
+    /// An investment's high end reached: sell the rest.
+    Rest(i64),
+    /// The best time to sell started; it lasts until this Unix time.
+    Window(i64),
+}
+
+/// An alert that fired. `rule` is the player's alert (None for an investment's own).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fired {
-    pub rule: u64,
+    pub rule: Option<u64>,
     pub item: u32,
     pub name: String,
-    pub kind: Kind,
-    pub price: i64,
+    pub why: Why,
     pub lowest: i64,
     pub units: i64,
 }
 
-/// Checks the rules against one export. Returns what fired and updates `state`. An export
-/// that is not newer than the last one checked changes nothing.
-pub fn check(rules: &[Rule], state: &mut State, prices: &Prices, now: i64) -> Vec<Fired> {
+/// Drops the state of deleted alerts and of investments that are closed or gone. `invs` is
+/// None when the investments could not be read: their state is kept as it is.
+fn forget(rules: &[Rule], invs: Option<&[InvWatch]>, state: &mut State) {
+    state
+        .rules
+        .retain(|id, _| rules.iter().any(|r| r.id == *id));
+    if let Some(invs) = invs {
+        state.investments.retain(|k, _| {
+            k.rsplit_once('/')
+                .is_some_and(|(key, _)| invs.iter().any(|i| i.key == key))
+        });
+    }
+}
+
+/// Checks the price alerts and the investments' target ranges against one export. Returns
+/// what fired and updates `state`. An export that is not newer than the last one checked
+/// changes nothing.
+pub fn check(
+    rules: &[Rule],
+    invs: Option<&[InvWatch]>,
+    state: &mut State,
+    prices: &Prices,
+    now: i64,
+) -> Vec<Fired> {
     if state
         .checked_export
         .is_some_and(|t| prices.exported_at <= t)
@@ -113,34 +174,37 @@ pub fn check(rules: &[Rule], state: &mut State, prices: &Prices, now: i64) -> Ve
         return Vec::new();
     }
     state.checked_export = Some(prices.exported_at);
-    // Forget rules that were deleted.
-    state
-        .rules
-        .retain(|id, _| rules.iter().any(|r| r.id == *id));
+    forget(rules, invs, state);
     let mut fired = Vec::new();
     for r in rules {
-        let st = state.rules.entry(r.id).or_default();
+        if r.kind == Kind::Window {
+            continue;
+        }
+        let line = r.price;
         // Not listed says nothing about the line: keep the alert as it is, so a sell-out
         // between two listings under the line doesn't notify twice.
-        let Some(offer) = prices.items.get(&r.item).copied() else {
+        let Some((lowest, units)) = prices.items.get(&r.item).copied() else {
             continue;
         };
         let across = match r.kind {
-            Kind::Under => offer.0 <= r.price,
-            Kind::Over => offer.0 >= r.price,
+            Kind::Under => lowest <= line,
+            _ => lowest >= line,
         };
+        let st = state.rules.entry(r.id).or_default();
         if !across {
             st.armed = true;
             continue;
         }
         if r.on && st.armed {
-            let (lowest, units) = offer;
             fired.push(Fired {
-                rule: r.id,
+                rule: Some(r.id),
                 item: r.item,
                 name: r.name.clone(),
-                kind: r.kind,
-                price: r.price,
+                why: if r.kind == Kind::Under {
+                    Why::Under(line)
+                } else {
+                    Why::Over(line)
+                },
                 lowest,
                 units,
             });
@@ -148,7 +212,115 @@ pub fn check(rules: &[Rule], state: &mut State, prices: &Prices, now: i64) -> Ve
             st.sent_at = Some(now);
         }
     }
+    for inv in invs.unwrap_or_default() {
+        let Some((lowest, units)) = prices.items.get(&inv.item).copied() else {
+            continue;
+        };
+        let high_hit = inv.high > 0 && lowest >= inv.high;
+        let low_hit = inv.low > 0 && lowest >= inv.low;
+        let mut fire = |end: &str, hit: bool, why: Why, quiet: bool| {
+            let st = state
+                .investments
+                .entry(format!("{}/{end}", inv.key))
+                .or_default();
+            if !hit {
+                st.armed = true;
+            } else if st.armed {
+                st.armed = false;
+                // A quiet end was passed but never notified: it shows no "sent".
+                if !quiet {
+                    st.sent_at = Some(now);
+                    fired.push(Fired {
+                        rule: None,
+                        item: inv.item,
+                        name: inv.name.clone(),
+                        why,
+                        lowest,
+                        units,
+                    });
+                }
+            }
+        };
+        // Straight past both ends: one notification, "sell the rest".
+        fire("high", high_hit, Why::Rest(inv.high), false);
+        fire("low", low_hit, Why::Start(inv.low), high_hit);
+    }
     fired
+}
+
+/// Where an item's best window stands at `now`: (start of the current or next window, inside
+/// it now). `best` is the weekday-hour it starts at (Monday 00 UTC = 0), as the sell-times
+/// files give it.
+pub fn window_at(best: usize, now: i64) -> (i64, bool) {
+    let hour = now.div_euclid(3600);
+    let wh = week_hour(hour as u32);
+    let into = (wh + WEEK_HOURS - best % WEEK_HOURS) % WEEK_HOURS;
+    if into < WINDOW_LEN {
+        ((hour - into as i64) * 3600, true)
+    } else {
+        ((hour + (WEEK_HOURS - into) as i64) * 3600, false)
+    }
+}
+
+/// Checks the sell-window alerts (the player's and each investment's) against the clock.
+/// `best` maps item to its best window start (see [`window_at`]); an item without one never
+/// fires.
+pub fn check_windows(
+    rules: &[Rule],
+    invs: Option<&[InvWatch]>,
+    state: &mut State,
+    best: &BTreeMap<u32, usize>,
+    prices: Option<&Prices>,
+    now: i64,
+) -> Vec<Fired> {
+    forget(rules, invs, state);
+    let mut fired = Vec::new();
+    let mut one = |st: &mut RuleState, on: bool, rule: Option<u64>, item: u32, name: &str| {
+        let Some(&b) = best.get(&item) else {
+            st.armed = true;
+            return;
+        };
+        let (start, inside) = window_at(b, now);
+        if !inside {
+            st.armed = true;
+            return;
+        }
+        // Once per window, even when no check ran between two windows (PC asleep).
+        if on && st.sent_at.is_none_or(|s| s < start) {
+            st.armed = false;
+            st.sent_at = Some(now);
+            let (lowest, units) = prices
+                .and_then(|p| p.items.get(&item).copied())
+                .unwrap_or_default();
+            fired.push(Fired {
+                rule,
+                item,
+                name: name.to_string(),
+                why: Why::Window(start + WINDOW_LEN as i64 * 3600),
+                lowest,
+                units,
+            });
+        }
+    };
+    for r in rules.iter().filter(|r| r.kind == Kind::Window) {
+        let st = state.rules.entry(r.id).or_default();
+        one(st, r.on, Some(r.id), r.item, &r.name);
+    }
+    for inv in invs.unwrap_or_default() {
+        let st = state
+            .investments
+            .entry(format!("{}/window", inv.key))
+            .or_default();
+        one(st, true, None, inv.item, &inv.name);
+    }
+    fired
+}
+
+/// Oslo clock time of a Unix time, "HH:MM".
+pub fn clock(t: i64) -> String {
+    let local = t + i64::from(oslo_offset(t)) * 3600;
+    let m = local.rem_euclid(86_400) / 60;
+    format!("{:02}:{:02}", m / 60, m % 60)
 }
 
 /// One Windows notification: a title, a line of text, and the alert it is about (None for a
@@ -167,25 +339,42 @@ pub fn toasts(fired: &[Fired]) -> Vec<Toast> {
     if fired.len() > MAX_TOASTS {
         let names: Vec<&str> = fired.iter().map(|f| f.name.as_str()).collect();
         return vec![Toast {
-            title: format!("{} price alerts", fired.len()),
+            title: format!("{} alerts", fired.len()),
             body: names.join(", "),
             rule: None,
         }];
     }
     fired
         .iter()
-        .map(|f| Toast {
-            title: format!("{} {}", f.name, money(f.lowest)),
-            body: format!(
-                "At or {} your {}. {} listed.",
-                match f.kind {
-                    Kind::Under => "under",
-                    Kind::Over => "over",
-                },
-                money(f.price),
-                f.units
-            ),
-            rule: Some(f.rule),
+        .map(|f| {
+            let at = format!("{} {}", f.name, money(f.lowest));
+            let (title, body) = match f.why {
+                Why::Under(p) => (
+                    at,
+                    format!("At or under your {}. {} listed.", money(p), f.units),
+                ),
+                Why::Over(p) => (
+                    at,
+                    format!("At or over your {}. {} listed.", money(p), f.units),
+                ),
+                Why::Start(_) => (
+                    format!("{} at {}", f.name, money(f.lowest)),
+                    "Investment target reached. Start selling.".to_string(),
+                ),
+                Why::Rest(_) => (
+                    format!("{} at {}", f.name, money(f.lowest)),
+                    "Top of the target range. Sell the rest.".to_string(),
+                ),
+                Why::Window(until) => (
+                    format!("Best time to sell: {}", f.name),
+                    format!("Best window now until {}.", clock(until)),
+                ),
+            };
+            Toast {
+                title,
+                body,
+                rule: f.rule,
+            }
         })
         .collect()
 }
@@ -281,17 +470,17 @@ mod tests {
     fn fires_once_then_re_arms_after_going_back() {
         let rules = [rule(1, 13468, Kind::Under, 380_000)];
         let mut st = State::default();
-        assert!(check(&rules, &mut st, &prices(100, &[(13468, 412_000)]), 1).is_empty());
-        let f = check(&rules, &mut st, &prices(200, &[(13468, 375_000)]), 2);
+        assert!(check(&rules, None, &mut st, &prices(100, &[(13468, 412_000)]), 1).is_empty());
+        let f = check(&rules, None, &mut st, &prices(200, &[(13468, 375_000)]), 2);
         assert_eq!(f.len(), 1);
         assert_eq!((f[0].lowest, f[0].units), (375_000, 5));
         assert_eq!(st.rules[&1].sent_at, Some(2));
         // Still under: quiet.
-        assert!(check(&rules, &mut st, &prices(300, &[(13468, 360_000)]), 3).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(300, &[(13468, 360_000)]), 3).is_empty());
         // Back over, then under again: fires again.
-        assert!(check(&rules, &mut st, &prices(400, &[(13468, 390_000)]), 4).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(400, &[(13468, 390_000)]), 4).is_empty());
         assert_eq!(
-            check(&rules, &mut st, &prices(500, &[(13468, 370_000)]), 5).len(),
+            check(&rules, None, &mut st, &prices(500, &[(13468, 370_000)]), 5).len(),
             1
         );
     }
@@ -300,7 +489,13 @@ mod tests {
     fn over_rules_and_the_line_itself() {
         let rules = [rule(1, 7, Kind::Over, 28_000), rule(2, 8, Kind::Under, 100)];
         let mut st = State::default();
-        let f = check(&rules, &mut st, &prices(1, &[(7, 28_000), (8, 100)]), 1);
+        let f = check(
+            &rules,
+            None,
+            &mut st,
+            &prices(1, &[(7, 28_000), (8, 100)]),
+            1,
+        );
         assert_eq!(f.len(), 2);
     }
 
@@ -308,11 +503,14 @@ mod tests {
     fn the_same_export_is_checked_once() {
         let rules = [rule(1, 7, Kind::Under, 100)];
         let mut st = State::default();
-        assert_eq!(check(&rules, &mut st, &prices(100, &[(7, 50)]), 1).len(), 1);
+        assert_eq!(
+            check(&rules, None, &mut st, &prices(100, &[(7, 50)]), 1).len(),
+            1
+        );
         // Re-arm by hand to prove the export itself is skipped.
         st.rules.get_mut(&1).unwrap().armed = true;
-        assert!(check(&rules, &mut st, &prices(100, &[(7, 50)]), 2).is_empty());
-        assert!(check(&rules, &mut st, &prices(90, &[(7, 50)]), 3).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(100, &[(7, 50)]), 2).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(90, &[(7, 50)]), 3).is_empty());
     }
 
     #[test]
@@ -320,7 +518,7 @@ mod tests {
         let mut rules = [rule(1, 7, Kind::Under, 100)];
         rules[0].on = false;
         let mut st = State::default();
-        assert!(check(&rules, &mut st, &prices(1, &[(7, 50)]), 1).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(1, &[(7, 50)]), 1).is_empty());
         assert!(st.rules[&1].armed);
     }
 
@@ -328,26 +526,32 @@ mod tests {
     fn nothing_listed_never_fires() {
         let rules = [rule(1, 7, Kind::Over, 100), rule(2, 8, Kind::Under, 100)];
         let mut st = State::default();
-        assert!(check(&rules, &mut st, &prices(1, &[]), 1).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(1, &[]), 1).is_empty());
     }
 
     #[test]
     fn a_sell_out_does_not_re_arm() {
         let rules = [rule(1, 7, Kind::Under, 100)];
         let mut st = State::default();
-        assert_eq!(check(&rules, &mut st, &prices(1, &[(7, 90)]), 1).len(), 1);
-        assert!(check(&rules, &mut st, &prices(2, &[]), 2).is_empty());
-        assert!(check(&rules, &mut st, &prices(3, &[(7, 90)]), 3).is_empty());
-        check(&rules, &mut st, &prices(4, &[(7, 120)]), 4);
-        assert_eq!(check(&rules, &mut st, &prices(5, &[(7, 90)]), 5).len(), 1);
+        assert_eq!(
+            check(&rules, None, &mut st, &prices(1, &[(7, 90)]), 1).len(),
+            1
+        );
+        assert!(check(&rules, None, &mut st, &prices(2, &[]), 2).is_empty());
+        assert!(check(&rules, None, &mut st, &prices(3, &[(7, 90)]), 3).is_empty());
+        check(&rules, None, &mut st, &prices(4, &[(7, 120)]), 4);
+        assert_eq!(
+            check(&rules, None, &mut st, &prices(5, &[(7, 90)]), 5).len(),
+            1
+        );
     }
 
     #[test]
     fn deleted_rules_are_forgotten() {
         let rules = [rule(1, 7, Kind::Under, 100)];
         let mut st = State::default();
-        check(&rules, &mut st, &prices(1, &[(7, 50)]), 1);
-        check(&[], &mut st, &prices(2, &[(7, 50)]), 2);
+        check(&rules, None, &mut st, &prices(1, &[(7, 50)]), 1);
+        check(&[], None, &mut st, &prices(2, &[(7, 50)]), 2);
         assert!(st.rules.is_empty());
     }
 
@@ -359,18 +563,133 @@ mod tests {
         let mut st = State::default();
         let f = check(
             &rules,
+            None,
             &mut st,
             &prices(1, &[(1, 1), (2, 1), (3, 1), (4, 1)]),
             1,
         );
         let t = toasts(&f);
         assert_eq!(t.len(), 1);
-        assert_eq!(t[0].title, "4 price alerts");
+        assert_eq!(t[0].title, "4 alerts");
         assert_eq!(t[0].rule, None);
         let t = toasts(&f[..1]);
         assert_eq!(t[0].title, "Item 1 1c");
         assert_eq!(t[0].body, "At or under your 1s. 5 listed.");
         assert_eq!(t[0].rule, Some(1));
+    }
+
+    fn inv(key: &str, item: u32, low: i64, high: i64) -> InvWatch {
+        InvWatch {
+            key: key.to_string(),
+            item,
+            name: "Swiftthistle".to_string(),
+            low,
+            high,
+        }
+    }
+
+    #[test]
+    fn investment_ends_fire_once_each() {
+        let invs = [inv("acc/1", 2452, 1_000, 1_400)];
+        let mut st = State::default();
+        let mut at = |t: i64, low: i64| {
+            check(&[], Some(&invs), &mut st, &prices(t, &[(2452, low)]), t)
+                .iter()
+                .map(|f| f.why)
+                .collect::<Vec<_>>()
+        };
+        assert!(at(1, 900).is_empty());
+        assert_eq!(at(2, 1_100), [Why::Start(1_000)]);
+        assert!(at(3, 1_200).is_empty());
+        assert_eq!(at(4, 1_450), [Why::Rest(1_400)]);
+        assert!(at(5, 1_500).is_empty());
+        // Down under the low end re-arms both.
+        assert!(at(6, 900).is_empty());
+        assert_eq!(at(7, 1_050), [Why::Start(1_000)]);
+    }
+
+    #[test]
+    fn straight_past_both_ends_is_one_notification() {
+        let invs = [inv("acc/1", 2452, 1_000, 1_400)];
+        let mut st = State::default();
+        let f = check(&[], Some(&invs), &mut st, &prices(1, &[(2452, 1_500)]), 1);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].why, Why::Rest(1_400));
+        assert_eq!(f[0].rule, None);
+        assert_eq!(st.investments["acc/1/low"].sent_at, None);
+        // Back between the ends: no "start selling" for the same climb.
+        assert!(check(&[], Some(&invs), &mut st, &prices(2, &[(2452, 1_200)]), 2).is_empty());
+        let t = toasts(&f);
+        assert_eq!(t[0].title, "Swiftthistle at 15s");
+        assert_eq!(t[0].body, "Top of the target range. Sell the rest.");
+    }
+
+    #[test]
+    fn a_closed_investment_is_forgotten_but_unknown_ones_are_kept() {
+        let invs = [inv("acc/1", 2452, 1_000, 0)];
+        let mut st = State::default();
+        check(&[], Some(&invs), &mut st, &prices(1, &[(2452, 1_100)]), 1);
+        assert!(st.investments.contains_key("acc/1/low"));
+        // The investments could not be read: keep what we know.
+        check(&[], None, &mut st, &prices(2, &[(2452, 1_100)]), 2);
+        assert!(st.investments.contains_key("acc/1/low"));
+        // Closed (no longer in the list): forgotten.
+        check(&[], Some(&[]), &mut st, &prices(3, &[(2452, 1_100)]), 3);
+        assert!(st.investments.is_empty());
+        // A new investment with the same item starts armed.
+        let invs = [inv("acc/2", 2452, 1_000, 0)];
+        assert_eq!(
+            check(&[], Some(&invs), &mut st, &prices(4, &[(2452, 1_100)]), 4).len(),
+            1
+        );
+    }
+
+    /// Monday 7 Dec 2026 00:00 UTC.
+    const MON: i64 = 1_796_601_600;
+
+    #[test]
+    fn window_start_and_next() {
+        // Best window Monday 19-22 UTC.
+        assert_eq!(window_at(19, MON + 18 * 3600), (MON + 19 * 3600, false));
+        assert_eq!(window_at(19, MON + 20 * 3600 + 59), (MON + 19 * 3600, true));
+        assert_eq!(
+            window_at(19, MON + 22 * 3600),
+            (MON + 7 * 86_400 + 19 * 3600, false)
+        );
+        // A window across the week's end: Sunday 23 UTC.
+        assert_eq!(window_at(167, MON + 3600), (MON - 3600, true));
+    }
+
+    #[test]
+    fn window_alerts_fire_once_per_window() {
+        let mut r = rule(1, 7, Kind::Window, 0);
+        let invs = [inv("acc/1", 8, 0, 0)];
+        let best = BTreeMap::from([(7, 19), (8, 19)]);
+        let mut st = State::default();
+        let mut at =
+            |rules: &[Rule], t: i64| check_windows(rules, Some(&invs), &mut st, &best, None, t);
+        assert!(at(&[r.clone()], MON + 18 * 3600).is_empty());
+        let f = at(&[r.clone()], MON + 19 * 3600 + 600);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].why, Why::Window(MON + 22 * 3600));
+        assert_eq!((f[0].rule, f[1].rule), (Some(1), None));
+        assert!(at(&[r.clone()], MON + 21 * 3600).is_empty());
+        // Next week, again; an Off alert stays quiet.
+        r.on = false;
+        let f = at(&[r.clone()], MON + 7 * 86_400 + 19 * 3600);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].rule, None);
+        let t = toasts(&f);
+        assert_eq!(t[0].title, "Best time to sell: Swiftthistle");
+        // 22:00 UTC is 23:00 in Oslo in December.
+        assert_eq!(t[0].body, "Best window now until 23:00.");
+    }
+
+    #[test]
+    fn price_checks_skip_window_alerts() {
+        let rules = [rule(1, 7, Kind::Window, 0)];
+        let mut st = State::default();
+        assert!(check(&rules, None, &mut st, &prices(1, &[(7, 1)]), 1).is_empty());
     }
 
     #[test]

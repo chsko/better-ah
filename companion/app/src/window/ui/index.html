@@ -6,6 +6,7 @@
 <style>
 :root{--bg:#0f1b2d;--panel:#13223a;--line:#22324a;--navy:#1d3557;--gold:#f1c453;--text:#e8edf5;--soft:#c9d3e3;--muted:#9aa8bd}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
 .app{display:flex;height:100%}
 nav{width:220px;flex:none;background:var(--panel);border-right:1px solid var(--line);padding:16px 10px;display:flex;flex-direction:column;gap:4px}
@@ -68,7 +69,7 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .thead{display:flex;gap:10px;font-size:12px;color:var(--muted);padding:4px 0}
 .rule{display:flex;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line);font-size:13px}
 .c-item{flex:2;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.c-when{flex:2;min-width:0;color:var(--soft)}
-.c-now{width:90px;text-align:right}.c-st{width:110px}.c-act{width:72px;display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.c-now{width:90px;text-align:right}.c-st{width:130px}.c-st2{width:212px}.c-act{width:72px;display:flex;gap:6px;justify-content:flex-end;align-items:center}
 .sw{width:40px;height:22px;border-radius:11px;border:0;padding:2px;cursor:pointer;display:flex;background:var(--gold);justify-content:flex-end}
 .sw i{width:18px;height:18px;border-radius:9px;background:var(--bg)}
 .sw[aria-checked=false]{background:#2c3f5c;justify-content:flex-start}.sw[aria-checked=false] i{background:var(--muted)}
@@ -132,8 +133,8 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
               <div class="sugg" id="sugg" role="listbox" hidden></div>
             </div>
             <label style="flex:1 1 150px">When
-              <select id="kind"><option value="under">Lowest at or under</option><option value="over">Lowest at or over</option></select></label>
-            <label style="flex:1 1 110px">Price
+              <select id="kind"><option value="under">Lowest at or under</option><option value="over">Lowest at or over</option><option value="window">Best time to sell starts</option></select></label>
+            <label style="flex:1 1 110px" id="priceBox">Price
               <input id="price" placeholder="38g"></label>
             <button class="primary" type="submit">Add alert</button>
             <div class="hint" id="hint" aria-live="polite"></div>
@@ -142,6 +143,11 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
             <h2 style="margin-bottom:8px">Your alerts</h2>
             <div class="thead"><span class="c-item">Item</span><span class="c-when">When</span><span class="c-now">Lowest now</span><span class="c-st">Status</span><span class="c-act"></span></div>
             <div id="rules"></div>
+          </section>
+          <section class="card">
+            <h2 style="margin-bottom:4px">From investments</h2>
+            <div class="note" style="margin:0 0 8px">Automatic. Target range and best time to sell for each open investment.</div>
+            <div id="invAlerts"></div>
           </section>
         </div>
         <aside class="card"><h2 style="margin-bottom:8px">Recent</h2><div id="recent"></div></aside>
@@ -269,10 +275,11 @@ window.bah = {
       const row = document.createElement("div"); row.className = "rule";
       const cell = (cls, text) => { const c = document.createElement("span"); c.className = cls; c.textContent = text; row.append(c); return c; };
       cell("c-item", r.name || ("Item " + r.item)).title = r.name || "";
-      cell("c-when", (r.kind === "over" ? "Lowest at or over " : "Lowest at or under ") + money(r.price));
+      cell("c-when", r.kind === "window" ? "Best time to sell starts" : (r.kind === "over" ? "Lowest at or over " : "Lowest at or under ") + money(r.price));
       cell("c-now", r.lowest == null ? "Not listed" : money(r.lowest)).classList.toggle("m", r.lowest == null);
-      const st = cell("c-st", !r.on ? "Off" : r.sent ? "Sent " + when(r.sent) : "Waiting");
-      st.style.color = !r.on ? "#7d8aa0" : r.sent ? "var(--gold)" : "var(--soft)";
+      const [text, hot] = !r.on ? ["Off", false] : r.kind === "window" ? windowStatus(r.window) : r.sent ? ["Sent " + when(r.sent), true] : ["Waiting", false];
+      const st = cell("c-st", text);
+      st.style.color = !r.on ? "#7d8aa0" : hot ? "var(--gold)" : "var(--soft)";
       const act = cell("c-act", "");
       const sw = document.createElement("button"); sw.type = "button"; sw.className = "sw";
       sw.setAttribute("role", "switch"); sw.setAttribute("aria-checked", String(!!r.on));
@@ -285,6 +292,26 @@ window.bah = {
       del.addEventListener("click", () => send({ cmd: "delete", req: ++reqs, id: r.id }));
       act.append(sw, del);
       el.append(row);
+    }
+    const inv = document.getElementById("invAlerts"); inv.replaceChildren();
+    const invRows = [];
+    for (const i of a.investments || []) {
+      if (i.low > 0 || i.high > 0) {
+        const target = i.low > 0 && i.high > 0 ? money(i.low) + " \u2013 " + money(i.high) : money(i.low || i.high);
+        invRows.push([i.name, "Target " + target, i.lowest,
+          i.sentHigh ? ["Sell the rest (sent " + when(i.sentHigh) + ")", true] : i.sentLow ? ["Start selling (sent " + when(i.sentLow) + ")", true] : ["Waiting", false]]);
+      }
+      invRows.push([i.name, "Best time to sell starts", i.lowest, windowStatus(i.window)]);
+    }
+    if (!invRows.length) { const d = document.createElement("div"); d.className = "none"; d.textContent = "No open investments. They show here after you log out of the game."; inv.append(d); }
+    for (const [name, what, low, [text, hot]] of invRows) {
+      const row = document.createElement("div"); row.className = "rule";
+      const cell = (cls, t) => { const c = document.createElement("span"); c.className = cls; c.textContent = t; row.append(c); return c; };
+      cell("c-item", name).title = name;
+      cell("c-when", what);
+      cell("c-now", low == null ? "Not listed" : money(low)).classList.toggle("m", low == null);
+      cell("c-st2", text).style.color = hot ? "var(--gold)" : "var(--soft)";
+      inv.append(row);
     }
     const rec = document.getElementById("recent"); rec.replaceChildren();
     if (!a.recent.length) { const d = document.createElement("div"); d.className = "none"; d.textContent = "No notifications yet"; rec.append(d); }
@@ -326,6 +353,14 @@ window.bah = {
 let alertsState = null, names = null, picked = null, pendingAdd = 0, reqs = 0, sel = -1;
 function send(m) { window.ipc.postMessage(JSON.stringify(m)); }
 function askAlerts() { send({ cmd: "alerts" }); if (!names) send({ cmd: "names" }); }
+// "Now until 23:00", "Next: Sun 20:00" or no best time yet. Returns [text, highlighted].
+function windowStatus(w) {
+  if (!w) return ["No best time yet", false];
+  const hm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  if (w.inside) return ["Now until " + hm(w.until), true];
+  const day = new Date(w.start * 1000).toLocaleDateString([], { weekday: "short" });
+  return ["Next: " + day + " " + hm(w.start), false];
+}
 function hint(t, err) { const h = document.getElementById("hint"); h.textContent = t; h.classList.toggle("err", !!err); }
 const itemIn = document.getElementById("item"), sugg = document.getElementById("sugg");
 function matches() {
@@ -369,13 +404,15 @@ itemIn.addEventListener("keydown", (ev) => {
   else if (ev.key === "Enter" && list.length && !sugg.hidden) { pick(list[Math.max(sel, 0)]); ev.preventDefault(); }
   else if (ev.key === "Escape") { sugg.hidden = true; itemIn.setAttribute("aria-expanded", "false"); }
 });
+const kindSel = document.getElementById("kind");
+kindSel.addEventListener("change", () => { document.getElementById("priceBox").hidden = kindSel.value === "window"; });
 document.getElementById("addForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
   if (!picked) { hint(names ? "Pick an item from the list" : "Item names are not downloaded yet. Try again in a minute.", true); itemIn.focus(); return; }
   const price = document.getElementById("price").value.trim();
-  if (!price) { hint("Type a price like 38g, 1g 60s or 95s", true); document.getElementById("price").focus(); return; }
+  if (!price && kindSel.value !== "window") { hint("Type a price like 38g, 1g 60s or 95s", true); document.getElementById("price").focus(); return; }
   pendingAdd = ++reqs;
-  send({ cmd: "add", req: pendingAdd, item: picked.id, name: picked.name, kind: document.getElementById("kind").value, price });
+  send({ cmd: "add", req: pendingAdd, item: picked.id, name: picked.name, kind: kindSel.value, price });
 });
 window.ipc.postMessage("ready");
 send({ cmd: "alerts" });

@@ -2902,6 +2902,34 @@ describe("Window", function()
       assert.is_nil(ns.posting:floor("/1/Horde", "i:2592"))
     end)
 
+    it("checks every price again on Refresh, without reopening the auction house (#378)", function()
+      local env, w = postSetup()
+      env.openAuctionHouse()
+      local pv = w.postView
+      assert.is_true(pv.refreshButton:IsShown())
+      assert.is_true(pv.refreshButton:IsEnabled())
+      assert.equal("9s 49c", cells(w, 1)[3])
+      pv.skipButton:Click()
+      assert.equal("Skipped", cells(w, 1)[5])
+      env.listings[2589] = { { unitPrice = 900, quantity = 40 } }
+      env.listings[4306] = { { unitPrice = 1900, quantity = 5 } }
+      local searches = #env.searches
+      pv.refreshButton:Click()
+      env.runTimers()
+      assert.equal("Skipped", cells(w, 1)[5], "a skip stays until the auction house closes")
+      assert.equal("18s 99c", cells(w, 2)[3], "Silk Cloth undercuts the new listing")
+      assert.is_true(#env.searches > searches)
+      pv.filterButtons.mats:Click()
+      assert.is_true(pv.refreshButton:IsShown(), "on both tabs")
+    end)
+
+    it("greys Refresh while prices are being checked (#378)", function()
+      local env, w = postSetup()
+      env.searchSilent = true
+      env.openAuctionHouse()
+      assert.is_false(w.postView.refreshButton:IsEnabled())
+    end)
+
     it("is the first view, and checks the price of each item in the bags", function()
       local env, w = postSetup()
       env.openAuctionHouse()
@@ -5588,7 +5616,8 @@ describe("Resizable detail panel (#236)", function()
     env.cursorX = 440
     w.paneDivider.scripts.OnUpdate(w.paneDivider, 0.01)
     assert.equal(360, w.detailPanel:GetWidth())
-    assert.equal(480 - ns.Loading.BAR_WIDTH - 6, v.status.width, "the status line ends at the list's edge")
+    assert.equal(480 - ns.PostView.REFRESH_ROOM - ns.Loading.BAR_WIDTH - 6, v.status.width,
+      "the status line ends before Refresh (#378)")
     env.mouseDown = false
     w.paneDivider.scripts.OnMouseUp(w.paneDivider, "LeftButton")
     assert.equal(360, ns.paneSettings.post)

@@ -1,6 +1,6 @@
 [package]
 name = "better-ah-companion"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 publish.workspace = true
 description = "Better AH companion app: collects Forever auction house exports and syncs stats to the addon."
@@ -13,6 +13,8 @@ ureq = { version = "2", features = ["json"] }
 flate2 = "1"
 httpdate = "1"
 base64 = "0.22"
+# SHA-256 of a downloaded update (#389); already in the tree through rustls.
+ring = "0.17"
 
 # The tray icon (#383) talks to Windows directly.
 [target.'cfg(windows)'.dependencies]

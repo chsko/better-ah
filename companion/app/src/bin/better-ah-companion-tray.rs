@@ -1,6 +1,7 @@
 //! The Better AH tray icon (#383): shows whether the hourly sync works and offers Sync now,
 //! the sell times page and the sync log. It never syncs itself: the "Better AH sync" task does,
 //! so quitting the icon leaves the hourly sync running. The setup starts it at logon.
+//! It also checks GitHub for a newer companion daily and installs it on one click (#389).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 // Off Windows only the tests use it.
@@ -11,6 +12,10 @@ mod status;
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../tray/ico.rs"]
 mod ico;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[path = "../tray/update.rs"]
+mod update;
 
 #[cfg(windows)]
 fn main() {
@@ -25,9 +30,10 @@ fn main() {
 
 #[cfg(windows)]
 mod win {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::process::Command;
+    use std::sync::mpsc::{channel, Receiver, Sender};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use std::os::windows::process::CommandExt;
@@ -49,12 +55,21 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     use crate::status::{self, Status};
+    use crate::update::{self, Update, Version};
 
     const TASK_NAME: &str = "Better AH sync";
     const PAGE_URL: &str = "https://chsko.github.io/better-ah/";
     const ICON_OK: &[u8] = include_bytes!("../../../../assets/logo/better-ah.ico");
     const ICON_WARN: &[u8] = include_bytes!("../../../../assets/logo/better-ah-error.ico");
+    const ICON_UPDATE: &[u8] = include_bytes!("../../../../assets/logo/better-ah-update.ico");
     const WM_TRAY: u32 = WM_APP + 1;
+    /// A background update check or download finished: read `Worker` messages.
+    const WM_WORKER: u32 = WM_APP + 2;
+    /// First update check after start, then one a day.
+    const FIRST_CHECK: Duration = Duration::from_secs(60);
+    const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
+    /// After a failed automatic check.
+    const RETRY_AFTER: Duration = Duration::from_secs(3600);
     const ICON_ID: u32 = 1;
     const TIMER_ID: usize = 1;
     /// How often the log is checked for a new run.
@@ -65,22 +80,287 @@ mod win {
     const CMD_PAGE: usize = 2;
     const CMD_LOG: usize = 3;
     const CMD_QUIT: usize = 4;
+    const CMD_UPDATE: usize = 5;
+    const CMD_CHECK: usize = 6;
+
+    /// What a background thread reports back.
+    enum Worker {
+        Checked {
+            result: Result<Option<Update>, String>,
+            manual: bool,
+        },
+        Downloaded(Result<(PathBuf, Version), String>),
+    }
 
     struct State {
         hwnd: HWND,
         icon_ok: HICON,
         icon_warn: HICON,
+        icon_update: HICON,
         status: Status,
         /// The log's length and change time when last read.
         seen: Option<(u64, SystemTime)>,
         syncing_since: Option<Instant>,
         tip: String,
-        warn_shown: bool,
+        /// The icon shown now (ok, warn or update), to send only changes.
+        icon_shown: HICON,
         taskbar_created: u32,
+        started: Instant,
+        last_check: Option<Instant>,
+        update: Option<Update>,
+        /// The setup download is running.
+        downloading: Option<Version>,
+        /// The setup was started; it closes this icon, or exits and is reported.
+        updating: Option<(Version, std::process::Child)>,
+        to_ui: Sender<Worker>,
     }
 
     thread_local! {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+        static FROM_WORKER: RefCell<Option<Receiver<Worker>>> = const { RefCell::new(None) };
+        /// A check or download is running. Kept out of STATE so it is always cleared.
+        static BUSY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn current_version() -> Version {
+        update::parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0))
+    }
+
+    fn agent() -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
+            .user_agent(concat!("better-ah-companion/", env!("CARGO_PKG_VERSION")))
+            .https_only(true)
+            .build()
+    }
+
+    fn fetch_update() -> Result<Option<Update>, String> {
+        let releases: serde_json::Value = agent()
+            .get(update::RELEASES_URL)
+            .set("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(|e| format!("GitHub: {e}"))?
+            .into_json()
+            .map_err(|e| format!("GitHub: {e}"))?;
+        Ok(update::newest(&releases, current_version()))
+    }
+
+    fn download(u: &Update) -> Result<PathBuf, String> {
+        use std::io::Read;
+        if !update::download_url_ok(&u.url) {
+            return Err(format!("download: refused {}", u.url));
+        }
+        let resp = agent()
+            .get(&u.url)
+            .call()
+            .map_err(|e| format!("download: {e}"))?;
+        // GitHub redirects to its download hosts; anything else is refused.
+        if !update::download_url_ok(resp.get_url()) {
+            return Err(format!("download: redirected to {}", resp.get_url()));
+        }
+        let mut bytes = Vec::new();
+        resp.into_reader()
+            .take(update::MAX_SETUP + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("download: {e}"))?;
+        update::check_download(&bytes, u)?;
+        // A fresh folder of our own, so no leftover or planted file is run.
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("better-ah-update-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let path = dir.join(update::SETUP_NAME);
+        let saved = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes));
+        if let Err(e) = saved {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("save {}: {e}", path.display()));
+        }
+        Ok(path)
+    }
+
+    /// Runs `job` on a background thread and wakes the window when it is done.
+    /// `failed` is what to report if `job` panics.
+    fn spawn(
+        hwnd: HWND,
+        to_ui: Sender<Worker>,
+        job: impl FnOnce() -> Worker + Send + 'static,
+        failed: Worker,
+    ) {
+        BUSY.with(|b| b.set(true));
+        std::thread::spawn(move || {
+            let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or(failed);
+            let _ = to_ui.send(msg);
+            // SAFETY: posting to a window handle is safe even if the window is gone.
+            unsafe { PostMessageW(hwnd, WM_WORKER, 0, 0) };
+        });
+    }
+
+    fn start_check(manual: bool) {
+        if BUSY.with(Cell::get) {
+            return;
+        }
+        let job = with_state(|s| {
+            if s.updating.is_some() {
+                return None;
+            }
+            s.last_check = Some(Instant::now());
+            Some((s.hwnd, s.to_ui.clone()))
+        })
+        .flatten();
+        if let Some((hwnd, to_ui)) = job {
+            spawn(
+                hwnd,
+                to_ui,
+                move || Worker::Checked {
+                    result: fetch_update(),
+                    manual,
+                },
+                Worker::Checked {
+                    result: Err("the check failed".into()),
+                    manual,
+                },
+            );
+        }
+    }
+
+    fn start_update() {
+        if BUSY.with(Cell::get) {
+            return;
+        }
+        let job = with_state(|s| {
+            if s.updating.is_some() {
+                return None;
+            }
+            let u = s.update.clone()?;
+            s.downloading = Some(u.version);
+            Some((s.hwnd, s.to_ui.clone(), u))
+        })
+        .flatten();
+        if let Some((hwnd, to_ui, u)) = job {
+            spawn(
+                hwnd,
+                to_ui,
+                move || Worker::Downloaded(download(&u).map(|p| (p, u.version))),
+                Worker::Downloaded(Err("the download failed".into())),
+            );
+            refresh(false);
+        }
+    }
+
+    /// Starts the downloaded setup silently. It keeps the addon folder and tray choice, closes
+    /// this icon and starts the new one.
+    fn run_setup(hwnd: HWND, path: &std::path::Path, version: Version) {
+        let log = std::env::var_os("LOCALAPPDATA").map(|d| {
+            PathBuf::from(d)
+                .join("better-ah-companion")
+                .join("update.log")
+        });
+        let mut cmd = Command::new(path);
+        cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]);
+        if let Some(log) = log {
+            cmd.arg(format!("/LOG={}", log.display()));
+        }
+        match cmd.spawn() {
+            Ok(child) => {
+                with_state(|s| s.updating = Some((version, child)));
+                refresh(false);
+            }
+            Err(e) => {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                message(hwnd, &format!("Couldn't start the update: {e}"));
+            }
+        }
+    }
+
+    /// The setup normally closes this icon. If it exits while we still run, it failed early
+    /// (say the addon folder is gone): say so and offer the update again.
+    fn check_setup(hwnd: HWND) {
+        let exited = with_state(|s| {
+            let (_, child) = s.updating.as_mut()?;
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    s.updating = None;
+                    Some(status.code().unwrap_or(-1))
+                }
+                Ok(None) => None,
+                Err(_) => {
+                    s.updating = None;
+                    Some(-1)
+                }
+            }
+        })
+        .flatten();
+        if let Some(code) = exited {
+            refresh(false);
+            message(
+                hwnd,
+                &format!(
+                    "The update didn't install (setup exit code {code}). See %LOCALAPPDATA%\\better-ah-companion\\update.log, or run the setup from the release page."
+                ),
+            );
+        }
+    }
+
+    fn worker_done(hwnd: HWND) {
+        let msgs: Vec<Worker> = FROM_WORKER.with(|r| {
+            r.borrow()
+                .as_ref()
+                .map(|r| r.try_iter().collect())
+                .unwrap_or_default()
+        });
+        for msg in msgs {
+            BUSY.with(|b| b.set(false));
+            match msg {
+                Worker::Checked { result, manual } => {
+                    let found = result.as_ref().ok().cloned().flatten();
+                    if result.is_ok() {
+                        with_state(|s| s.update = found.clone());
+                    } else if !manual {
+                        // Offline at logon or similar: try again in an hour, not a day.
+                        with_state(|s| {
+                            s.last_check = Instant::now()
+                                .checked_sub(CHECK_EVERY - RETRY_AFTER)
+                                .or(s.last_check)
+                        });
+                    }
+                    refresh(false);
+                    if manual {
+                        let text = match (result, found) {
+                            (Err(e), _) => format!(
+                                "Couldn't check for updates.\n{e}"
+                            ),
+                            (Ok(_), Some(u)) => format!(
+                                "Better AH companion {v} is out. Pick \"Update to {v}\" in the menu to install it.",
+                                v = update::show(u.version)
+                            ),
+                            (Ok(_), None) => format!(
+                                "You have the latest Better AH companion ({}).",
+                                update::show(current_version())
+                            ),
+                        };
+                        message(hwnd, &text);
+                    }
+                }
+                Worker::Downloaded(Ok((path, version))) => {
+                    with_state(|s| s.downloading = None);
+                    run_setup(hwnd, &path, version)
+                }
+                Worker::Downloaded(Err(e)) => {
+                    with_state(|s| s.downloading = None);
+                    refresh(false);
+                    message(hwnd, &format!("Couldn't download the update.\n{e}"))
+                }
+            }
+        }
     }
 
     /// Runs `f` on the state, or does nothing when the state is busy. Never call anything that
@@ -188,7 +468,7 @@ mod win {
         let mut nid = notify_base(s.hwnd);
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = if s.warn_shown { s.icon_warn } else { s.icon_ok };
+        nid.hIcon = s.icon_shown;
         for (dst, src) in nid.szTip.iter_mut().zip(s.tip.encode_utf16().take(127)) {
             *dst = src;
         }
@@ -228,9 +508,29 @@ mod win {
             &local_time,
         );
         let warn = s.status.warn(now);
-        if add || tip != s.tip || warn != s.warn_shown {
+        let tip = match (&s.updating, s.downloading, &s.update) {
+            (Some((v, _)), _, _) => format!("Better AH sync\nUpdating to {}...", update::show(*v)),
+            (None, Some(v), _) => format!("Better AH sync\nDownloading {}...", update::show(v)),
+            (None, None, Some(u)) if !warn => {
+                let line = format!("\nUpdate {} available", update::show(u.version));
+                if tip.encode_utf16().count() + line.encode_utf16().count() <= 127 {
+                    tip + &line
+                } else {
+                    tip
+                }
+            }
+            _ => tip,
+        };
+        let icon = if warn {
+            s.icon_warn
+        } else if s.update.is_some() {
+            s.icon_update
+        } else {
+            s.icon_ok
+        };
+        if add || tip != s.tip || icon != s.icon_shown {
             s.tip = tip;
-            s.warn_shown = warn;
+            s.icon_shown = icon;
             Some(notify_data(s))
         } else {
             None
@@ -288,28 +588,53 @@ mod win {
     }
 
     fn show_menu(hwnd: HWND) {
-        let line = with_state(|s| {
-            status::menu_status(
+        let (line, offer, busy) = with_state(|s| {
+            let line = status::menu_status(
                 &s.status,
                 s.syncing_since.is_some(),
                 SystemTime::now(),
                 &local_time,
-            )
+            );
+            let offer = match (&s.updating, s.downloading, &s.update) {
+                (Some((v, _)), _, _) => Some(format!("Updating to {}...", update::show(*v))),
+                (None, Some(v), _) => Some(format!("Downloading {}...", update::show(v))),
+                (None, None, Some(u)) => Some(format!("Update to {}", update::show(u.version))),
+                _ => None,
+            };
+            (line, offer, s.updating.is_some())
         })
         .unwrap_or_default();
-        let items: [(u32, usize, String); 7] = [
+        let busy_flag = if busy || BUSY.with(Cell::get) {
+            MF_GRAYED
+        } else {
+            0
+        };
+        let mut items: Vec<(u32, usize, String)> = vec![
             (MF_STRING | MF_GRAYED, 0, line),
             (MF_SEPARATOR, 0, String::new()),
+        ];
+        if let Some(offer) = offer {
+            items.push((MF_STRING | busy_flag, CMD_UPDATE, offer));
+        }
+        items.extend([
             (MF_STRING, CMD_SYNC, "Sync now".into()),
             (MF_STRING, CMD_PAGE, "Open sell times page".into()),
             (MF_STRING, CMD_LOG, "Open sync log".into()),
+            (
+                MF_STRING | busy_flag,
+                CMD_CHECK,
+                format!(
+                    "Check for updates (now {})",
+                    update::show(current_version())
+                ),
+            ),
             (MF_SEPARATOR, 0, String::new()),
             (
                 MF_STRING,
                 CMD_QUIT,
                 "Quit (hourly sync keeps running)".into(),
             ),
-        ];
+        ]);
         let texts: Vec<Vec<u16>> = items.iter().map(|(_, _, t)| wide(t)).collect();
         // SAFETY: the menu and strings live until TrackPopupMenu returns; the menu is destroyed.
         let cmd = unsafe {
@@ -317,7 +642,12 @@ mod win {
             for ((flags, id, _), text) in items.iter().zip(&texts) {
                 AppendMenuW(menu, *flags, *id, text.as_ptr());
             }
-            SetMenuDefaultItem(menu, CMD_SYNC as u32, 0);
+            let default = if items.iter().any(|(_, id, _)| *id == CMD_UPDATE) {
+                CMD_UPDATE
+            } else {
+                CMD_SYNC
+            };
+            SetMenuDefaultItem(menu, default as u32, 0);
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
             // Without this the menu stays open when the user clicks elsewhere.
@@ -337,6 +667,8 @@ mod win {
         };
         match cmd {
             CMD_SYNC => sync_now(hwnd),
+            CMD_UPDATE => start_update(),
+            CMD_CHECK => start_check(true),
             CMD_PAGE => open(hwnd, PAGE_URL),
             CMD_LOG => match log_path().filter(|p| p.is_file()) {
                 Some(p) => open(hwnd, &p.display().to_string()),
@@ -364,6 +696,19 @@ mod win {
             }
             WM_TIMER => {
                 refresh(false);
+                check_setup(hwnd);
+                let due = with_state(|s| match s.last_check {
+                    None => s.started.elapsed() >= FIRST_CHECK,
+                    Some(t) => t.elapsed() >= CHECK_EVERY,
+                })
+                .unwrap_or(false);
+                if due {
+                    start_check(false);
+                }
+                0
+            }
+            WM_WORKER => {
+                worker_done(hwnd);
                 0
             }
             // taskkill (without /F) asks this way: close, removing the icon.
@@ -439,16 +784,26 @@ mod win {
                 return;
             }
             let size = GetSystemMetrics(SM_CXSMICON).max(16);
+            let (to_ui, from_worker) = channel();
+            FROM_WORKER.with(|r| *r.borrow_mut() = Some(from_worker));
+            let icon_ok = load_icon(ICON_OK, size);
             let state = State {
                 hwnd,
-                icon_ok: load_icon(ICON_OK, size),
+                icon_ok,
+                icon_update: load_icon(ICON_UPDATE, size),
                 icon_warn: load_icon(ICON_WARN, size),
                 status: status::parse(""),
                 seen: None,
                 syncing_since: None,
                 tip: String::new(),
-                warn_shown: false,
+                icon_shown: icon_ok,
                 taskbar_created: RegisterWindowMessageW(taskbar.as_ptr()),
+                started: Instant::now(),
+                last_check: None,
+                update: None,
+                downloading: None,
+                updating: None,
+                to_ui,
             };
             STATE.with(|st| *st.borrow_mut() = Some(state));
             refresh(true);

@@ -28,9 +28,10 @@ pub fn pick(ico: &[u8], size: u32) -> Option<&[u8]> {
 mod tests {
     use super::*;
 
-    const ICONS: [&[u8]; 2] = [
+    const ICONS: [&[u8]; 3] = [
         include_bytes!("../../../../assets/logo/better-ah.ico"),
         include_bytes!("../../../../assets/logo/better-ah-error.ico"),
+        include_bytes!("../../../../assets/logo/better-ah-update.ico"),
     ];
 
     /// Width of a PNG image, or of a DIB (BITMAPINFOHEADER) one.

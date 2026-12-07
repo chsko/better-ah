@@ -216,6 +216,18 @@ impl Collect {
             page_bytes += text.len();
             fs::write(self.out.join(path), text).map_err(|e| format!("{path}: {e}"))?;
         }
+        // The desktop app's price alerts (#394): the latest export's lowest listings.
+        let shown = bah_core::prices::current(applied, prev.as_ref(), &next);
+        let prices = bah_core::prices::prices_json(shown, &self.market).to_string();
+        fs::write(self.out.join("prices.json"), &prices)
+            .map_err(|e| format!("prices.json: {e}"))?;
+        let names = bah_core::prices::names_json(&stats.names).to_string();
+        fs::write(self.out.join("names.json"), &names).map_err(|e| format!("names.json: {e}"))?;
+        println!(
+            "prices.json bytes={} names.json bytes={}",
+            prices.len(),
+            names.len()
+        );
         let lua = lua_data(&stats, now, &self.market);
         fs::write(self.out.join("SellTimes.lua"), &lua)
             .map_err(|e| format!("SellTimes.lua: {e}"))?;

@@ -484,6 +484,7 @@ mod tests {
                 sell_by: None,
                 used: 0,
                 sold,
+                sold_net: 0,
                 closed,
             };
         let invs = BTreeMap::from([(

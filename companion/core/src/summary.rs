@@ -176,7 +176,11 @@ fn day_label(t: i64) -> String {
 }
 
 /// The bucket starts (oldest first) and the unit for a period; `first` is the oldest entry.
-fn buckets(period: Period, now: i64, first: Option<i64>) -> (Vec<(i64, String)>, &'static str) {
+pub(crate) fn buckets(
+    period: Period,
+    now: i64,
+    first: Option<i64>,
+) -> (Vec<(i64, String)>, &'static str) {
     let today = day_start(now);
     match period {
         Period::Today => {

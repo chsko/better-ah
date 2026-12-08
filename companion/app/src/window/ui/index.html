@@ -49,6 +49,25 @@ select{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 .row .p{width:90px;text-align:right;font-weight:600}
 .note{font-size:12px;color:var(--muted);margin-top:8px}
 .none{font-size:13px;color:var(--muted);padding:7px 0;border-top:1px solid var(--line)}
+.filters{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:14px}
+.filters input{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:inherit;font-size:13px;width:200px}
+.filters .count{margin-left:auto;font-size:13px;color:var(--muted)}
+.tablebox{padding:6px 8px;overflow-x:auto}
+table.t{width:100%;border-collapse:collapse;font-size:13px}
+table.t th{font-size:12px;color:var(--muted);font-weight:500;padding:6px 8px;text-align:left;white-space:nowrap}
+table.t th button{all:unset;cursor:pointer}table.t th button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+table.t th[aria-sort=ascending] button,table.t th[aria-sort=descending] button{color:var(--gold)}
+table.t td{padding:8px;border-top:1px solid var(--line);vertical-align:top}
+table.t .r{text-align:right;white-space:nowrap}table.t .s{color:var(--soft)}table.t .sm{color:var(--muted);font-size:12px}
+table.t tfoot td{font-weight:600}
+table.t .sub{font-size:12px;color:var(--muted);margin-top:2px}
+.pager{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);margin-top:12px}
+.pager span:first-child{flex:1}
+.pager button{min-height:36px;padding:0 14px;border:1px solid #2c3f5c;border-radius:6px;background:var(--panel);color:var(--text);font:inherit;cursor:pointer}
+.pager button:disabled{color:#7d8aa0;border-color:var(--line);background:transparent;cursor:default}
+.kpis.gap{margin-bottom:18px}
+.minibars{height:120px;display:flex;align-items:flex-end;gap:4px;margin-top:12px;border-bottom:1px solid #2c3f5c;position:relative}
+.minibars i{flex:1;border-radius:2px 2px 0 0;min-height:0}
 .alerts{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}
 .alerts .left{flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:16px}
 .alerts aside{flex:1 1 260px;min-width:0}
@@ -120,7 +139,7 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
       </div>
       <div class="two">
         <div class="card"><h2 style="margin-bottom:10px">Top items by profit</h2><div id="items"></div></div>
-        <div class="card"><h2 style="margin-bottom:10px">Open investments</h2><div id="invs"></div><div class="note">At cost. Value at lowest listing comes later.</div></div>
+        <div class="card"><h2 style="margin-bottom:10px">Open investments</h2><div id="invs"></div><div class="note" id="invsNote">Value at lowest listing.</div></div>
       </div>
     </section>
     <section id="page-alerts" hidden>
@@ -153,6 +172,48 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
         <aside class="card"><h2 style="margin-bottom:8px">Recent</h2><div id="recent"></div></aside>
       </div>
     </section>
+    <section id="page-transactions" hidden>
+      <div class="head"><h1>Transactions</h1><div class="seg" role="group" aria-label="Period" data-for="transactions"><button data-p="today">Today</button><button data-p="7d">7 days</button><button data-p="30d" aria-pressed="true">30 days</button><button data-p="year">Year</button><button data-p="all">All</button></div></div>
+      <div class="filters">
+        <label class="pick">Kind <select id="txKind"><option value="">All</option><option value="sale">Sales</option><option value="buy">Buys</option><option value="deposit">Deposits</option></select></label>
+        <label class="pick">Character <select id="txChar" class="charSel"><option value="">All characters</option></select></label>
+        <label class="pick">Item <input id="txItem" placeholder="Any item" autocomplete="off"></label>
+        <span class="count" id="txCount"></span>
+      </div>
+      <div class="card tablebox"><table class="t" id="txTable"></table></div>
+      <div class="pager"><span>Newest first. Sales after the AH cut.</span><span id="txRange"></span><button type="button" id="txNewer">Newer</button><button type="button" id="txOlder">Older</button></div>
+    </section>
+    <section id="page-items" hidden>
+      <div class="head"><h1>Items</h1><div class="seg" role="group" aria-label="Period" data-for="items"><button data-p="today">Today</button><button data-p="7d">7 days</button><button data-p="30d" aria-pressed="true">30 days</button><button data-p="year">Year</button><button data-p="all">All</button></div><label class="pick">Character <select id="itChar" class="charSel"><option value="">All characters</option></select></label></div>
+      <div class="card tablebox"><table class="t" id="itTable"></table></div>
+      <div class="note">Revenue after the AH cut. Expenses are buys plus deposits kept. Greens sniped for their mats show under Sniping, not here.</div>
+    </section>
+    <section id="page-sniping" hidden>
+      <div class="head"><h1>Sniping</h1><div class="seg" role="group" aria-label="Period" data-for="sniping"><button data-p="today">Today</button><button data-p="7d">7 days</button><button data-p="30d" aria-pressed="true">30 days</button><button data-p="year">Year</button><button data-p="all">All</button></div></div>
+      <div class="kpis gap">
+        <div class="card kpi"><div class="k">Spent</div><div class="v" id="snSpent">–</div><div class="s" id="snGreens">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">Mats worth</div><div class="v gold" id="snWorth">–</div><div class="s" id="snDe">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">Profit</div><div class="v" id="snProfit">–</div><div class="s" id="snPct">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">Not disenchanted</div><div class="v" id="snWait">–</div><div class="s" id="snWaitS">&nbsp;</div></div>
+      </div>
+      <div class="card">
+        <div style="display:flex;align-items:baseline;gap:16px;font-size:13px;color:var(--muted)"><h2 id="snChartTitle" style="flex:1">Profit by day</h2><span id="snRange"></span></div>
+        <div class="minibars" id="snBars"></div>
+      </div>
+      <div class="card tablebox" style="margin-top:20px"><h2 style="margin:6px 8px">By target</h2><table class="t" id="snTable"></table></div>
+      <div class="note" id="snNote"></div>
+    </section>
+    <section id="page-investments" hidden>
+      <div class="head"><h1>Investments</h1><div class="seg" role="group" aria-label="Show" id="invShow"><button data-s="open" aria-pressed="true">Open</button><button data-s="done">Done</button></div></div>
+      <div class="kpis gap">
+        <div class="card kpi"><div class="k">At cost</div><div class="v" id="ivCost">–</div><div class="s" id="ivOpen">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">Value now</div><div class="v gold" id="ivValue">–</div><div class="s" id="ivVs">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">After AH cut</div><div class="v" id="ivCut">–</div><div class="s">What selling all of it now brings</div></div>
+        <div class="card kpi"><div class="k">Realized</div><div class="v" id="ivReal">–</div><div class="s" id="ivSold">&nbsp;</div></div>
+      </div>
+      <div class="card tablebox"><table class="t" id="ivTable"></table></div>
+      <div class="note">Read from your last logout. To change an investment, use the Investments tab in game.</div>
+    </section>
     <section id="page-other" hidden>
       <h1 id="title">Overview</h1>
       <div class="empty">Coming soon.</div>
@@ -161,7 +222,7 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
 </div>
 <script>
 const titles = { overview: "Overview", transactions: "Transactions", items: "Items", sniping: "Sniping", investments: "Investments", alerts: "Alerts" };
-const built = ["overview", "alerts"];
+const built = ["overview", "alerts", "transactions", "items", "sniping", "investments"];
 function show(p) {
   if (!titles[p]) p = "overview";
   for (const o of document.querySelectorAll("nav button")) {
@@ -171,6 +232,8 @@ function show(p) {
   document.getElementById("page-other").hidden = built.includes(p);
   document.getElementById("title").textContent = titles[p];
   if (p === "alerts") askAlerts();
+  if (pageState[p]) askPage(p);
+  current = p;
 }
 for (const b of document.querySelectorAll("nav button")) b.addEventListener("click", () => show(b.dataset.page));
 // The app pushes state in through these (#392).
@@ -249,8 +312,11 @@ window.bah = {
     document.getElementById("to").textContent = o.bars.length ? o.bars[o.bars.length - 1].label : "";
     rows(document.getElementById("items"), o.top_items, "No sales in this period", (r) => [
       ["n", r.name], ["m", n0.format(r.sold) + " sold"], ["p", (r.profit > 0 ? "+" : "") + money(r.profit), r.profit >= 0 ? "good" : "bad"]]);
-    rows(document.getElementById("invs"), o.investments, "No open investments", (r) => [
-      ["n", r.name + " \u00d7 " + n0.format(r.left)], ["m", money(r.low) + " \u2013 " + money(r.high)], ["p", money(r.cost * r.left)]]);
+    rows(document.getElementById("invs"), o.investments, "No open investments", (r) => {
+      const v = r.value == null ? r.cost * r.left : r.value, d = v - r.cost * r.left;
+      return [["n", r.name + " \u00d7 " + n0.format(r.left)], ["m", (d > 0 ? "+" : "") + money(d) + " vs cost", d > 0 ? "good" : d < 0 ? "bad" : ""], ["p", money(v)]];
+    });
+    document.getElementById("invsNote").textContent = o.pricesAt ? "Value at lowest listing, " + when(o.pricesAt) + " export. Not listed: at cost." : "At cost: prices not downloaded yet.";
     const sel = document.getElementById("char");
     const have = [...sel.options].map((x) => x.value).slice(1).join("|");
     if (have !== o.characters.join("|")) {
@@ -342,6 +408,7 @@ window.bah = {
   },
   ledger(s) {
     ask();
+    if (pageState[current]) askPage(current);
     document.getElementById("ledger").textContent = s.readAt ? "Ledger read " + when(s.readAt) + " after logout" : "Ledger not read yet";
     document.getElementById("entries").textContent = s.readAt ? n0.format(s.entries) + " entries" : "";
     const err = document.getElementById("error");
@@ -414,11 +481,213 @@ document.getElementById("addForm").addEventListener("submit", (ev) => {
   pendingAdd = ++reqs;
   send({ cmd: "add", req: pendingAdd, item: picked.id, name: picked.name, kind: kindSel.value, price });
 });
+// The other pages (#397).
+let current = "overview";
+const pageState = {
+  transactions: { period: "30d", kind: "", char: "", item: "", offset: 0 },
+  items: { period: "30d", char: "", sort: "profit", dir: -1 },
+  sniping: { period: "30d" },
+  investments: { show: "open" },
+};
+const lastPageReq = {};
+let pageData = {};
+function askPage(p) {
+  const st = pageState[p];
+  lastPageReq[p] = ++reqs;
+  send(Object.assign({ cmd: p, req: lastPageReq[p] }, st));
+}
+for (const g of document.querySelectorAll(".seg[data-for]")) {
+  for (const b of g.querySelectorAll("button")) {
+    b.addEventListener("click", () => {
+      for (const o of g.querySelectorAll("button")) o.setAttribute("aria-pressed", "false");
+      b.setAttribute("aria-pressed", "true");
+      const st = pageState[g.dataset.for];
+      st.period = b.dataset.p; st.offset = 0;
+      askPage(g.dataset.for);
+    });
+  }
+}
+for (const b of document.querySelectorAll("#invShow button")) {
+  b.addEventListener("click", () => {
+    for (const o of document.querySelectorAll("#invShow button")) o.setAttribute("aria-pressed", "false");
+    b.setAttribute("aria-pressed", "true");
+    pageState.investments.show = b.dataset.s;
+    if (pageData.investments) renderInvestments(pageData.investments);
+  });
+}
+document.getElementById("txKind").addEventListener("change", (ev) => { pageState.transactions.kind = ev.target.value; pageState.transactions.offset = 0; askPage("transactions"); });
+document.getElementById("txChar").addEventListener("change", (ev) => { pageState.transactions.char = ev.target.value; pageState.transactions.offset = 0; askPage("transactions"); });
+document.getElementById("itChar").addEventListener("change", (ev) => { pageState.items.char = ev.target.value; askPage("items"); });
+let txTimer = 0;
+document.getElementById("txItem").addEventListener("input", (ev) => {
+  clearTimeout(txTimer);
+  txTimer = setTimeout(() => { pageState.transactions.item = ev.target.value; pageState.transactions.offset = 0; askPage("transactions"); }, 300);
+});
+document.getElementById("txNewer").addEventListener("click", () => { const st = pageState.transactions; st.offset = Math.max(0, st.offset - 50); askPage("transactions"); });
+document.getElementById("txOlder").addEventListener("click", () => { pageState.transactions.offset += 50; askPage("transactions"); });
+// "Today 21:42", "Yesterday 23:10", "5 Dec 20:40".
+function tWhen(unix) {
+  const d = new Date(unix * 1000), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return "Today " + time;
+  if (d.toDateString() === y.toDateString()) return "Yesterday " + time;
+  return d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + time;
+}
+function day(unix) { return new Date(unix * 1000).toLocaleDateString([], { day: "numeric", month: "short" }); }
+function signed(c) { return (c > 0 ? "+" : "") + money(c); }
+function tone(c) { return c > 0 ? "good" : c < 0 ? "bad" : ""; }
+// Fills a table: cols = [[label, align, sortKey]], rows of cells [text, classes, sub].
+function table(el, cols, rows, empty, foot, sort) {
+  el.replaceChildren();
+  const head = el.createTHead().insertRow();
+  for (const [label, align, key] of cols) {
+    const th = document.createElement("th");
+    if (align === "r") th.className = "r";
+    if (key && sort) {
+      const b = document.createElement("button"); b.type = "button";
+      const on = sort.key === key;
+      b.textContent = label + (on ? (sort.dir < 0 ? " \u25bc" : " \u25b2") : "");
+      th.setAttribute("aria-sort", on ? (sort.dir < 0 ? "descending" : "ascending") : "none");
+      b.addEventListener("click", () => sort.set(key));
+      th.append(b);
+    } else th.textContent = label;
+    head.append(th);
+  }
+  const body = el.createTBody();
+  if (!rows.length) {
+    const td = body.insertRow().insertCell(); td.colSpan = cols.length; td.className = "s"; td.textContent = empty;
+  }
+  const fill = (tr, cells) => cells.forEach(([text, cls, sub], i) => {
+    const td = tr.insertCell(); td.textContent = text;
+    td.className = [cols[i][1] === "r" ? "r" : "", cls || ""].join(" ").trim();
+    if (sub) { const d = document.createElement("div"); d.className = "sub"; d.textContent = sub; td.append(d); }
+  });
+  for (const cells of rows) fill(body.insertRow(), cells);
+  if (foot) fill(el.createTFoot().insertRow(), foot);
+}
+function fillChars(id, list, st) {
+  const sel = document.getElementById(id);
+  const have = [...sel.options].map((x) => x.value).slice(1).join("|");
+  if (have === list.join("|")) return;
+  while (sel.options.length > 1) sel.remove(1);
+  for (const c of list) sel.add(new Option(c, c));
+  sel.value = list.includes(st.char) ? st.char : "";
+}
+const kinds = { sale: "Sale", buy: "Buy", deposit: "Deposit" };
+const sources = { Snipe: "Sniper", Browse: "Browse", mail: "Mail" };
+function renderTransactions(v) {
+  fillChars("txChar", v.characters, pageState.transactions);
+  document.getElementById("txCount").textContent = n0.format(v.total) + (v.total === 1 ? " transaction" : " transactions");
+  table(document.getElementById("txTable"),
+    [["When"], ["Character"], ["Kind"], ["Item"], ["Units", "r"], ["Each", "r"], ["Amount", "r"], ["Note"]],
+    v.rows.map((r) => [
+      [tWhen(r.t), "s"], [r.char.split("-")[0], "s"], [kinds[r.kind] || r.kind], [r.name], [n0.format(r.n)],
+      [r.each ? money(r.each) : "", "s"], [signed(r.amount), tone(r.amount)],
+      [r.kind === "sale" ? "Cut " + money(r.cut) + (r.dep ? ", deposit back " + money(r.dep) : "") : r.kind === "buy" ? (sources[r.src] || r.src || "") : "", "sm"]]),
+    "No transactions match");
+  const from = v.total ? v.offset + 1 : 0, to = v.offset + v.rows.length;
+  document.getElementById("txRange").textContent = v.total ? n0.format(from) + "\u2013" + n0.format(to) + " of " + n0.format(v.total) : "";
+  document.getElementById("txNewer").disabled = v.offset === 0;
+  document.getElementById("txOlder").disabled = to >= v.total;
+}
+function renderItems(v) {
+  const st = pageState.items;
+  fillChars("itChar", v.characters, st);
+  const key = st.sort, dir = st.dir;
+  const list = v.rows.slice().sort((a, b) => {
+    const x = a[key] ?? -Infinity, y = b[key] ?? -Infinity;
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * dir || a.name.localeCompare(b.name);
+  });
+  const sum = (k) => v.rows.reduce((t, r) => t + r[k], 0);
+  const profit = sum("profit");
+  table(document.getElementById("itTable"),
+    [["Item", "", "name"], ["Sold", "r", "sold"], ["Bought", "r", "bought"], ["Revenue", "r", "revenue"], ["Expenses", "r", "expenses"], ["Profit", "r", "profit"], ["Avg sale", "r", "avg_sale"]],
+    list.map((r) => [[r.name], [n0.format(r.sold)], [n0.format(r.bought)], [money(r.revenue), "gold"], [money(r.expenses)], [signed(r.profit), tone(r.profit)], [r.avg_sale == null ? "" : money(r.avg_sale), "s"]]),
+    "Nothing bought or sold in this period",
+    v.rows.length ? [["All " + n0.format(v.rows.length) + " items"], [n0.format(sum("sold"))], [n0.format(sum("bought"))], [money(sum("revenue")), "gold"], [money(sum("expenses"))], [signed(profit), tone(profit)], [""]] : null,
+    { key, dir, set: (k) => { if (st.sort === k) st.dir = -st.dir; else { st.sort = k; st.dir = k === "name" ? 1 : -1; } renderItems(v); } });
+}
+function renderSniping(v) {
+  const t = v.total;
+  document.getElementById("snSpent").textContent = money(t.spent);
+  document.getElementById("snGreens").textContent = t.greens ? n0.format(t.greens) + (t.greens === 1 ? " green bought" : " greens bought") : "No greens bought";
+  document.getElementById("snWorth").textContent = money(t.mats_worth);
+  document.getElementById("snDe").textContent = n0.format(t.disenchanted) + " disenchanted, at lowest listing now";
+  const pr = document.getElementById("snProfit");
+  pr.textContent = signed(t.profit); pr.className = "v " + (t.profit >= 0 ? "good" : "bad");
+  document.getElementById("snPct").textContent = t.spent ? (t.profit >= 0 ? "+" : "") + Math.round(100 * t.profit / t.spent) + "% on what you spent" : "\u00a0";
+  document.getElementById("snWait").textContent = n0.format(t.waiting) + (t.waiting === 1 ? " green" : " greens");
+  document.getElementById("snWaitS").textContent = t.waiting ? "Cost " + money(t.waiting_cost) + ", sniper expected " + money(t.waiting_worth) : "\u00a0";
+  document.getElementById("snChartTitle").textContent = "Profit by " + v.unit;
+  document.getElementById("snRange").textContent = v.bars.length ? v.bars[0].label + " \u2013 " + v.bars[v.bars.length - 1].label : "";
+  const max = Math.max(1, ...v.bars.map((b) => Math.abs(b.profit)));
+  const bars = document.getElementById("snBars"); bars.replaceChildren();
+  for (const b of v.bars) {
+    const i = document.createElement("i");
+    i.style.height = (100 * Math.abs(b.profit) / max) + "%";
+    i.style.background = b.profit >= 0 ? "#7fd6a0" : "#ff9b85";
+    i.title = b.label + "\n" + signed(b.profit);
+    bars.append(i);
+  }
+  table(document.getElementById("snTable"),
+    [["Target"], ["Greens", "r"], ["Spent", "r"], ["Mats worth", "r"], ["Waiting", "r"], ["Profit", "r"], ["Per green", "r"]],
+    v.targets.map((r) => [[r.target], [n0.format(r.greens)], [money(r.spent)], [money(r.mats_worth), "gold"], [r.waiting ? n0.format(r.waiting) : "", "s"], [signed(r.profit), tone(r.profit)], [signed(Math.round(r.profit / r.greens)), "s"]]),
+    "No greens sniped in this period");
+  const parts = [v.prices_at ? "Mats count at the lowest listing from the " + when(v.prices_at) + " export (Horde Normal)." : "Prices not downloaded yet: mats count as 0."];
+  parts.push("Greens not disenchanted yet count at what the sniper expected.");
+  if (t.unpriced) parts.push(n0.format(t.unpriced) + (t.unpriced === 1 ? " mat has" : " mats have") + " no listing now and count as 0.");
+  document.getElementById("snNote").textContent = parts.join(" ");
+}
+function invStatus(r, now) {
+  if (!r.open) return [r.left ? "Closed" : "Sold out", "s"];
+  if (r.sell_by) {
+    const days = Math.ceil((r.sell_by - now) / 86400);
+    if (days < 0) return ["Past sell-by", "bad"];
+    if (days <= 3) return [days === 0 ? "Sell by today" : "Sell by in " + days + (days === 1 ? " day" : " days"), "bad"];
+  }
+  if (r.lowest == null) return ["Not listed", "s"];
+  if (r.high > 0 && r.lowest >= r.high) return ["Sell the rest", "gold"];
+  if (r.low > 0 && r.lowest >= r.low) return ["Start selling", "gold"];
+  return ["Waiting", "s"];
+}
+function renderInvestments(v) {
+  const t = v.totals, now = Date.now() / 1000;
+  document.getElementById("ivCost").textContent = money(t.at_cost);
+  document.getElementById("ivOpen").textContent = t.open + (t.open === 1 ? " open investment" : " open investments");
+  document.getElementById("ivValue").textContent = money(t.value);
+  document.getElementById("ivVs").textContent = signed(t.value - t.at_cost) + " vs cost" + (v.prices_at ? ", " + when(v.prices_at) + " export" : ", prices not downloaded yet");
+  document.getElementById("ivCut").textContent = money(t.after_cut);
+  const re = document.getElementById("ivReal");
+  re.textContent = signed(t.realized); re.className = "v " + tone(t.realized);
+  document.getElementById("ivSold").textContent = t.sold ? n0.format(t.sold) + " units sold" : "Nothing sold yet";
+  const open = pageState.investments.show === "open";
+  const list = v.rows.filter((r) => r.open === open);
+  table(document.getElementById("ivTable"),
+    [["Item"], ["Left", "r"], ["Cost each", "r"], ["Lowest now", "r"], ["Value now", "r"], ["vs cost", "r"], ["Target"], ["Sell by"], ["Status"]],
+    list.map((r) => {
+      const value = r.value, diff = value == null ? null : value - r.cost * r.left;
+      const sub = n0.format(r.n) + " bought " + day(r.t) + (r.sold ? ", " + n0.format(r.sold) + " sold" : "") + (r.used ? ", " + n0.format(r.used) + " used" : "");
+      const target = r.low > 0 && r.high > 0 ? money(r.low) + " \u2013 " + money(r.high) : r.low || r.high ? money(r.low || r.high) : "";
+      const [st, cls] = invStatus(r, now);
+      return [[r.name, "", sub], [n0.format(r.left)], [money(r.cost)], [r.lowest == null ? "Not listed" : money(r.lowest), r.lowest == null ? "s" : ""],
+        [value == null ? "" : money(value), "gold"], [diff == null ? "" : signed(diff), diff == null ? "" : tone(diff)],
+        [target, "s"], [r.sell_by ? day(r.sell_by) : "", "s"], [st, cls]];
+    }),
+    open ? "No open investments. Start one from the Investments tab in game." : "No finished investments yet");
+}
+const renderers = { transactions: renderTransactions, items: renderItems, sniping: renderSniping, investments: renderInvestments };
+window.bah.page = (v) => {
+  const p = v.request && v.request.cmd;
+  if (!renderers[p] || v.request.req !== lastPageReq[p]) return;
+  pageData[p] = v;
+  renderers[p](v);
+};
 window.ipc.postMessage("ready");
 send({ cmd: "alerts" });
 show(window.__startPage || "overview");
 // Today moves on while the window stays open.
-setInterval(ask, 60000);
+setInterval(() => { ask(); if (pageState[current]) askPage(current); }, 60000);
 // The tray checks prices every 15 minutes; pick up its results.
 // On the Alerts page every 30 seconds, elsewhere every 5 minutes (only the sidebar needs it).
 let ticks = 0;

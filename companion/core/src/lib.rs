@@ -9,6 +9,7 @@ pub mod export;
 pub mod history;
 pub mod infer;
 pub mod ledger;
+pub mod pages;
 pub mod prices;
 pub mod rank;
 pub mod savedvars;

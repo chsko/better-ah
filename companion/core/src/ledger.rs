@@ -116,6 +116,10 @@ pub struct Investment {
     /// Units sold so far, as the addon counted them.
     #[serde(default)]
     pub sold: i64,
+    /// What those units sold for after the AH cut (`sold.net`), as the addon shares out its
+    /// Ledger sales between investments of the same item.
+    #[serde(default)]
+    pub sold_net: i64,
     #[serde(default)]
     pub closed: bool,
 }
@@ -228,6 +232,7 @@ fn investment(v: &Lua) -> Option<Investment> {
         sell_by: int(v, "sellBy"),
         used: int(v, "used").unwrap_or(0),
         sold: v.get("sold").and_then(|s| int(s, "n")).unwrap_or(0),
+        sold_net: v.get("sold").and_then(|s| int(s, "net")).unwrap_or(0),
         closed: v.get("closed") == Some(&Lua::Bool(true)),
     })
 }
@@ -400,8 +405,8 @@ BetterAHDB = {
         assert_eq!(d.investments.len(), 1);
         let inv = &d.investments[0];
         assert_eq!(
-            (inv.item, inv.sold, inv.sell_by),
-            (Some(2452), 40, Some(1800000000))
+            (inv.item, inv.sold, inv.sold_net, inv.sell_by),
+            (Some(2452), 40, 38000, Some(1800000000))
         );
     }
 

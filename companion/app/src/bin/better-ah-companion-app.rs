@@ -53,11 +53,12 @@ mod win {
     };
     use wry::{WebContext, WebViewBuilder};
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
 
-    use bah_core::alerts::{self, Kind};
+    use bah_core::alerts::{self, Kind, Prices};
     use bah_core::ledger::Archive;
     use bah_core::ledger::Investment;
+    use bah_core::pages;
     use bah_core::rank::WINDOW_LEN;
     use bah_core::summary::{self, Period};
 
@@ -82,6 +83,8 @@ mod win {
         },
         /// Any other request from the page (Alerts, #395).
         Ipc(Value),
+        /// A request for one of the other pages (#397).
+        Page(Value),
         /// A script to run in the page, from a background download.
         Script(String),
     }
@@ -216,30 +219,81 @@ mod win {
         period: Period,
         period_name: &str,
         char: Option<&str>,
+        prices: Option<&Prices>,
+        ids: &HashMap<String, u32>,
     ) -> Value {
         let now = unix(SystemTime::now());
         let mut v = serde_json::to_value(summary::overview(archive, period, char, now))
             .unwrap_or(Value::Null);
-        let invs: Vec<Value> = archive
-            .investments
-            .values()
-            .flatten()
-            .filter(|i| !i.closed)
+        let invs: Vec<Value> = pages::investments(archive, prices, &|n| ids.get(n).copied())
+            .rows
+            .into_iter()
+            .filter(|i| i.open && i.left > 0)
             .map(|i| {
                 json!({
                     "name": i.name,
-                    "left": (i.n - i.used - i.sold).max(0),
+                    "left": i.left,
                     "cost": i.cost,
                     "low": i.low,
                     "high": i.high,
+                    "value": i.value,
                 })
             })
-            .filter(|i| i["left"].as_i64().unwrap_or(0) > 0)
             .collect();
         v["investments"] = Value::Array(invs);
+        v["pricesAt"] = json!(prices.map(|p| p.exported_at));
         // Echoed, so the page can drop a reply for a choice it has moved on from.
         v["period"] = json!(period_name);
         v["char"] = json!(char);
+        v
+    }
+
+    /// Transactions, Items, Sniping or Investments (#397), for a request from the page. The
+    /// request is echoed, so the page can drop a reply it has moved on from.
+    fn page_json(
+        msg: &Value,
+        archive: &Archive,
+        prices: Option<&Prices>,
+        ids: &HashMap<String, u32>,
+    ) -> Value {
+        let now = unix(SystemTime::now());
+        let period = msg["period"]
+            .as_str()
+            .and_then(Period::parse)
+            .unwrap_or(Period::Days30);
+        let text = |k: &str| {
+            msg[k]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let mut v = match msg["cmd"].as_str().unwrap_or("") {
+            "transactions" => {
+                let filter = pages::TxFilter {
+                    char: text("char"),
+                    kind: text("kind"),
+                    item: text("item"),
+                };
+                let offset = msg["offset"].as_u64().unwrap_or(0) as usize;
+                json!(pages::transactions(
+                    archive, period, &filter, now, offset, 50
+                ))
+            }
+            "items" => json!({
+                "rows": pages::items(archive, period, text("char").as_deref(), now),
+            }),
+            "sniping" => json!(pages::sniping(archive, period, now, prices)),
+            "investments" => json!(pages::investments(archive, prices, &|n| ids
+                .get(n)
+                .copied())),
+            _ => return Value::Null,
+        };
+        let mut chars: Vec<&str> = archive.entries.iter().map(|e| e.char.as_str()).collect();
+        chars.sort_unstable();
+        chars.dedup();
+        chars.retain(|c| !c.is_empty());
+        v["characters"] = json!(chars);
+        v["request"] = msg.clone();
         v
     }
 
@@ -486,7 +540,12 @@ mod win {
                 let Ok(msg) = serde_json::from_str::<Value>(body) else {
                     return;
                 };
-                if msg["cmd"] == "overview" {
+                if matches!(
+                    msg["cmd"].as_str(),
+                    Some("transactions" | "items" | "sniping" | "investments")
+                ) {
+                    let _ = proxy.send_event(Note::Page(msg));
+                } else if msg["cmd"] == "overview" {
                     let name = msg["period"].as_str().unwrap_or("30d").to_string();
                     let period = Period::parse(&name).unwrap_or(Period::Days30);
                     let char = msg["char"].as_str().map(str::to_string);
@@ -522,9 +581,36 @@ mod win {
                     push(&ledger);
                     return;
                 }
-                Event::UserEvent(Note::Overview { period, name, char }) => {
+                Event::UserEvent(Note::Page(msg)) => {
+                    // Files first, so the archive is locked only for the sums.
+                    let dir = data_dir();
+                    let prices = dir.as_deref().and_then(alerts_store::cached_prices);
+                    let ids = dir
+                        .as_deref()
+                        .map(alerts_store::ids_by_name)
+                        .unwrap_or_default();
                     if let Ok(a) = shared.lock() {
-                        let v = overview_json(&a, period, &name, char.as_deref());
+                        let v = page_json(&msg, &a, prices.as_ref(), &ids);
+                        let _ = webview.evaluate_script(&format!("window.bah && bah.page({v})"));
+                    }
+                    return;
+                }
+                Event::UserEvent(Note::Overview { period, name, char }) => {
+                    let dir = data_dir();
+                    let prices = dir.as_deref().and_then(alerts_store::cached_prices);
+                    let ids = dir
+                        .as_deref()
+                        .map(alerts_store::ids_by_name)
+                        .unwrap_or_default();
+                    if let Ok(a) = shared.lock() {
+                        let v = overview_json(
+                            &a,
+                            period,
+                            &name,
+                            char.as_deref(),
+                            prices.as_ref(),
+                            &ids,
+                        );
                         let _ =
                             webview.evaluate_script(&format!("window.bah && bah.overview({v})"));
                     }

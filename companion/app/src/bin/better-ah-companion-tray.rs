@@ -62,8 +62,8 @@ mod win {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows_sys::Win32::UI::Shell::{
-        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-        NIM_MODIFY, NOTIFYICONDATAW,
+        ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO,
+        NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -94,7 +94,6 @@ mod win {
     const CMD_LOG: usize = 3;
     const CMD_QUIT: usize = 4;
     const CMD_UPDATE: usize = 5;
-    const CMD_CHECK: usize = 6;
     const CMD_APP: usize = 7;
     /// The desktop app window (#391), installed next to this exe.
     const APP_EXE: &str = "better-ah-companion-app.exe";
@@ -133,6 +132,10 @@ mod win {
         updating: Option<(Version, std::process::Child)>,
         /// A version whose setup failed: not installed on its own again, only from the menu.
         failed: Option<Version>,
+        /// An update check is running (for the menu label).
+        checking: bool,
+        /// The last check found nothing newer.
+        up_to_date: bool,
         to_ui: Sender<Worker>,
     }
 
@@ -232,6 +235,7 @@ mod win {
                 return None;
             }
             s.last_check = Some(Instant::now());
+            s.checking = true;
             Some((s.hwnd, s.to_ui.clone()))
         })
         .flatten();
@@ -305,7 +309,7 @@ mod win {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::remove_dir_all(dir);
                 }
-                message(hwnd, &format!("Couldn't start the update: {e}"));
+                notify(hwnd, "Couldn't start the update", &e.to_string(), true);
             }
         }
     }
@@ -329,12 +333,14 @@ mod win {
         if let Some((version, code)) = exited {
             refresh(false);
             // Shown once per version: a failed version is not retried on its own.
-            message(
+            notify(
                 hwnd,
+                &format!("Better AH {} didn't install", update::show(version)),
                 &format!(
-                    "Better AH companion {v} didn't install (setup exit code {code}). See %LOCALAPPDATA%\\better-ah-companion\\update.log. Pick \"Install {v} now\" in the tray menu to try again.",
-                    v = update::show(version)
+                    "Setup exit code {code}, see update.log. Pick \"Install {}\" in the menu to try again.",
+                    update::show(version)
                 ),
+                true,
             );
         }
     }
@@ -360,9 +366,14 @@ mod win {
             match msg {
                 Worker::Checked { result, manual } => {
                     let found = result.as_ref().ok().cloned().flatten();
-                    if result.is_ok() {
-                        with_state(|s| s.update = found.clone());
-                    } else if !manual {
+                    with_state(|s| {
+                        s.checking = false;
+                        if result.is_ok() {
+                            s.update = found.clone();
+                        }
+                        s.up_to_date = result.is_ok() && found.is_none();
+                    });
+                    if result.is_err() && !manual {
                         retry_soon();
                     }
                     refresh(false);
@@ -375,14 +386,16 @@ mod win {
                             }
                         }
                         (Err(e), _) if manual => {
-                            message(hwnd, &format!("Couldn't check for updates.\n{e}"))
+                            notify(hwnd, "Couldn't check for updates", &e, true)
                         }
-                        (Ok(_), None) if manual => message(
+                        (Ok(_), None) if manual => notify(
                             hwnd,
+                            "Better AH is up to date",
                             &format!(
-                                "You have the latest Better AH companion ({}).",
+                                "You have the latest companion, {}.",
                                 update::show(current_version())
                             ),
+                            false,
                         ),
                         _ => {}
                     }
@@ -401,7 +414,7 @@ mod win {
                     with_state(|s| s.downloading = None);
                     refresh(false);
                     if manual {
-                        message(hwnd, &format!("Couldn't download the update.\n{e}"))
+                        notify(hwnd, "Couldn't download the update", &e, true)
                     } else {
                         // Quietly try again in an hour.
                         retry_soon();
@@ -592,6 +605,28 @@ mod win {
         }
     }
 
+    /// A tray notification (balloon or toast) instead of a window to click away (#408).
+    fn notify(hwnd: HWND, title: &str, text: &str, warn: bool) {
+        let mut nid = notify_base(hwnd);
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = if warn { NIIF_WARNING } else { NIIF_INFO };
+        for (dst, src) in nid
+            .szInfoTitle
+            .iter_mut()
+            .zip(title.encode_utf16().take(63))
+        {
+            *dst = src;
+        }
+        for (dst, src) in nid.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+            *dst = src;
+        }
+        // SAFETY: `nid` is filled in for this window's icon; no state borrow is held.
+        // No icon in the tray yet (Explorer not ready): show it as a window so it isn't lost.
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) } == 0 {
+            message(hwnd, &format!("{title}\n{text}"));
+        }
+    }
+
     fn message(hwnd: HWND, text: &str) {
         let (text, title) = (wide(text), wide("Better AH"));
         // SAFETY: both strings are NUL-terminated and outlive the call.
@@ -653,47 +688,44 @@ mod win {
     }
 
     fn show_menu(hwnd: HWND) {
-        let (line, offer, busy) = with_state(|s| {
+        let (line, (update_label, update_click)) = with_state(|s| {
             let line = status::menu_status(
                 &s.status,
                 s.syncing_since.is_some(),
                 SystemTime::now(),
                 &local_time,
             );
-            let offer = match (&s.updating, s.downloading, &s.update) {
-                (Some((v, _)), _, _) => Some(format!("Updating to {}...", update::show(*v))),
-                (None, Some(v), _) => Some(format!("Downloading {}...", update::show(v))),
-                (None, None, Some(u)) => Some(format!("Install {} now", update::show(u.version))),
-                _ => None,
+            let ui = update::UpdateUi {
+                updating: s.updating.as_ref().map(|(v, _)| *v),
+                downloading: s.downloading,
+                checking: s.checking,
+                known: s.update.as_ref().map(|u| u.version),
+                up_to_date: s.up_to_date,
             };
-            (line, offer, s.updating.is_some())
+            (line, update::menu_item(ui, current_version()))
         })
-        .unwrap_or_default();
-        let busy_flag = if busy || BUSY.with(Cell::get) {
+        .unwrap_or_else(|| {
+            (
+                String::new(),
+                ("Better AH is busy".into(), update::UpdateClick::Nothing),
+            )
+        });
+        let update_flag = if update_click == update::UpdateClick::Nothing || BUSY.with(Cell::get) {
             MF_GRAYED
         } else {
             0
         };
+        let install = update_click == update::UpdateClick::Install;
         let mut items: Vec<(u32, usize, String)> = vec![
             (MF_STRING | MF_GRAYED, 0, line),
             (MF_SEPARATOR, 0, String::new()),
         ];
-        if let Some(offer) = offer {
-            items.push((MF_STRING | busy_flag, CMD_UPDATE, offer));
-        }
         items.extend([
             (MF_STRING, CMD_APP, "Open Better AH".into()),
             (MF_STRING, CMD_SYNC, "Sync now".into()),
             (MF_STRING, CMD_PAGE, "Open sell times page".into()),
             (MF_STRING, CMD_LOG, "Open sync log".into()),
-            (
-                MF_STRING | busy_flag,
-                CMD_CHECK,
-                format!(
-                    "Check for updates (now {})",
-                    update::show(current_version())
-                ),
-            ),
+            (MF_STRING | update_flag, CMD_UPDATE, update_label),
             (MF_SEPARATOR, 0, String::new()),
             (
                 MF_STRING,
@@ -708,11 +740,7 @@ mod win {
             for ((flags, id, _), text) in items.iter().zip(&texts) {
                 AppendMenuW(menu, *flags, *id, text.as_ptr());
             }
-            let default = if items.iter().any(|(_, id, _)| *id == CMD_UPDATE) {
-                CMD_UPDATE
-            } else {
-                CMD_APP
-            };
+            let default = if install { CMD_UPDATE } else { CMD_APP };
             SetMenuDefaultItem(menu, default as u32, 0);
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
@@ -734,8 +762,8 @@ mod win {
         match cmd {
             CMD_APP => open_app(hwnd),
             CMD_SYNC => sync_now(hwnd),
-            CMD_UPDATE => start_update(true),
-            CMD_CHECK => start_check(true),
+            CMD_UPDATE if install => start_update(true),
+            CMD_UPDATE => start_check(true),
             CMD_PAGE => open(hwnd, PAGE_URL),
             CMD_LOG => match log_path().filter(|p| p.is_file()) {
                 Some(p) => open(hwnd, &p.display().to_string()),
@@ -872,6 +900,8 @@ mod win {
                 update: None,
                 downloading: None,
                 failed: None,
+                checking: false,
+                up_to_date: false,
                 updating: None,
                 to_ui,
             };

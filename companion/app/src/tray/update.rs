@@ -113,6 +113,50 @@ pub fn check_download(bytes: &[u8], update: &Update) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the update item in the tray menu stands (#408): one item does it all.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UpdateUi {
+    pub updating: Option<Version>,
+    pub downloading: Option<Version>,
+    pub checking: bool,
+    /// A newer version that is known but not installed (its install failed).
+    pub known: Option<Version>,
+    /// The last check found nothing newer.
+    pub up_to_date: bool,
+}
+
+/// What a click on the update item does.
+#[derive(Debug, PartialEq)]
+pub enum UpdateClick {
+    Install,
+    Check,
+    /// Greyed out: something is already running.
+    Nothing,
+}
+
+/// The update item's label and what a click does.
+pub fn menu_item(ui: UpdateUi, current: Version) -> (String, UpdateClick) {
+    if let Some(v) = ui.updating {
+        (format!("Updating to {}...", show(v)), UpdateClick::Nothing)
+    } else if let Some(v) = ui.downloading {
+        (format!("Downloading {}...", show(v)), UpdateClick::Nothing)
+    } else if ui.checking {
+        ("Checking for updates...".into(), UpdateClick::Nothing)
+    } else if let Some(v) = ui.known {
+        (format!("Install {}", show(v)), UpdateClick::Install)
+    } else if ui.up_to_date {
+        (
+            format!("Up to date ({})", show(current)),
+            UpdateClick::Check,
+        )
+    } else {
+        (
+            format!("Check for updates ({})", show(current)),
+            UpdateClick::Check,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +172,60 @@ mod tests {
                 {"name": SETUP_NAME, "browser_download_url": format!("{DOWNLOAD_PREFIX}{tag}/{SETUP_NAME}"), "size": size, "digest": format!("sha256:{}", "AB".repeat(32))}
             ]
         })
+    }
+
+    #[test]
+    fn one_update_item_follows_the_state() {
+        let cur = (0, 4, 1);
+        let ui = UpdateUi::default();
+        assert_eq!(
+            menu_item(ui, cur),
+            ("Check for updates (0.4.1)".into(), UpdateClick::Check)
+        );
+        let ui = UpdateUi {
+            up_to_date: true,
+            ..UpdateUi::default()
+        };
+        assert_eq!(
+            menu_item(ui, cur),
+            ("Up to date (0.4.1)".into(), UpdateClick::Check)
+        );
+        let ui = UpdateUi {
+            known: Some((0, 5, 0)),
+            up_to_date: true,
+            ..UpdateUi::default()
+        };
+        assert_eq!(
+            menu_item(ui, cur),
+            ("Install 0.5.0".into(), UpdateClick::Install)
+        );
+        let ui = UpdateUi {
+            checking: true,
+            known: Some((0, 5, 0)),
+            ..UpdateUi::default()
+        };
+        assert_eq!(
+            menu_item(ui, cur),
+            ("Checking for updates...".into(), UpdateClick::Nothing)
+        );
+        let ui = UpdateUi {
+            downloading: Some((0, 5, 0)),
+            checking: true,
+            ..UpdateUi::default()
+        };
+        assert_eq!(
+            menu_item(ui, cur),
+            ("Downloading 0.5.0...".into(), UpdateClick::Nothing)
+        );
+        let ui = UpdateUi {
+            updating: Some((0, 5, 0)),
+            downloading: Some((0, 5, 0)),
+            ..UpdateUi::default()
+        };
+        assert_eq!(
+            menu_item(ui, cur),
+            ("Updating to 0.5.0...".into(), UpdateClick::Nothing)
+        );
     }
 
     #[test]

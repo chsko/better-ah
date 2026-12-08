@@ -42,8 +42,11 @@ install, to go without it; upgrades keep your choice.
   day, and installs it on its own: it downloads the setup, checks it against the SHA-256 GitHub
   lists and runs it silently, keeping your folder and tray choice. The tooltip shows "Downloading"
   and "Updating" meanwhile. A failed automatic download is retried an hour later. A failed install
-  says so once and is not retried on its own; the menu then offers **Install X now**.
-  **Check for updates** checks (and installs) right away. The setup's log is
+  says so once and is not retried on its own.
+- One menu item handles updates and its label follows the state: **Check for updates (0.5.1)** or
+  **Up to date (0.5.1)** (click to check, and install what it finds), **Checking for updates...**,
+  **Downloading X...**, **Updating to X...**, or **Install X** when a found update hasn't installed yet (its download or setup failed). Results show
+  as a Windows notification, not a window to click away. The setup's log is
   `%LOCALAPPDATA%\better-ah-companion\update.log`. Versions before 0.4.0 have no updater.
 - The icon only shows status. Quitting it does not stop the hourly sync, which the task does.
   It comes back at the next logon, or start `better-ah-companion-tray.exe` from

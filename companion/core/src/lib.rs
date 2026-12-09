@@ -15,6 +15,7 @@ pub mod prices;
 pub mod rank;
 pub mod savedvars;
 pub mod snapshot;
+pub mod snipe;
 pub mod stats;
 pub mod summary;
 pub mod tz;

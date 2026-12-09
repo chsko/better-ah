@@ -52,6 +52,29 @@ fn fixture() -> (Stats, i64) {
         }],
     );
     s.names.insert(16204, Some("Illusion Dust".into()));
+    // A level 38 green cloth item (snipe times, #414), listed Monday 22:00 UTC each week.
+    s.items.insert(
+        9999,
+        (0..4u32)
+            .map(|week| HourRow {
+                hour: h0 + week * 168 + 22,
+                sold: 0,
+                gold: 0,
+                min_price: 25_000 + u64::from(week) * 1000,
+                supply: 1,
+            })
+            .collect(),
+    );
+    s.details.insert(
+        9999,
+        Some(bah_core::items::ItemInfo {
+            level: 38,
+            quality: 2,
+            class: 4,
+            subclass: 1,
+            slot: "CHEST".into(),
+        }),
+    );
     s.names.insert(720, None);
     let now = MONDAY + 4 * 7 * 86_400 - 3600;
     s.last_export = Some(now);
@@ -109,5 +132,14 @@ fn price_history_file() {
     check(
         "PriceHistory.lua",
         &bah_core::history::lua_data(&s, now, "/Normal/Horde"),
+    );
+}
+
+#[test]
+fn snipe_times_file() {
+    let (s, now) = fixture();
+    check(
+        "SnipeTimes.lua",
+        &bah_core::snipe::lua_data(&s, now, "/Normal/Horde"),
     );
 }

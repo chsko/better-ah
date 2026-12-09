@@ -235,11 +235,15 @@ impl Collect {
         let history = bah_core::history::lua_data(&stats, now, &self.market);
         fs::write(self.out.join("PriceHistory.lua"), &history)
             .map_err(|e| format!("PriceHistory.lua: {e}"))?;
+        let snipe = bah_core::snipe::lua_data(&stats, now, &self.market);
+        fs::write(self.out.join("SnipeTimes.lua"), &snipe)
+            .map_err(|e| format!("SnipeTimes.lua: {e}"))?;
         println!(
-            "page items={} bytes={page_bytes} addon file bytes={} price history bytes={}",
+            "page items={} bytes={page_bytes} addon file bytes={} price history bytes={} snipe times bytes={}",
             files.len() - 1,
             lua.len(),
-            history.len()
+            history.len(),
+            snipe.len()
         );
         fs::write(self.out.join("index.html"), INDEX_HTML).map_err(|e| format!("index: {e}"))?;
         fs::write(self.out.join(".nojekyll"), "").map_err(|e| format!(".nojekyll: {e}"))?;

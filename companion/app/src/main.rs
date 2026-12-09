@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use bah_core::export::{lua_data, page_files};
+use bah_core::items::{self, ItemInfo};
 use bah_core::{Applied, Snapshot, Stats};
 use base64::Engine;
 use flate2::read::GzDecoder;
@@ -356,7 +357,9 @@ impl Collect {
 
     fn lookup_names(&self, api: &Api, stats: &mut Stats, run_started: std::time::Instant) {
         stats.forget_missing_names(NAME_NAMESPACES.len() as u32);
-        let todo = stats.unnamed();
+        // New items first, then items named before details were kept (#413).
+        let mut todo = stats.unnamed();
+        todo.extend(stats.undetailed());
         let mut done = 0;
         let started = std::time::Instant::now();
         for item in todo.into_iter().take(NAME_LOOKUPS_PER_RUN) {
@@ -365,9 +368,17 @@ impl Collect {
                 println!("name lookups stopped: time is up");
                 break;
             }
-            match api.item_name(item) {
-                Ok(name) => {
-                    stats.names.insert(item, name);
+            match api.item(item) {
+                Ok(found) => {
+                    match found {
+                        Some((name, info)) => {
+                            stats.names.insert(item, Some(name));
+                            stats.details.insert(item, info);
+                        }
+                        None => {
+                            stats.names.insert(item, None);
+                        }
+                    }
                     done += 1;
                 }
                 Err(e) => {
@@ -377,8 +388,9 @@ impl Collect {
             }
         }
         println!(
-            "names looked up={done} still unnamed={}",
-            stats.unnamed().len()
+            "names looked up={done} still unnamed={} undetailed={}",
+            stats.unnamed().len(),
+            stats.undetailed().len()
         );
     }
 }
@@ -473,24 +485,36 @@ impl Api {
         })
     }
 
-    /// The item's name, `None` if no static namespace in `NAME_NAMESPACES` has it (404).
-    fn item_name(&self, item: u32) -> Res<Option<String>> {
+    /// The item's name and details (#413), `None` if no static namespace in
+    /// `NAME_NAMESPACES` has it (404). Details are `None` when the entry lacks a field.
+    fn item(&self, item: u32) -> Res<Option<(String, Option<ItemInfo>)>> {
         let path = format!("/data/wow/item/{item}?locale=en_GB");
+        // A name without usable details is kept as a fallback while later namespaces are
+        // tried, so an incomplete Forever entry doesn't leave the item without details.
+        // Details from static-classic1x describe the Classic Era item.
+        let mut name_only = None;
         for ns in NAME_NAMESPACES {
             match self.get(&path, &format!("{ns}-{}", self.region)) {
                 Ok(resp) => {
                     // An unreadable entry is treated like a missing one, so one bad item
                     // can't stop every later lookup.
                     let v: Option<Value> = resp.into_json().ok();
-                    if let Some(name) = v.as_ref().and_then(|v| v.get("name")?.as_str()) {
-                        return Ok(Some(name.to_string()));
+                    if let Some(v) = v {
+                        if let Some(name) = v.get("name").and_then(Value::as_str) {
+                            match items::from_api(&v) {
+                                Some(info) => return Ok(Some((name.to_string(), Some(info)))),
+                                None => {
+                                    name_only.get_or_insert_with(|| name.to_string());
+                                }
+                            }
+                        }
                     }
                 }
                 Err(e) if matches!(*e, ureq::Error::Status(404, _)) => {}
                 Err(e) => return Err(format!("item {item}: {}", status_only(&e))),
             }
         }
-        Ok(None)
+        Ok(name_only.map(|name| (name, None)))
     }
 }
 

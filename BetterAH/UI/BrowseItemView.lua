@@ -288,10 +288,26 @@ function ItemView:load()
     else
       self.loadError = nil
       self.list, self.complete = list, complete
+      if complete then self:sawPrices(list) end
       self:rebuild()
     end
     self:render()
   end)
+end
+
+-- A complete look at an item's auctions is its price now everywhere (#410). An item's auctions are the
+-- client's raw results (buyoutAmount is per item); a commodity's are already { unit, count }.
+function ItemView:sawPrices(list)
+  local row, w = self.row, self.window
+  if not (row and w and w.sawListings) then return end
+  local listings = list
+  if not list.commodity then
+    listings = {}
+    for _, r in ipairs(list) do
+      listings[#listings + 1] = { unit = r.buyoutAmount or 0, count = math.max(1, r.quantity or 1) }
+    end
+  end
+  w:sawListings({ item = "i:" .. row.itemID, itemKey = row.itemKey, commodity = list.commodity }, listings, row.name)
 end
 
 function ItemView:rebuild()

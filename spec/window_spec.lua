@@ -3576,6 +3576,37 @@ describe("Browse view", function()
     assert.is_true(view.searchButton:IsEnabled())
   end)
 
+  it("makes a complete answer each item's current price everywhere (#410)", function()
+    local env, w, ns, view = browse()
+    results(env)
+    ns.prices:recordScan(w:market(), env.now - 9 * 3600,
+      { { item = "i:1", name = "Ridgeback Bracers", count = 1, buyout = 1420 } })
+    view.searchButton:Click()
+    env.runTimers()
+    assert.same({ lowest = 890, quantity = 3, seen = env.now, listed = true }, ns.prices:current(w:market(), "i:1"))
+    assert.equal(env.now - 9 * 3600, ns.prices:lastScan(w:market()), "a browse isn't a full scan")
+  end)
+
+  it("records a lookup's listings, but not one suffix variant's, and none found as not listed (#410)", function()
+    local env, w, ns = browse()
+    local key = w:market()
+    ns.prices:recordScan(key, env.now - 60, { { item = "i:4", count = 2, buyout = 900 } })
+    local variant = { item = "i:4", itemKey = { itemID = 4, itemSuffix = 12 } }
+    assert.equal(0, w:sawListings(variant, { { unit = 1, count = 1 } }))
+    assert.equal(450, ns.prices:current(key, "i:4").lowest)
+    assert.equal(1, w:sawListings({ item = "i:4", itemKey = { itemID = 4 }, commodity = true }, {}))
+    assert.same({ quantity = 0, seen = env.now, listed = false }, ns.prices:current(key, "i:4"))
+  end)
+
+  it("leaves prices alone when the answer was cut off (#410)", function()
+    local env, w, ns, view = browse()
+    results(env)
+    env.C_AuctionHouse.HasFullBrowseResults = function() return false end
+    view.searchButton:Click()
+    env.runTimers()
+    assert.is_nil(ns.prices:current(w:market(), "i:1"))
+  end)
+
   it("sorts by a clicked header and reverses on a second click", function()
     local env, _, _, view = browse()
     results(env)
@@ -3744,6 +3775,17 @@ describe("Browse item page", function()
     env.runTimers()
     return view.item
   end
+
+  it("makes a complete look at an item's auctions its current price (#410)", function()
+    local env, w, ns, view = setupItem()
+    env.listings[20] = { { unitPrice = 95, quantity = 5 } }
+    open(view, env, "Strange Dust")
+    assert.same({ lowest = 95, quantity = 5, seen = env.now, listed = true }, ns.prices:current(w:market(), "i:20"))
+    ns.prices:recordScan(w:market(), env.now + 1, { { item = "i:99", count = 1, buyout = 1 } })
+    env.now = env.now + 5
+    open(view, env, "Battleforge Shoulderpads")
+    assert.same({ lowest = 1250, quantity = 3, seen = env.now, listed = true }, ns.prices:current(w:market(), "i:10"))
+  end)
 
   it("opens an item's auctions with the buy controls on the detail panel", function()
     local env, w, _, view = setupItem()

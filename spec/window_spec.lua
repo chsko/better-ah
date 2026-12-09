@@ -11,7 +11,7 @@ local function setup(opts)
   local core = { "Money", "Time", "MarketKey", "MarketValue", "Disenchant", "ValueHistory", "Targets", "Sniper",
     "PriceDB", "CharacterRecords", "MatFloors", "EssenceSwap", "Posting", "PostQueue", "SelfTest", "Probes",
     "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments", "BuyOrders",
-    "PriceHistory" }
+    "PriceHistory", "SellTimes", "SnipeTimes" }
   for _, file in ipairs(core) do
     helper.load("BetterAH/Core/" .. file .. ".lua", ns)
   end
@@ -1512,8 +1512,39 @@ describe("Window", function()
           cells.button.scripts.OnEnter(cells.button)
           assert.same({ "Armor, ilvl 26-30", "Ridgeback Bracers", "9s 0c, worth 14s 20c after the cut",
             "5s 20c profit: the sniper buys it", "Target profit: 1s 42c (10% of worth)",
+            "Best time to buy: not enough data yet",
             "Material prices: 3 of 4 priced", "Item level 26-30, usually required level 21-25",
             "From the full scan 6 min ago" }, tip.lines)
+          assert.is_false(v.bestBlock:IsShown(), "no snipe times file: no block")
+        end)
+
+        it("shows when the target's greens are cheapest from the companion's snipe times (#415)", function()
+          local env, w, ns = snipeSetup()
+          instant(env)
+          ns.prices:recordScan("/1/Horde", env.now - 360, {
+            { item = "i:10940", name = "Strange Dust", count = 5, buyout = 500 } })
+          -- Two leather greens of item level 26-30 at 813-1024c (bucket 29, under the 12s 78c max) every hour,
+          -- ten on Tuesday 22:00-01:00 UTC; one collected hour each.
+          local hours, leather = {}, {}
+          for i = 0, 167 do
+            hours[#hours + 1] = "1;"
+            leather[#leather + 1] = ((i == 46 or i == 47 or i == 48) and "t:a" or "t:2") .. ";"
+          end
+          ns.SnipeTimesData = { version = 1, generated = env.now, market = "/1/Horde", step = 3,
+            hours = table.concat(hours), bands = { [26] = { leather = table.concat(leather) } } }
+          env.date = function(fmt, t) return os.date(fmt == "*t" and "!*t" or fmt, t) end -- the client in UTC
+          local v = w.disenchantView
+          v.tabButtons.targets:Click()
+          local cells = v.targetRows[7]
+          cells.button:Click()
+          assert.is_true(v.bestBlock:IsShown())
+          assert.equal("Cheapest |cffffd10022:00-01:00|r, best day |cffffd100Tuesday|r", v.bestLine:GetText())
+          assert.same({ 1, 0.82, 0, 1 }, v.hourBars[23].color, "22:00 is in the best window")
+          assert.same({ 0.42, 0.35, 0.16, 1 }, v.hourBars[22].color)
+          assert.same({ 1, 0.82, 0, 1 }, v.dayBars[2].color, "Tuesday")
+          local tip = fakeTip(env)
+          cells.button.scripts.OnEnter(cells.button)
+          assert.equal("Cheapest 22:00-01:00, best day Tuesday", tip.lines[4])
         end)
 
         it("shows it for an unticked target too", function()

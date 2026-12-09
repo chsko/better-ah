@@ -10,10 +10,13 @@ Core/Init.lua
 SellTimes.lua
 # Price history data, downloaded by better-ah-companion sync (#332). Gitignored; may be missing.
 PriceHistory.lua
+# Snipe times data, downloaded by better-ah-companion sync (#414). Gitignored; may be missing.
+SnipeTimes.lua
 Core/DebugLog.lua
 Core/Money.lua
 Core/Time.lua
 Core/SellTimes.lua
+Core/SnipeTimes.lua
 Core/MarketKey.lua
 Core/MarketValue.lua
 Core/PriceHistory.lua

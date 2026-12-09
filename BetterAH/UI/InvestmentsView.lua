@@ -23,6 +23,8 @@ InvestmentsView.TICK = "|TInterface\\Buttons\\UI-CheckBox-Check:16:16:0:0|t"
 -- The tab row and the totals line above the list, as in the Ledger; the column headings sit 32 below.
 InvestmentsView.TOP_ROWS = 30
 InvestmentsView.ROWS = 19 -- one fewer than other lists, for the totals line
+InvestmentsView.REFRESH_WIDTH = 80 -- as Post's Refresh (#378)
+InvestmentsView.FOOTER = "Now is the cheapest listing the auction house last showed. Values are after the 5% AH cut."
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
   low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933", buying = "ff8fd0ff" }
@@ -141,10 +143,20 @@ function InvestmentsView:build(f, x, y, width, height)
 
   local totals = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   totals:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -28)
-  totals:SetWidth(width - 24)
+  totals:SetWidth(width - 24 - InvestmentsView.REFRESH_WIDTH - 8)
   totals:SetJustifyH("LEFT")
   if totals.SetWordWrap then totals:SetWordWrap(false) end
   self.totals = totals
+
+  -- Refresh (#411): looks up each open investment's item now, as Post's Refresh does (not a full scan).
+  local refresh = env.CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  refresh:SetSize(InvestmentsView.REFRESH_WIDTH, 20)
+  refresh:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -24)
+  refresh:SetText("Refresh")
+  refresh:SetScript("OnClick", function() self:checkPrices() end)
+  ns.Window.tooltip(env, refresh, "Refresh", "Check the auction house's prices of your open investments now. "
+    .. "Needs the auction house open.")
+  self.refreshButton = refresh
 
   local list = env.CreateFrame("Frame", nil, panel)
   list:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -InvestmentsView.TOP_ROWS)
@@ -175,7 +187,7 @@ function InvestmentsView:build(f, x, y, width, height)
   footer:SetWidth(width - 24)
   footer:SetJustifyH("LEFT")
   if footer.SetWordWrap then footer:SetWordWrap(false) end
-  footer:SetText("Now is the cheapest listing in your latest scan. Values are after the 5% AH cut.")
+  footer:SetText(InvestmentsView.FOOTER)
   self.footer = footer
 
   self:buildDetailButtons()
@@ -194,7 +206,7 @@ function InvestmentsView:layoutPanes(listWidth)
   self.buyList:SetWidth(listWidth)
   ns.Window.layoutRows(self.buyRows, self.buyList,
     ns.Window.fitColumns(InvestmentsView.BUY_COLUMNS, listWidth, true, 3), listWidth)
-  self.totals:SetWidth(listWidth - 24)
+  self.totals:SetWidth(listWidth - 24 - InvestmentsView.REFRESH_WIDTH - 8)
   self.empty:SetWidth(listWidth - 40)
   self.footer:SetWidth(listWidth - 24)
 end
@@ -313,10 +325,77 @@ function InvestmentsView:show()
   self:book():markSeen()
   self.window:setBadge("investments", 0)
   self:render()
+  self:checkPrices(ns.Investments.STALE)
+end
+
+-- The search queue, while the auction house is open in Better AH's window (not Blizzard's, whose searches
+-- ours would replace; the window hears the close first, so it is asked too).
+function InvestmentsView:searchAPI()
+  local api = self.addon.postingAPI
+  return api and api.open and self.window.model.mode == "better" and api or nil
+end
+
+-- Looks up each open investment's item (#411) and records what it saw as the item's price now, so Now,
+-- Worth now and Profit use it (and every other view: Window:sawListings). With maxAge (opening the view),
+-- only items whose price is older than that. One check at a time; needs the auction house open.
+function InvestmentsView:checkPrices(maxAge)
+  local api = self:searchAPI()
+  if self.checking or not api then return end
+  local open = {}
+  for _, inv in ipairs(self:book():all()) do
+    if ns.Investments.isOpen(inv) then open[#open + 1] = inv end
+  end
+  -- An item checked this visit counts as fresh even when the check found nothing or failed, so opening
+  -- the view again doesn't search for it again; Refresh still does.
+  self.checkedAt = self.checkedAt or {}
+  local items = ns.Investments.toCheck(open, function(id)
+    local _, seen = self:prices({ item = id })
+    local checked = self.checkedAt[id]
+    if checked and (not seen or checked > seen) then return checked end
+    return seen
+  end, self:now(), maxAge)
+  if #items == 0 then return end
+  local run = { done = 0, total = #items, failed = 0 }
+  self.checking, self.checkNote = run, nil
+  for _, it in ipairs(items) do
+    local entry = ns.PostingAPI.commodityEntry(self.env, it.item, it.name)
+    entry.tag = self
+    api:search(entry, function(listings, complete)
+      if self.checking ~= run then return end
+      run.done = run.done + 1
+      if complete == "dropped" then
+        run.dropped = true -- left the view: checked when it shows again, not a failure
+      elseif listings and complete == true then
+        self.checkedAt[it.item] = self:now()
+        self.window:sawListings(entry, listings, it.name)
+      else
+        self.checkedAt[it.item] = self:now()
+        run.failed, run.why = run.failed + 1, listings and "the auction house didn't send every listing" or complete
+      end
+      if run.done >= run.total then
+        self.checking = nil
+        if run.failed > 0 then
+          self.checkNote = { short = run.failed == 1 and "1 price not checked"
+            or string.format("%d prices not checked", run.failed), why = tostring(run.why) }
+        end
+      end
+      if self.window.model.view == "investments" then self:render() end
+    end)
+  end
+  self:render()
+end
+
+-- The auction house closed: a check still running has ended (its searches answer "closed"), and the next
+-- visit checks again.
+function InvestmentsView:reset()
+  self.checking, self.checkNote, self.checkedAt = nil, nil, nil
 end
 
 -- Hides what this view put on the shared detail panel, when another view is shown.
 function InvestmentsView:hide()
+  -- Searches still waiting give way to the view shown next (Post's, the sniper's), as My auctions' do.
+  local api = self.addon.postingAPI
+  if self.checking and api and api.drop then api:drop(self) end
   self:dropFocus()
   self.confirmDelete = nil
   if self.form then self.form:Hide() end
@@ -662,12 +741,12 @@ function InvestmentsView:render()
   local visible = InvestmentsView.ROWS
   self.offset = math.max(0, math.min(self.offset, math.max(0, #list - visible)))
   ns.Window.syncScrollBar(self.rows.scrollBar, self.offset, #list)
-  local selected, positions, latest = nil, {}, nil
+  local selected, positions = nil, {}
   for _, row in ipairs(list) do
     positions[#positions + 1] = row.pos
-    if row.seen and (not latest or row.seen > latest) then latest = row.seen end
     if row.inv.id == self.selected then selected = row end
   end
+  local oldest = ns.Investments.oldestSeen(list)
   for r = 1, visible do
     local cells, row = self.rows[r], list[r + self.offset]
     if row then
@@ -698,15 +777,34 @@ function InvestmentsView:render()
   elseif self.tab == "done" then
     self.totals:SetText("Profit " .. InvestmentsView.signed(t.profit))
   else
-    local parts = { "Cost " .. money(t.cost) }
+    -- The price status goes first: the line doesn't wrap, and the money parts are long.
+    local parts = {}
+    local check = self.checking
+    if check then
+      parts[1] = color(InvestmentsView.COLORS.dim,
+        string.format("Checking prices: %d of %d", math.min(check.done + 1, check.total), check.total))
+    elseif self.checkNote then
+      parts[1] = color(InvestmentsView.COLORS.sellby, self.checkNote.short)
+    elseif oldest then
+      parts[1] = color(InvestmentsView.COLORS.dim, "Prices " .. ns.Time.ago(oldest, now))
+    end
+    parts[#parts + 1] = "Cost " .. money(t.cost)
     local priced = t.unpriced < #list
     if priced then parts[#parts + 1] = "Worth now " .. money(t.worth) end
     -- Unpriced rows add only what they sold; with no price at all, that is all the profit known.
     if priced or t.realized ~= 0 then parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit) end
-    if latest then parts[#parts + 1] = color(InvestmentsView.COLORS.dim, "Scan " .. ns.Time.ago(latest, now)) end
     self.totals:SetText(table.concat(parts, "   "))
   end
   local picking = self.editing ~= nil and self.editing.buysName ~= nil
+  self.refreshButton:SetShown(self.tab == "open" and not picking)
+  local checkable = false
+  for _, row in ipairs(list) do
+    if row.inv.item then checkable = true end
+  end
+  self.refreshButton:SetEnabled(self:searchAPI() ~= nil and not self.checking and checkable)
+  -- Why the last check missed some prices goes on the footer, which has the room.
+  self.footer:SetText(self.checkNote and self.tab == "open" and ("Couldn't check every price: " .. self.checkNote.why
+    .. ". Press Refresh to try again.") or InvestmentsView.FOOTER)
   self.list:SetShown(not picking)
   self.buyList:SetShown(picking)
   local empty = #list == 0

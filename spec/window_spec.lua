@@ -5834,6 +5834,101 @@ describe("Resizable detail panel (#236)", function()
       assert.equal("Investments", w.model:label("investments"))
     end)
 
+    describe("price checks (#411)", function()
+      local function withOld(env, ns)
+        ns.investments:add({ name = "Swiftthistle", item = 2452, n = 174, cost = 574, low = 7000, high = 7000 })
+        ns.prices:recordScan("/1/Horde", env.now - 9 * 3600,
+          { { item = "i:2452", name = "Swiftthistle", count = 1, buyout = 1180 } })
+        env.listings[2452] = { { unitPrice = 995, quantity = 40 }, { unitPrice = 1100, quantity = 5 } }
+      end
+
+      it("checks prices older than 15 minutes when the view opens", function()
+        local env, w, ns = setup()
+        env.date, env.time = os.date, os.time
+        ns.investments = ns.Investments.new({})
+        withOld(env, ns)
+        env.openAuctionHouse()
+        env.runTimers()
+        sidebarButton(w, "investments"):Click()
+        local v = w.investmentsView
+        assert.matches("Checking prices: 1 of 1", v.totals:GetText())
+        assert.is_false(v.refreshButton:IsEnabled(), "one check at a time")
+        env.runTimers()
+        assert.equal("9s 95c", v.rows[1][4]:GetText())
+        assert.matches("Prices just now", v.totals:GetText())
+        assert.is_true(v.refreshButton:IsEnabled())
+        assert.same({ lowest = 995, quantity = 45, seen = env.now, listed = true },
+          ns.prices:current("/1/Horde", "i:2452"))
+      end)
+
+      it("leaves fresh prices alone on opening, and Refresh checks them anyway", function()
+        local env, w, ns, v = openView()
+        ns.investments:add({ name = "Swiftthistle", item = 2452, n = 10, cost = 574, low = 7000, high = 7000 })
+        env.listings[2452] = { { unitPrice = 500, quantity = 3 } }
+        local before = #env.searches
+        w:select("ledger")
+        sidebarButton(w, "investments"):Click()
+        env.runTimers()
+        assert.equal(before, #env.searches, "the scan 4 min ago is fresh enough")
+        assert.matches("Prices 4 min ago", v.totals:GetText())
+        v.refreshButton:Click()
+        env.runTimers()
+        assert.equal(before + 1, #env.searches)
+        assert.equal("5s 0c", v.rows[1][4]:GetText())
+      end)
+
+      it("says when a check got no answer, and doesn't search for it again on the next open", function()
+        local env, w, ns = setup()
+        env.date, env.time = os.date, os.time
+        ns.investments = ns.Investments.new({})
+        withOld(env, ns)
+        env.searchSilent = true
+        env.openAuctionHouse()
+        env.runTimers()
+        sidebarButton(w, "investments"):Click()
+        local v = w.investmentsView
+        env.runTimers(30)
+        assert.matches("^|c%x+1 price not checked", v.totals:GetText())
+        assert.matches("Couldn't check every price", v.footer:GetText())
+        local before = #env.searches
+        w:select("ledger")
+        sidebarButton(w, "investments"):Click()
+        env.runTimers(30)
+        assert.equal(before, #env.searches)
+      end)
+
+      it("takes back its waiting searches when another view is shown", function()
+        local env, w, ns = setup()
+        env.date, env.time = os.date, os.time
+        ns.investments = ns.Investments.new({})
+        withOld(env, ns)
+        ns.investments:add({ name = "Kingsblood", item = 3356, n = 5, cost = 100, low = 7000, high = 7000 })
+        env.searchSilent = true
+        env.openAuctionHouse()
+        env.runTimers()
+        sidebarButton(w, "investments"):Click()
+        local v = w.investmentsView
+        local before = #env.searches
+        w:select("ledger")
+        env.runTimers(30)
+        assert.equal(before, #env.searches, "the second item's search never went out")
+        assert.is_nil(v.checking)
+        assert.equal("1 price not checked", v.checkNote.short, "only the search that ran and got no answer")
+        assert.is_nil(v.checkedAt[3356], "the one taken back is checked on the next open")
+      end)
+
+      it("greys Refresh out with the auction house closed and hides it on Done", function()
+        local env, _, ns, v = openView()
+        ns.investments:add({ name = "Swiftthistle", item = 2452, n = 10, cost = 574, low = 7000, high = 7000 })
+        env.CloseAuctionHouse()
+        v:render() -- the window hides with the auction house, but its last state is greyed out
+        assert.is_false(v.refreshButton:IsEnabled())
+        assert.is_true(v.refreshButton:IsShown())
+        v:setTab("done")
+        assert.is_false(v.refreshButton:IsShown(), "nothing to check on Done")
+      end)
+    end)
+
     it("starts empty, with a New investment button", function()
       local _, w, _, v = openView()
       assert.is_true(w.investmentsPanel:IsShown())

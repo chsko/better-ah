@@ -253,6 +253,33 @@ function Investments.isOpen(inv)
   return inv.n == 0 or Investments.left(inv) > 0
 end
 
+-- The items to look up for a price check (#411): each item of invs (open investments) once, in order, as
+-- { item = id, name }. seenOf(id) gives the time of the item's current price, or nil. With maxAge, only
+-- items whose price is older than that (or missing) at now; without, every one (the Refresh button).
+Investments.STALE = 15 * 60 -- seconds; opening the view checks prices older than this
+
+function Investments.toCheck(invs, seenOf, now, maxAge)
+  local out, taken = {}, {}
+  for _, inv in ipairs(invs or {}) do
+    local id = tonumber(inv.item)
+    if id and not taken[id] then
+      taken[id] = true
+      local seen = seenOf(id)
+      if not maxAge or not seen or now - seen > maxAge then out[#out + 1] = { item = id, name = inv.name } end
+    end
+  end
+  return out
+end
+
+-- The oldest price time among rows ({ seen }), for "Prices 9 h ago": nil when none has one.
+function Investments.oldestSeen(rows)
+  local oldest
+  for _, r in ipairs(rows or {}) do
+    if r.seen and (not oldest or r.seen < oldest) then oldest = r.seen end
+  end
+  return oldest
+end
+
 -- The open investments of an item id, oldest first (a buy order picks one to fill).
 function Investments:openFor(itemID)
   local out = {}

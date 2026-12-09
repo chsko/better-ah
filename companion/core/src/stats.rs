@@ -62,6 +62,10 @@ pub struct Stats {
     /// collector learns a new source, `forget_missing_names` lets them be tried again.
     #[serde(default)]
     pub name_sources: u32,
+    /// Item details from the static API (#413): `None` when the item was looked up but the API
+    /// had no entry or no usable details for it.
+    #[serde(default)]
+    pub details: BTreeMap<u32, Option<crate::items::ItemInfo>>,
     /// Items whose price history before `collecting_since` was backfilled from Forever AH
     /// (#372, [`crate::backfill`]); emptied once the backfill is finished.
     #[serde(default)]
@@ -181,6 +185,7 @@ impl Stats {
         });
         let items = &self.items;
         self.names.retain(|item, _| items.contains_key(item));
+        self.details.retain(|item, _| items.contains_key(item));
         dropped
     }
 
@@ -205,6 +210,16 @@ impl Stats {
             .keys()
             .filter(|i| !self.names.contains_key(i))
             .copied()
+            .collect()
+    }
+
+    /// Items with a name but no details lookup yet (#413): named before details were kept.
+    /// Items no source named are left out, as no source has details for them either.
+    pub fn undetailed(&self) -> Vec<u32> {
+        self.names
+            .iter()
+            .filter(|(i, n)| n.is_some() && !self.details.contains_key(i))
+            .map(|(i, _)| *i)
             .collect()
     }
 
@@ -257,6 +272,26 @@ mod tests {
 
     fn rows(s: &Stats, item: u32) -> Vec<HourRow> {
         s.items.get(&item).cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn lists_named_items_without_details_and_prunes_details() {
+        let mut s = Stats::new();
+        s.names.insert(1, Some("Linen Cloth".into()));
+        s.names.insert(2, None);
+        s.names.insert(3, Some("Ridgeback Bracers".into()));
+        s.details.insert(3, None);
+        assert_eq!(s.undetailed(), vec![1]);
+        s.items.insert(
+            1,
+            vec![HourRow {
+                hour: 10,
+                ..HourRow::default()
+            }],
+        );
+        s.details.insert(9, None);
+        s.prune(10);
+        assert!(!s.details.contains_key(&9), "details go with their rows");
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub mod backfill;
 pub mod export;
 pub mod history;
 pub mod infer;
+pub mod items;
 pub mod ledger;
 pub mod pages;
 pub mod prices;

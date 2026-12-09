@@ -664,7 +664,8 @@ function Window.detailText(item, value, info, history, now)
   if not item.seen then
     add("Lowest buyout: not scanned yet")
   else
-    add("Lowest buyout: " .. (item.lowest and money(item.lowest) or "none (bid only)"))
+    add("Lowest buyout: " .. (item.lowest and money(item.lowest)
+      or (item.quantity or 0) > 0 and "none (bid only)" or "none listed"))
     add("Quantity listed: " .. tostring(item.quantity or 0))
   end
   add("")
@@ -740,6 +741,25 @@ end
 
 function Window:market()
   return ns.AuctionAPI and ns.AuctionAPI.currentMarket(self.env)
+end
+
+-- Records what a lookup just saw of some items (#410) as their current price on this market, so
+-- Investments, the tooltip, Buy orders and the rest show it, not the last full scan. seen as
+-- PriceDB:recordSeen takes it. Returns how many items it took.
+function Window:sawPrices(seen)
+  local prices, key = self.addon.prices, self:market()
+  if not (prices and prices.recordSeen and key and next(seen or {})) then return 0 end
+  local api = self.addon.auctionAPI
+  return prices:recordSeen(key, api and api:now() or 0, seen)
+end
+
+-- The same for one item's complete lookup: listings as PostingAPI.readListings gives them. Not for one
+-- random-suffix variant (entry as PostingAPI searches take it): prices are per item ID.
+function Window:sawListings(entry, listings, name)
+  if not (entry and entry.item and listings) or (ns.PostingAPI and ns.PostingAPI.variant(entry)) then return 0 end
+  local s = ns.PriceDB.lookupSummary(listings)
+  s.name = name or entry.name
+  return self:sawPrices({ [entry.item] = s })
 end
 
 -- Looks up each disenchant material's listings (one search each, in the same queue as the Post view's
@@ -1055,7 +1075,8 @@ function Window:renderPrices()
     if item then
       -- Only the sorted name: a name looked up now would show out of order until the list is rebuilt.
       row[1]:SetText(item.name or item.item)
-      row[2]:SetText(not item.seen and "-" or item.lowest and ns.Money.format(item.lowest) or "bid only")
+      row[2]:SetText(not item.seen and "-" or item.lowest and ns.Money.format(item.lowest)
+        or (item.quantity or 0) > 0 and "bid only" or "none")
       row[3]:SetText(item.value and ns.Money.format(item.value) or "-")
       row[4]:SetText(item.seen and tostring(item.quantity) or "-")
       row[5]:SetText(ns.Time.ago(item.seen, now))

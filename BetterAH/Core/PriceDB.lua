@@ -213,16 +213,88 @@ function PriceDB:marketValue(key, item, now)
   return value, info
 end
 
--- What the latest scan saw of an item (#194): { lowest = cheapest buyout per unit, quantity, seen = time
--- of the scan that saw it, listed = false when a full scan since then didn't list it }, or nil when no
--- scan ever saw it.
+-- What the latest scan or lookup saw of an item (#194, #410): { lowest = cheapest buyout per unit,
+-- quantity, seen = time of the scan or lookup that saw it, listed = false when a full scan since then
+-- didn't list it, or the latest lookup found none }, or nil when nothing ever saw it.
 function PriceDB:current(key, item)
   local data = marketData(self, key)
   local e = data and data.items[item]
   if not (e and e.seen) then return nil end
-  local listed = not (data.lastScan and data.lastScan > e.seen)
-  return { lowest = listed and e.lowest or nil, quantity = listed and e.quantity or 0, seen = listed and e.seen
-    or data.lastScan, listed = listed }
+  if data.lastScan and data.lastScan > e.seen then
+    return { quantity = 0, seen = data.lastScan, listed = false }
+  end
+  if (e.quantity or 0) <= 0 then return { quantity = 0, seen = e.seen, listed = false } end
+  return { lowest = e.lowest, quantity = e.quantity, seen = e.seen, listed = true }
+end
+
+-- What one lookup's listings say of its item right now (#410), for recordSeen. listings are
+-- { unit = copper per unit, count = units } (PostingAPI.readListings; ownCount is ignored: a scan counts
+-- the player's own listings too). A listing without a buyout (unit 0) counts toward quantity but not lowest,
+-- as in a scan. Gives { lowest, quantity, listings }.
+function PriceDB.lookupSummary(listings)
+  local lowest, quantity, n = nil, 0, 0
+  for _, l in ipairs(listings or {}) do
+    local unit, count = tonumber(l.unit) or 0, tonumber(l.count) or 0
+    if count > 0 then
+      if unit > 0 and (not lowest or unit < lowest) then lowest = unit end
+      quantity, n = quantity + count, n + 1
+    end
+  end
+  return { lowest = lowest and math.floor(lowest + 0.5) or nil, quantity = quantity, listings = n }
+end
+
+-- The same per item from browse results (C_AuctionHouse.GetBrowseResults: itemKey, totalQuantity, minPrice):
+-- item ("i:<id>") to { lowest, quantity }, the cheapest minPrice and summed totalQuantity of that item ID's
+-- rows. Only for a complete answer: a cut-off one may miss rows. Random-suffix gear is left out: it has a row
+-- per suffix, and a search by name may match only some suffixes, while prices are per item ID.
+function PriceDB.browseSummaries(results)
+  local out, suffixed = {}, {}
+  for _, r in ipairs(results or {}) do
+    local key = type(r.itemKey) == "table" and r.itemKey or nil
+    local id = key and tonumber(key.itemID)
+    if id and (tonumber(key.itemSuffix) or 0) ~= 0 then suffixed["i:" .. id] = true end
+    local count, price = tonumber(r.totalQuantity) or 0, tonumber(r.minPrice) or 0
+    if id and count > 0 and price > 0 then
+      local item = "i:" .. id
+      local s = out[item]
+      if not s then
+        s = { quantity = 0 }
+        out[item] = s
+      end
+      if not s.lowest or price < s.lowest then s.lowest = price end
+      s.quantity = s.quantity + count
+    end
+  end
+  for item in pairs(suffixed) do out[item] = nil end
+  return out
+end
+
+-- Records what lookups saw of some items right now (#410): seen maps item to { lowest, quantity,
+-- listings, name } (lookupSummary, browseSummaries); a quantity of 0 means none listed. Only what current()
+-- gives changes: no market value point, and lastScan stays, so a full scan still marks what it didn't see.
+-- A lookup older than what the item already has is ignored, and so is one that found none of an item
+-- nothing has priced yet (no entry is made for it). Returns how many items it took.
+function PriceDB:recordSeen(key, time, seen)
+  local data, n = nil, 0
+  for item, s in pairs(seen or {}) do
+    data = data or marketData(self, key, true)
+    local e = data.items[item]
+    local found = (tonumber(s.quantity) or 0) > 0
+    if (e or found) and not (e and e.seen and e.seen > time) then
+      if not e then
+        e = {}
+        data.items[item] = e
+      end
+      if s.name and s.name ~= "" then e.name = s.name end
+      local quantity = math.max(0, math.floor(tonumber(s.quantity) or 0))
+      local lowest = quantity > 0 and tonumber(s.lowest) or nil
+      e.lowest, e.quantity, e.seen = lowest and lowest > 0 and lowest or nil, quantity, time
+      e.listings = quantity > 0 and tonumber(s.listings) or nil
+      n = n + 1
+    end
+  end
+  if n > 0 then data.updated = (data.updated or 0) + 1 end
+  return n
 end
 
 -- Time of the last scan of a market, or nil.

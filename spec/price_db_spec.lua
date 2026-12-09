@@ -254,3 +254,84 @@ describe("PriceDB:current (#194)", function()
     assert.same({ lowest = 400, quantity = 1, seen = 300, listed = true }, db:current("/N/H", "i:1"))
   end)
 end)
+
+describe("PriceDB lookups (#410)", function()
+  local ns = helper.load("BetterAH/Core/MarketValue.lua")
+  local PriceDB = helper.load("BetterAH/Core/PriceDB.lua", ns).PriceDB
+  local K = "/N/H"
+
+  it("summarises a lookup's listings: cheapest buyout per unit and every unit with a buyout", function()
+    assert.same({ lowest = 95, quantity = 35, listings = 3 }, PriceDB.lookupSummary({
+      { unit = 120, count = 10, ownCount = 10 }, { unit = 95, count = 20 }, { unit = 0, count = 5 },
+    }))
+    assert.same({ quantity = 2, listings = 1 }, PriceDB.lookupSummary({ { unit = 0, count = 2 } }), "bid only")
+    assert.same({ quantity = 0, listings = 0 }, PriceDB.lookupSummary({}))
+  end)
+
+  it("summarises browse results per item ID, leaving out random-suffix gear", function()
+    local out = PriceDB.browseSummaries({
+      { itemKey = { itemID = 5, itemLevel = 30 }, totalQuantity = 3, minPrice = 900 },
+      { itemKey = { itemID = 5, itemLevel = 30 }, totalQuantity = 2, minPrice = 700 },
+      { itemKey = { itemID = 8 }, totalQuantity = 2, minPrice = 700 },
+      { itemKey = { itemID = 8, itemSuffix = 7 }, totalQuantity = 2, minPrice = 600 },
+      { itemKey = { itemID = 6 }, totalQuantity = 0, minPrice = 100 },
+      { totalQuantity = 1, minPrice = 1 },
+    })
+    assert.same({ ["i:5"] = { lowest = 700, quantity = 5 } }, out)
+  end)
+
+  it("updates what current() gives, newer than the full scan", function()
+    local db = PriceDB.new({})
+    db:recordScan(K, 100, { { item = "i:1", count = 10, buyout = 5000 } })
+    local before = db:version(K)
+    assert.equal(1, db:recordSeen(K, 400, { ["i:1"] = { lowest = 450, quantity = 7, listings = 2 } }))
+    assert.same({ lowest = 450, quantity = 7, seen = 400, listed = true }, db:current(K, "i:1"))
+    assert.is_true(db:version(K) > before)
+  end)
+
+  it("adds no market value point and keeps the last scan's time", function()
+    local db = PriceDB.new({})
+    db:recordScan(K, 100, { { item = "i:1", count = 10, buyout = 5000 } })
+    local history = db:history(K, "i:1")
+    db:recordSeen(K, 400, { ["i:1"] = { lowest = 1, quantity = 1 } })
+    assert.same(history, db:history(K, "i:1"))
+    assert.equal(100, db:lastScan(K))
+  end)
+
+  it("records an item nothing listed as not listed, at the lookup's time", function()
+    local db = PriceDB.new({})
+    db:recordScan(K, 100, { { item = "i:1", count = 10, buyout = 5000 } })
+    db:recordSeen(K, 400, { ["i:1"] = { quantity = 0 } })
+    assert.same({ quantity = 0, seen = 400, listed = false }, db:current(K, "i:1"))
+  end)
+
+  it("takes an item no scan has seen, with its name", function()
+    local db = PriceDB.new({})
+    db:recordSeen(K, 50, { ["i:9"] = { lowest = 30, quantity = 2, name = "Swiftthistle" } })
+    assert.same({ lowest = 30, quantity = 2, seen = 50, listed = true }, db:current(K, "i:9"))
+    assert.equal("Swiftthistle", db:items(K)[1].name)
+    assert.is_nil(db:lastScan(K))
+  end)
+
+  it("gives way to a later full scan that doesn't list the item", function()
+    local db = PriceDB.new({})
+    db:recordSeen(K, 50, { ["i:9"] = { lowest = 30, quantity = 2 } })
+    db:recordScan(K, 60, { { item = "i:2", count = 1, buyout = 1 } })
+    assert.same({ quantity = 0, seen = 60, listed = false }, db:current(K, "i:9"))
+  end)
+
+  it("makes no entry for an item a lookup found none of and nothing priced", function()
+    local db = PriceDB.new({})
+    assert.equal(0, db:recordSeen(K, 50, { ["i:9"] = { quantity = 0 } }))
+    assert.same({}, db:items(K))
+  end)
+
+  it("ignores a lookup older than what the item already has", function()
+    local db = PriceDB.new({})
+    db:recordScan(K, 100, { { item = "i:1", count = 10, buyout = 5000 } })
+    local before = db:version(K)
+    assert.equal(0, db:recordSeen(K, 90, { ["i:1"] = { lowest = 1, quantity = 1 } }))
+    assert.same({ lowest = 500, quantity = 10, seen = 100, listed = true }, db:current(K, "i:1"))
+    assert.equal(before, db:version(K))
+  end)
+end)

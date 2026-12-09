@@ -366,6 +366,7 @@ function MyAuctionsView:checkPrices(onlyNew)
           and not visit.recorded[a.item] then
           visit.recorded[a.item] = prices:recordSearch(key, self:now(), a.item, listings, a.name) or nil
         end
+        if complete == true and self.window then self.window:sawListings(entry, listings, a.name) end -- #410
       elseif complete == "dropped" then
         visit.checks[a.key] = nil -- left the view; checked when it shows again
         run.dropped = true

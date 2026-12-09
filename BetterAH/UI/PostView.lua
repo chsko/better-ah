@@ -1088,6 +1088,8 @@ function PostView:lookup(api, e)
       -- Only once it counted, so a later check that sees more listings can still count.
       self.recorded[e.item] = prices:recordSearch(self.key, self:now(), e.item, listings, e.name) or nil
     end
+    -- And it is the item's price now, everywhere (#410).
+    if listings and reason == true and self.window then self.window:sawListings(e, listings, e.name) end
     if listings then
       queue:setListings(e.item, listings)
     else

@@ -487,3 +487,25 @@ describe("Investments", function()
     end)
   end)
 end)
+
+describe("Investments price checks (#411)", function()
+  local function inv(item, name) return { item = item, name = name, n = 0 } end
+
+  it("lists each open investment's item once, with its name", function()
+    local list = { inv(1, "Swiftthistle"), inv(2, "Arcane Crystal"), inv(1, "Swiftthistle") }
+    assert.same({ { item = 1, name = "Swiftthistle" }, { item = 2, name = "Arcane Crystal" } },
+      Investments.toCheck(list, function() return 900 end, 1000))
+  end)
+
+  it("with a max age, only items whose price is older or missing", function()
+    local seen = { [1] = 990, [2] = 100 }
+    local list = { inv(1, "A"), inv(2, "B"), inv(3, "C"), { name = "no item", n = 0 } }
+    assert.same({ { item = 2, name = "B" }, { item = 3, name = "C" } },
+      Investments.toCheck(list, function(id) return seen[id] end, 1000, 60))
+  end)
+
+  it("gives the oldest price time of the rows that have one", function()
+    assert.equal(100, Investments.oldestSeen({ { seen = 300 }, {}, { seen = 100 } }))
+    assert.is_nil(Investments.oldestSeen({ {} }))
+  end)
+end)

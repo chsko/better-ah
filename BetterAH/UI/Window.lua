@@ -1345,6 +1345,7 @@ function Window:onEvent(event)
     if self.browseView then self.browseView:reset() end
     if self.myAuctionsView then self.myAuctionsView:reset() end
     if self.myBidsView then self.myBidsView:reset() end
+    if self.investmentsView then self.investmentsView:reset() end
     if self.disenchantView then self.disenchantView.snipe:stop("The auction house closed, so sniping stopped.") end
     if self.buyOrdersView then self.buyOrdersView:stop("The auction house closed, so buying stopped.") end
     self:render()

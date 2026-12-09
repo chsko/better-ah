@@ -670,6 +670,108 @@ function DisenchantView:buildEditors()
   self.editorStatus:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -226)
   self.editorStatus:SetWidth(196)
   self.editorStatus:SetJustifyH("LEFT")
+  self:buildBestTime(box)
+end
+
+DisenchantView.BEST_TOP = -258 -- the Best time to buy block (#415), under the Target page's status line
+DisenchantView.BAR_COLOR = { 0.42, 0.35, 0.16 }
+DisenchantView.BEST_COLOR = { 1, 0.82, 0 }
+
+-- The Best time to buy block (#415, mockup on #412): the best window and day, 24 hour bars, 7 day bars.
+function DisenchantView:buildBestTime(editor)
+  local W = DisenchantView.DETAIL_WIDTH
+  local block = self.env.CreateFrame("Frame", nil, editor)
+  block:SetPoint("TOPLEFT", editor, "TOPLEFT", 0, DisenchantView.BEST_TOP)
+  block:SetSize(W, 190)
+  block:Hide()
+  self.bestBlock = block
+  local function text(font, x, y, width, justify)
+    local t = block:CreateFontString(nil, "OVERLAY", font)
+    t:SetPoint("TOPLEFT", block, "TOPLEFT", x, y)
+    t:SetWidth(width)
+    t:SetJustifyH(justify or "LEFT")
+    return t
+  end
+  local rule = block:CreateTexture(nil, "ARTWORK")
+  rule:SetPoint("TOPLEFT", block, "TOPLEFT", 0, 0)
+  rule:SetSize(W, 1)
+  rule:SetColorTexture(0.2, 0.2, 0.2, 1)
+  text("GameFontNormalSmall", 0, -8, W):SetText("Best time to buy")
+  self.bestLine = text("GameFontHighlightSmall", 0, -22, W)
+  -- 24 hour bars, 42 px tall at most, bottoms on one line.
+  local barW = (W - 23 * 2) / 24
+  self.hourBars = {}
+  for h = 1, 24 do
+    local bar = block:CreateTexture(nil, "ARTWORK")
+    bar:SetPoint("BOTTOMLEFT", block, "TOPLEFT", (h - 1) * (barW + 2), -80)
+    bar:SetSize(barW, 1)
+    self.hourBars[h] = bar
+  end
+  for i, label in ipairs({ "00", "06", "12", "18", "24" }) do
+    local x = math.min((i - 1) * 6 * (barW + 2), W - 14)
+    text("GameFontDisableSmall", x, -82, 20):SetText(label)
+  end
+  -- 7 day columns, 30 px tall at most, with their names under them.
+  local dayW = (W - 6 * 6) / 7
+  self.dayBars, self.dayLabels = {}, {}
+  for d = 1, 7 do
+    local bar = block:CreateTexture(nil, "ARTWORK")
+    bar:SetPoint("BOTTOMLEFT", block, "TOPLEFT", (d - 1) * (dayW + 6), -130)
+    bar:SetSize(dayW, 1)
+    self.dayBars[d] = bar
+    local label = text("GameFontDisableSmall", (d - 1) * (dayW + 6), -132, dayW, "CENTER")
+    label:SetText(ns.SnipeTimes.SHORT_DAYS[d])
+    self.dayLabels[d] = label
+  end
+  self.bestCaption = text("GameFontDisableSmall", 0, -148, W)
+end
+
+-- Local time minus UTC in seconds at time t, from the client's date(); 0 without it.
+function DisenchantView:localOffset(t)
+  local date = self.env.date
+  if type(date) ~= "function" or not ns.SellTimes then return 0 end
+  local okL, l = pcall(date, "*t", t)
+  local okU, u = pcall(date, "!*t", t)
+  return ns.SellTimes.offset(okL and l or nil, okU and u or nil)
+end
+
+-- When the target's greens are cheapest (#415), from the companion's SnipeTimes.lua, or nil.
+function DisenchantView:bestTime(t, row)
+  if not (ns.SnipeTimes and row and row.band) then return nil end
+  local max = ns.Targets.maxPrice(t, (DisenchantView.targetWorth(t, row)))
+  local api = self.addon.auctionAPI
+  local now = api and api:now()
+  if not now then return nil end
+  return ns.SnipeTimes.forTarget(self.addon.SnipeTimesData or ns.SnipeTimesData, self.window:market(), now,
+    self:localOffset(now), row.band, t.types, max)
+end
+
+function DisenchantView:renderBestTime(best, max)
+  local block = self.bestBlock
+  if not best then block:Hide(); return end
+  block:Show()
+  self.bestLine:SetText(string.format("Cheapest |cffffd100%s|r, best day |cffffd100%s|r", best.window, best.day))
+  local function paint(bar, on)
+    local c = on and DisenchantView.BEST_COLOR or DisenchantView.BAR_COLOR
+    bar:SetColorTexture(c[1], c[2], c[3], 1)
+  end
+  local top = 0
+  for h = 1, 24 do top = math.max(top, best.hours[h]) end
+  for h = 1, 24 do
+    local bar = self.hourBars[h]
+    bar:SetHeight(math.max(1, top > 0 and math.floor(42 * best.hours[h] / top + 0.5) or 1))
+    paint(bar, (h - 1 - best.best) % 24 < ns.SnipeTimes.WINDOW)
+  end
+  top = 0
+  for d = 1, 7 do top = math.max(top, best.days[d]) end
+  for d = 1, 7 do
+    self.dayBars[d]:SetHeight(math.max(1, top > 0 and math.floor(30 * best.days[d] / top + 0.5) or 1))
+    paint(self.dayBars[d], d == best.bestDay)
+    local c = d == best.bestDay and DisenchantView.BEST_COLOR or { 0.62, 0.62, 0.62 }
+    self.dayLabels[d]:SetTextColor(c[1], c[2], c[3])
+  end
+  self.bestCaption:SetText(string.format("Greens listed under %s by hour and weekday, last 30 days, "
+    .. "your local time.", ns.Money.format(max)))
 end
 
 -- Lays out the editor's item type boxes for a class: only that class's types, two to a line.
@@ -1065,6 +1167,12 @@ function DisenchantView:showNowTip(owner, index)
     tip:AddLine(now.loading and "Loading item details..." or "Nothing listed that this target takes.", 1, 1, 1)
   end
   tip:AddLine(DisenchantView.targetProfitLine(t, DisenchantView.targetWorth(t, row)), 1, 1, 1)
+  local best = self:bestTime(t, row)
+  if best then
+    tip:AddLine(best.line, 1, 0.82, 0)
+  else
+    tip:AddLine(ns.SnipeTimes and ns.SnipeTimes.NOT_ENOUGH or "", 0.62, 0.62, 0.62)
+  end
   -- What Values showed in its own columns before the merge (#386): the last scan's change and the oldest price.
   local change = row and row[t.class] and DisenchantView.changeText(row[t.class].change)
   if change then tip:AddLine("Worth changed " .. change .. " since the scan before", 0.62, 0.62, 0.62) end
@@ -1224,6 +1332,7 @@ function DisenchantView:renderTargets(key, opts)
   if not note and missing then note = "A material has no price yet, so this is too low. Press Scan materials." end
   if not note and max == 0 then note = "The profit is more than the item is worth, so nothing would be bought." end
   self.editorStatus:SetText(note or "Updates as material prices change.")
+  self:renderBestTime(self:bestTime(t, row), max)
 end
 
 ns.DisenchantView = DisenchantView

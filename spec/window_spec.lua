@@ -7117,4 +7117,29 @@ describe("Crafting profit view (#426)", function()
     assert.equal(2, #ns.buyOrders:list(), "the open orders already cover these crafts")
     assert.matches("Held or ordered already", v.buyNote:GetText())
   end)
+
+  it("hides unlearned recipes with Learned, and shows the crafted item's tooltip on hover (#433)", function()
+    local env, _, _, v = openView()
+    v.filters.learned = true
+    v:render()
+    assert.is_true(v.learnedBox:GetChecked())
+    assert.equal("Arcane Salvager", v.rows[1][1]:GetText())
+    assert.equal("", v.rows[2][1]:GetText())
+    local link
+    env.GameTooltip = { SetOwner = function() end, Show = function() end, Hide = function() end,
+      SetHyperlink = function(_, l) link = l end }
+    v.rows[1].button:GetScript("OnEnter")(v.rows[1].button)
+    assert.equal("item:279985", link)
+  end)
+
+  it("narrows the filters with the list so the search box never overlaps them (#433)", function()
+    local _, _, _, v = openView()
+    v:layoutPanes(540)
+    assert.equal(116, v.drops[1]:GetWidth())
+    assert.equal(110, v.searchBox:GetWidth())
+    v:layoutPanes(420)
+    assert.equal(90, v.drops[1]:GetWidth())
+    local used = 2 * 90 + 6 + 2 * 26 + 84 + 24 + 8
+    assert.is_true(v.searchBox:GetWidth() <= 420 - used, "search fits beside the boxes")
+  end)
 end)

@@ -189,7 +189,7 @@ describe("Crafting", function()
       { name = "Arcane Salvager", char = "Alt-1", profession = "Enchanting", profit = 1500 },
       { name = "Mender's Shoes", char = "Alt-1", profession = "Leatherworking", profit = 17000 },
       { name = "Lesser Eternal Wand", char = "Alt-1", profession = "Enchanting", profit = -3100 },
-      { name = "Unpriced", char = "Alt-1", profession = "Enchanting" },
+      { name = "Unpriced", char = "Alt-1", profession = "Enchanting", learned = false },
       { name = "Arcane Salvager", char = "Main-1", profession = "Enchanting", profit = 1500 },
     }
     local function names(list)
@@ -210,6 +210,7 @@ describe("Crafting", function()
         names(Crafting.filter(rows, { profitable = true })))
       assert.same({ "Arcane Salvager/Alt-1", "Arcane Salvager/Main-1" }, names(Crafting.filter(rows,
         { search = " salv " })))
+      assert.equal(4, #Crafting.filter(rows, { learned = true }), "only Unpriced isn't learned")
     end)
   end)
 

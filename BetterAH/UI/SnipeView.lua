@@ -610,6 +610,11 @@ function SnipeView:start()
     self.message = "Stop Buy orders first: both use the same searches."
     return self:refresh()
   end
+  local items = self.window.itemSnipeView
+  if items and items.running then
+    self.message = "Stop Item snipe first: both use the same searches."
+    return self:refresh()
+  end
   if #self:runnable() == 0 then
     self.message = "Tick at least one target on Targets first."
     return self:refresh()

@@ -779,6 +779,8 @@ function BuyOrdersView:cantStart()
   if not (posting and posting.open and self:browseAPI()) then return "Open the auction house to buy." end
   local snipe = self.window.disenchantView and self.window.disenchantView.snipe
   if snipe and snipe.running then return "Stop Disenchant snipe first: both use the same searches." end
+  local items = self.window.itemSnipeView
+  if items and items.running then return "Stop Item snipe first: both use the same searches." end
   if not ns.BuyOrders.nextToCheck(self:book():list()) then return "Tick an order that isn't filled first." end
   return nil
 end

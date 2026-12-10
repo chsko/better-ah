@@ -7476,3 +7476,197 @@ describe("Item snipe (#443)", function()
     assert.is_false(item.snipeForm.saveButton:IsShown())
   end)
 end)
+
+describe("Item snipe running (#444)", function()
+  local function running(opts)
+    opts = opts or {}
+    local env, w, ns = setup()
+    env.date, env.time = os.date, os.time
+    env.now = os.time({ year = 2026, month = 12, day = 10, hour = 16 })
+    ns.itemSnipes = ns.ItemSnipes.new({})
+    if not opts.noScan then
+      ns.prices:recordScan("/1/Horde", env.now - 240, {
+        { item = "i:10", name = "Battleforge Shoulderpads", count = 1, buyout = 2000 },
+      })
+    end
+    env.openAuctionHouse()
+    env.runTimers()
+    env.money = opts.money or 1000000
+    local s = ns.itemSnipes:add({ name = "Battleforge Shoulderpads", key = { itemID = 10, itemLevel = 30 },
+      quality = 2, mode = opts.mode or "fixed", max = opts.max or 1500, pct = opts.pct, n = opts.n })
+    env.listings[10] = opts.listings or { item = true,
+      { auctionID = 7, buyoutAmount = 1450, minBid = 1180, timeLeft = 2, owners = { "Mirelle" } },
+      { auctionID = 5, buyoutAmount = 1250, minBid = 900, timeLeft = 3, owners = { "Grukdar" } },
+      { auctionID = 9, buyoutAmount = 1700, minBid = 1200, timeLeft = 3, owners = { "Other" } },
+    }
+    w:select("itemsnipe")
+    local v = w.itemSnipeView
+    v.startButton:Click()
+    env.runTimers()
+    -- The card has been on screen long enough to be bought (#267).
+    env.runTimers(2)
+    return env, w, ns, v, s
+  end
+
+  it("looks the ticked snipes up and puts the best listing under max on the card", function()
+    local _, w, _, v = running()
+    assert.is_true(v.running)
+    assert.equal("Stop", v.startButton:GetText())
+    assert.matches("Checking 1 snipe%. Battleforge Shoulderpads", v.status:GetText())
+    assert.matches("2 ready", v.rows[1][6]:GetText())
+    assert.equal("Next buy", w.detailTitle:GetText())
+    assert.matches("Buyout: |r12s 50c", v.cardText:GetText())
+    assert.matches("Your max: |r15s 0c %(fixed%)", v.cardText:GetText())
+    assert.equal("Buy for 12s 50c", v.buyButton:GetText())
+    assert.matches("1 more find waiting", v.logText:GetText())
+    assert.matches("Found Battleforge Shoulderpads at 12s 50c", v.logText:GetText())
+  end)
+
+  it("buys the card with a click and books it, then offers the next", function()
+    local env, _, ns, v, s = running()
+    v.buyButton:Click()
+    env.runTimers()
+    assert.same({ auctionID = 5, amount = 1250 }, env.bids[1])
+    assert.same({ 1, 1250 }, { s.bought, s.spent })
+    assert.matches("Bought Battleforge Shoulderpads for 12s 50c", v.logText:GetText())
+    assert.matches("Spent this session: |r12s 50c", v.logText:GetText())
+    assert.is_truthy(ns.purchases:paid("i:10", nil, 1))
+    assert.matches("Buy for 14s 50c", v.buyButton:GetText())
+  end)
+
+  it("buys with a mouse wheel notch, and is Done at Buy at most", function()
+    local env, _, _, v, s = running({ n = 1 })
+    v.panel.scripts.OnMouseWheel(v.panel, -1)
+    env.runTimers()
+    assert.equal(1, s.bought)
+    assert.is_false(v.running, "no ticked snipe is left")
+    assert.matches("Every snipe is done", v.status:GetText())
+    assert.matches("Done", v.rows[1][6]:GetText())
+    assert.equal(1, #env.bids)
+  end)
+
+  it("offers any listing for an any-price snipe", function()
+    local _, _, _, v = running({ mode = "any" })
+    assert.matches("Buy for 12s 50c", v.buyButton:GetText())
+    assert.matches("3 ready", v.rows[1][6]:GetText())
+    assert.matches("Your max: |rany price", v.cardText:GetText())
+  end)
+
+  it("follows a share of market value, and offers nothing without one", function()
+    local _, _, _, v = running({ mode = "percent", pct = 70 })
+    assert.matches("1 ready", v.rows[1][6]:GetText(), "70% of 20s is 14s: only the 12s 50c listing")
+    local _, _, _, v2 = running({ mode = "percent", pct = 70, noScan = true })
+    assert.is_nil(v2:card())
+    assert.matches("No market value", v2.rows[1][6]:GetText())
+  end)
+
+  it("never goes under the gold to keep", function()
+    local env, _, ns, v = running({ money = 501000 })
+    ns.SnipeView.settings(ns).keep = 500000
+    v.buyButton:Click()
+    env.runTimers()
+    assert.same({}, env.bids)
+    assert.matches("below your gold to keep", v.cardText:GetText())
+  end)
+
+  it("drops a find that is gone and offers the next", function()
+    local env, _, _, v, s = running()
+    env.bidFails, env.bidError = true, 4
+    v.buyButton:Click()
+    table.remove(env.listings[10], 2) -- sold to someone else
+    env.runTimers()
+    env.bidFails = nil
+    assert.equal(0, s.bought)
+    assert.matches("Not bought: Battleforge Shoulderpads already gone", v.logText:GetText())
+    env.runTimers(2)
+    assert.matches("Buy for 14s 50c", v.buyButton:GetText(), "looked up again: the next one")
+  end)
+
+  it("holds checks while the pointer is on the card", function()
+    local env, _, _, v = running()
+    local searches = #env.searches
+    v.cardFrame.mouseOver = true
+    env.runTimers(3)
+    assert.equal(searches, #env.searches)
+    v.cardFrame.mouseOver = false
+    env.runTimers(1)
+    assert.is_true(#env.searches > searches)
+  end)
+
+  it("can't start while Disenchant snipe or Buy orders run, and they can't while it runs", function()
+    local env, w, ns, v = running()
+    assert.is_true(v.running)
+    ns.buyOrders = ns.BuyOrders.new({})
+    ns.buyOrders:add({ name = "Swiftthistle", item = 2452, max = 550, n = 200, budget = 100000 })
+    assert.matches("Stop Item snipe first", w.buyOrdersView:cantStart())
+    v:stop()
+    w.buyOrdersView.running = true
+    v.startButton:Click()
+    assert.is_falsy(v.running)
+    assert.matches("Stop Buy orders first", v.status:GetText())
+    assert.is_truthy(env)
+  end)
+
+  it("stops when the auction house closes", function()
+    local env, _, _, v = running()
+    env.fire("AUCTION_HOUSE_CLOSED")
+    assert.is_false(v.running)
+    assert.matches("auction house closed", v.status:GetText())
+  end)
+
+  it("won't buy a find that only just took the card", function()
+    local env, _, _, v, s = running()
+    env.listings[10][#env.listings[10] + 1] = { auctionID = 3, buyoutAmount = 900, minBid = 800, timeLeft = 3,
+      owners = { "New" } }
+    env.runTimers(1) -- a check turns up the cheaper find
+    assert.equal(3, v:card().auctionID)
+    v.buyButton:Click()
+    assert.same({}, env.bids, "the card changed just now")
+    env.runTimers(2)
+    v.buyButton:Click()
+    env.runTimers()
+    assert.same({ auctionID = 3, amount = 900 }, env.bids[1])
+    assert.equal(1, s.bought)
+  end)
+
+  it("keeps a snipe out of buying after no answer, and books a late answer", function()
+    local env, _, ns, v, s = running()
+    local place = env.C_AuctionHouse.PlaceBid
+    env.C_AuctionHouse.PlaceBid = function(id, amount) env.bids[#env.bids + 1] = { auctionID = id, amount = amount } end
+    v.buyButton:Click()
+    env.runTimers(5)
+    assert.equal(0, s.bought)
+    assert.matches("No answer from the auction house", v.logText:GetText())
+    assert.is_nil(v:card(), "the snipe waits for the answer")
+    env.C_AuctionHouse.PlaceBid = place
+    env.fire("AUCTION_HOUSE_PURCHASE_COMPLETED", 5)
+    assert.equal(1, s.bought, "the late answer is booked")
+    env.runTimers(2)
+    assert.is_truthy(v:card(), "and the snipe buys again")
+    assert.is_truthy(ns)
+  end)
+
+  it("looks a find up again when a browse came after its lookup, then buys it", function()
+    local env, _, _, v, s = running()
+    -- Another addon's browse since the lookup (SnipeAPI counts them through a hook on SendBrowseQuery).
+    local api = v:api()
+    api.browses = api.browses + 1
+    local bids = #env.bids
+    v.buyButton:Click()
+    assert.equal(bids, #env.bids, "not bought yet: read again first")
+    env.runTimers()
+    assert.matches("Ready: buy it now", v.cardText:GetText())
+    v.buyButton:Click()
+    env.runTimers()
+    assert.equal(1, s.bought)
+  end)
+
+  it("drops the card when its snipe is unticked", function()
+    local env, _, _, v = running()
+    v:setOn(1, false)
+    assert.is_nil(v:card())
+    v.buyButton:Click()
+    env.runTimers()
+    assert.same({}, env.bids)
+  end)
+end)

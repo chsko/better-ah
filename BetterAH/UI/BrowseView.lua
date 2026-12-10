@@ -79,7 +79,7 @@ function BrowseView:build(f, x, y, width, height)
   -- On the box itself, so its border art can't draw over the hint.
   local hint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   hint:SetPoint("LEFT", search, "LEFT", 2, 0)
-  hint:SetText("Item name, or shift-click an item")
+  hint:SetText("Item name or ID, or shift-click an item")
   self.searchHint = hint
 
   -- The level range sits on the filter row (#213): after the Rarity button, or under the search box
@@ -427,6 +427,23 @@ function BrowseView:search(keepMenu)
     self.message = "Disenchant sniping is checking the auction house. Try again in a moment."
     return self:render()
   end
+  -- An item ID typed or pasted (as a link holding item=<id>) searches by the item's name (#450), so an
+  -- item nobody lists and you have no link for can still be sniped.
+  local typedID = BrowseView.typedID(typed.text)
+  if typedID then
+    local named = self:itemByID(typedID)
+    if named == false then
+      self.message = "No item has ID " .. typedID .. "."
+      return self:render()
+    elseif not named then
+      self.message = "Getting item " .. typedID .. "'s details. Search again in a moment."
+      return self:render()
+    end
+    self.searchBox:SetText(named.name)
+    typed.text = named.name
+    self.linked = named
+    query = ns.Browse.query(typed)
+  end
   -- What the history keeps is what was searched, not what the bar says when the answer comes.
   local category, filters
   if self.filterBar then category, filters = self.filterBar:history() end
@@ -463,6 +480,35 @@ function BrowseView:search(keepMenu)
   end)
 end
 
+-- The item ID in a search text: a bare number, or a pasted link holding "item=<id>" (#450). Else nil.
+function BrowseView.typedID(text)
+  text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local id = tonumber(text:match("^#?(%d+)$") or text:match("[?&/]item=(%d+)") or "")
+  if id and id >= 1 and id < 2 ^ 31 then return id end
+  return nil
+end
+
+-- { itemID, suffix = 0, name } for an item ID, nil while the client loads it (asked for here), or false when
+-- no item has that ID.
+function BrowseView:itemByID(id)
+  local api, ah = self:api(), self.env.C_AuctionHouse
+  local ok, key = false, nil
+  if ah and ah.MakeItemKey then ok, key = pcall(ah.MakeItemKey, id) end
+  local info = ok and type(key) == "table" and api and api:info(key) or nil
+  if info and info.name then return { itemID = id, suffix = 0, name = info.name } end
+  -- No such item at all (a typo, or an ID from another game version): GetItemInfoInstant answers without
+  -- the cache.
+  local items = self.env.C_Item
+  local instant = items and items.GetItemInfoInstant
+  if type(instant) == "function" then
+    local found, got = pcall(instant, id)
+    if found and got == nil then return false end
+  end
+  local load = self.env.C_Item and self.env.C_Item.RequestLoadItemDataByID
+  if type(load) == "function" then pcall(load, id) end
+  return nil
+end
+
 -- The item a search that found nothing was for (#448): the item shift-clicked into the search box, or the
 -- one whose name the scans know. { itemID, suffix, name, known = false when the name isn't known }, or nil
 -- for a blank search.
@@ -471,6 +517,7 @@ function BrowseView:unlistedItem(text)
   if text == "" then return nil end
   local linked = self.linked
   if linked and linked.name:lower() == text:lower() then
+    if linked.itemID then return { itemID = linked.itemID, suffix = linked.suffix or 0, name = linked.name } end
     local id, suffix, name = ns.ItemSnipes.fromLink(linked.link)
     if id then return { itemID = id, suffix = suffix, name = name or linked.name } end
   end
@@ -675,8 +722,8 @@ function BrowseView:render()
         or "Nothing listed matches this search right now. Snipe the item to be offered it when someone "
         .. "lists it.")
     else
-      self.unlistedText:SetText("Nothing listed matches this search right now. To snipe the item, shift-click "
-        .. "it into the search box.")
+      self.unlistedText:SetText("Nothing listed matches this search right now. To snipe the item, search its "
+        .. "item ID, or shift-click it into the search box.")
     end
   end
   if self.filterBar then self.filterBar:render() end

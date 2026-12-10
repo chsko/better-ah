@@ -5568,7 +5568,7 @@ describe("Browse layout, tidied (#213)", function()
   it("puts Search beside the box and the level range on the filter row, after Rarity", function()
     local _, _, _, view, bar = browse()
     assert.same({ "TOPRIGHT", view.panel, "TOPRIGHT", -4, -1 }, { unpack(view.searchButton.point, 1, 5) })
-    assert.equal("Item name, or shift-click an item", view.searchHint:GetText())
+    assert.equal("Item name or ID, or shift-click an item", view.searchHint:GetText())
     assert.equal(bar.rarityButton, view.levelLabel.point[2], "Level follows Rarity")
     assert.equal(bar.categoryButton, bar.rarityButton.point[2])
     assert.equal(view.maxLevel, bar.usableCheck.point[2], "the check boxes follow the level range")
@@ -7627,6 +7627,48 @@ describe("Item snipe for items nobody lists (#448)", function()
     assert.equal("12s", v.form.inputs.max:GetText(), "the draft stays")
     assert.matches("Save or cancel this snipe first", v.form.hint:GetText())
     assert.equal(1, #ns.itemSnipes:list())
+  end)
+
+  it("searches a typed item ID by its name and offers to snipe it (#450)", function()
+    local env, w, ns, view = setupEmpty()
+    env.itemNames[279271] = "Felblood Soul Bag"
+    env.listings[279271] = { item = true }
+    searchFor(env, view, "279271")
+    assert.equal("Felblood Soul Bag", view.searchBox:GetText())
+    assert.equal("Felblood Soul Bag", env.browses[#env.browses].searchString)
+    assert.equal("Snipe Felblood Soul Bag", view.unlistedButton:GetText())
+    view.unlistedButton:Click()
+    w.itemSnipeView.form.modeBoxes.any:Click()
+    w.itemSnipeView.form.saveButton:Click()
+    assert.same({ itemID = 279271, itemLevel = 0, itemSuffix = 0 }, ns.itemSnipes:list()[1].key)
+  end)
+
+  it("takes the ID from a pasted link and waits while the client loads it (#450)", function()
+    local env, _, _, view = setupEmpty()
+    env.itemNames[279271] = "Felblood Soul Bag"
+    env.listings[279271] = { item = true }
+    env.uncached[279271] = true
+    local before = #env.browses
+    searchFor(env, view, "https://www.wowhead.com/classic/item=279271/felblood-soul-bag")
+    assert.equal(before, #env.browses, "no search yet")
+    assert.matches("Search again in a moment", view.status:GetText() .. (view.message or ""))
+    searchFor(env, view, "279271")
+    assert.equal("Snipe Felblood Soul Bag", view.unlistedButton:GetText())
+  end)
+
+  it("says when no item has the typed ID (#450)", function()
+    local env, _, _, view = setupEmpty()
+    env.C_Item.GetItemInfoInstant = function(id) if id == 40 then return 40 end end
+    local before = #env.browses
+    searchFor(env, view, "999999")
+    assert.equal(before, #env.browses)
+    assert.matches("No item has ID 999999", view.status:GetText())
+  end)
+
+  it("reads item IDs only from a number or item=<id>", function()
+    local _, w = setupEmpty()
+    local id = w.browseView.typedID
+    assert.same({ 5, 5, 7, nil, nil }, { id(" 5 "), id("#5"), id("x.com/?item=7"), id("Runed Ring 2"), id("") })
   end)
 
   it("the runner finds a level-33 listing for a level-0 snipe", function()

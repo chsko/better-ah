@@ -143,6 +143,21 @@ function BrowseView:build(f, x, y, width, height)
   emptyHint:SetText(BrowseView.EMPTY_HINT)
   self.emptyTitle, self.emptyHint = emptyTitle, emptyHint
 
+  -- A search that finds nothing listed offers to snipe the item (#448): scarce items are what you snipe.
+  local unlisted = env.CreateFrame("Button", nil, list, "UIPanelButtonTemplate")
+  unlisted:SetSize(260, 22)
+  unlisted:SetPoint("CENTER", list, "CENTER", 0, -20)
+  unlisted:SetScript("OnClick", function() self:snipeUnlisted() end)
+  ns.Window.tooltip(env, unlisted, "Snipe", "Watch this item in Item snipe, so you are offered it when someone "
+    .. "lists it. Herbs, mats and other stackables get a Buy order instead.")
+  unlisted:Hide()
+  self.unlistedButton = unlisted
+  local unlistedText = list:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  unlistedText:SetPoint("BOTTOM", unlisted, "TOP", 0, 8)
+  unlistedText:SetWidth(360)
+  unlistedText:Hide()
+  self.unlistedText = unlistedText
+
   local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 4, 4)
   status:SetWidth(width - 8)
@@ -369,6 +384,8 @@ function BrowseView:insertLink(link)
   local name = ns.Browse.searchText(link)
   if name == "" then return end
   box:SetText(name)
+  -- Kept so a search that finds nothing listed can still snipe this exact item (#448).
+  self.linked = { link = link, name = name }
   self:search()
 end
 
@@ -396,6 +413,7 @@ function BrowseView:search(keepMenu)
     filters, note = self.filterBar:input()
     typed.category, typed.path, typed.chips = filters.category, filters.path, filters.chips
   end
+  self.unlisted = nil
   local query, why = ns.Browse.query(typed)
   if not query then
     self.message = why
@@ -434,6 +452,7 @@ function BrowseView:search(keepMenu)
       self.results, self.message = job, nil
       self.selected, self.offset = nil, 0
       self:rebuild()
+      self.unlisted = #job.rows == 0 and self:unlistedItem(query.searchString) or nil
     end
     self:render()
     local after = self.searchAfter
@@ -442,6 +461,48 @@ function BrowseView:search(keepMenu)
       self:search(after.keepMenu)
     end
   end)
+end
+
+-- The item a search that found nothing was for (#448): the item shift-clicked into the search box, or the
+-- one whose name the scans know. { itemID, suffix, name, known = false when the name isn't known }, or nil
+-- for a blank search.
+function BrowseView:unlistedItem(text)
+  text = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if text == "" then return nil end
+  local linked = self.linked
+  if linked and linked.name:lower() == text:lower() then
+    local id, suffix, name = ns.ItemSnipes.fromLink(linked.link)
+    if id then return { itemID = id, suffix = suffix, name = name or linked.name } end
+  end
+  local orders = self.window.buyOrdersView
+  local id, name
+  if orders and orders.findItem then id, name = orders:findItem(text:lower()) end
+  if id then return { itemID = id, suffix = 0, name = name } end
+  return { name = text, known = false }
+end
+
+-- Snipes the item a search found nothing listed for: the Snipe form in Item snipe, or a Buy order for a
+-- stackable item.
+function BrowseView:snipeUnlisted()
+  local it = self.unlisted
+  local view = self.window.itemSnipeView
+  if not (it and it.itemID and view) then return end
+  local api, ah = self:api(), self.env.C_AuctionHouse
+  local key = { itemID = it.itemID, itemLevel = 0, itemSuffix = it.suffix or 0 }
+  local made = ah and ah.MakeItemKey and select(2, pcall(ah.MakeItemKey, it.itemID))
+  local info = api and type(made) == "table" and api:info(made) or nil
+  if not info then
+    -- Not in the client's cache yet: whether it stacks decides snipe or Buy order, so ask for it first.
+    local load = self.env.C_Item and self.env.C_Item.RequestLoadItemDataByID
+    if type(load) == "function" then pcall(load, it.itemID) end
+    it.waiting = true
+    return self:render()
+  end
+  it.waiting = nil
+  if info.isCommodity then return ns.ItemSnipeView.toBuyOrder(self.window, info.name or it.name) end
+  local prices, market = self.addon.prices, self.window.market and self.window:market()
+  local value = prices and market and prices.marketValue and prices:marketValue(market, "i:" .. it.itemID, self:now())
+  view:openForm({ key = key, name = it.name, quality = info.quality, value = value })
 end
 
 -- Saves a search that ran in the search history (a blank one is not kept).
@@ -603,6 +664,21 @@ function BrowseView:render()
   local empty = not (self.results or self.searching or self.message)
   self.emptyTitle:SetShown(empty)
   self.emptyHint:SetShown(empty)
+  local unlisted = not (self.searching or self.message) and self.results and #self.results.rows == 0
+    and self.unlisted or nil
+  self.unlistedButton:SetShown(unlisted ~= nil and unlisted.itemID ~= nil)
+  self.unlistedText:SetShown(unlisted ~= nil)
+  if unlisted then
+    if unlisted.itemID then
+      self.unlistedButton:SetText("Snipe " .. unlisted.name)
+      self.unlistedText:SetText(unlisted.waiting and "Getting this item's details. Press Snipe again in a moment."
+        or "Nothing listed matches this search right now. Snipe the item to be offered it when someone "
+        .. "lists it.")
+    else
+      self.unlistedText:SetText("Nothing listed matches this search right now. To snipe the item, shift-click "
+        .. "it into the search box.")
+    end
+  end
   if self.filterBar then self.filterBar:render() end
   self:renderHint()
   self:renderHeaders()

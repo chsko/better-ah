@@ -7477,6 +7477,174 @@ describe("Item snipe (#443)", function()
   end)
 end)
 
+describe("Item snipe for items nobody lists (#448)", function()
+  local function setupEmpty()
+    local env, w, ns = setup()
+    env.now = 1765400000
+    ns.itemSnipes = ns.ItemSnipes.new({})
+    ns.prices:recordScan(w:market() or "/1/Horde", env.now - 240, {
+      { item = "i:40", name = "Runed Ring", count = 1, buyout = 50000 },
+      { item = "i:20", name = "Strange Dust", count = 5, buyout = 500 },
+    })
+    env.openAuctionHouse()
+    w:select("browse")
+    env.guid = "Player-1"
+    env.itemNames = { [40] = "Runed Ring", [20] = "Strange Dust", [41] = "Bandit Cinch" }
+    env.listings[40] = { item = true }
+    env.listings[41] = { item = true }
+    env.browseResults = {}
+    return env, w, ns, w.browseView
+  end
+  local function searchFor(env, view, text)
+    view.searchBox:SetText(text)
+    view.searchButton:Click()
+    env.runTimers()
+  end
+
+  it("offers to snipe a shift-clicked item nobody lists, and opens the form in Item snipe", function()
+    local env, w, ns, view = setupEmpty()
+    view.searchBox:SetFocus()
+    view:insertLink("|cff1eff00|Hitem:41::::::596:::20:::::|h[Bandit Cinch]|h|r")
+    env.runTimers()
+    assert.is_true(view.unlistedButton:IsShown())
+    assert.equal("Snipe Bandit Cinch", view.unlistedButton:GetText())
+    assert.matches("Nothing listed matches", view.unlistedText:GetText())
+    view.unlistedButton:Click()
+    assert.equal("itemsnipe", w.model.view)
+    local form = w.itemSnipeView.form
+    assert.is_true(form.box:IsShown())
+    assert.equal("Snipe this item", w.detailTitle:GetText())
+    form.modeBoxes.any:Click()
+    form.saveButton:Click()
+    local s = ns.itemSnipes:list()[1]
+    assert.same({ "Bandit Cinch", { itemID = 41, itemLevel = 0, itemSuffix = 596 }, "any" },
+      { s.name, s.key, s.mode })
+  end)
+
+  it("offers a scanned item by name, at 80% of its market value", function()
+    local env, w, ns, view = setupEmpty()
+    searchFor(env, view, "runed ring")
+    assert.equal("Snipe Runed Ring", view.unlistedButton:GetText())
+    view.unlistedButton:Click()
+    local form = w.itemSnipeView.form
+    local value = ns.prices:marketValue(w:market(), "i:40", env.now)
+    assert.equal(ns.Money.format(ns.ItemSnipes.defaultMax(value)), form.inputs.max:GetText())
+    form.saveButton:Click()
+    assert.same({ itemID = 40, itemLevel = 0, itemSuffix = 0 }, ns.itemSnipes:list()[1].key)
+  end)
+
+  it("says to shift-click an item whose name it doesn't know", function()
+    local env, _, _, view = setupEmpty()
+    searchFor(env, view, "Thunderfury")
+    assert.is_false(view.unlistedButton:IsShown())
+    assert.is_true(view.unlistedText:IsShown())
+    assert.matches("shift%-click", view.unlistedText:GetText())
+  end)
+
+  it("hides the offer when the search finds something", function()
+    local env, _, _, view = setupEmpty()
+    searchFor(env, view, "runed ring")
+    assert.is_true(view.unlistedButton:IsShown())
+    env.browseResults = { { itemKey = { itemID = 40, itemLevel = 30 }, totalQuantity = 1, minPrice = 40000 } }
+    searchFor(env, view, "runed ring")
+    assert.is_false(view.unlistedButton:IsShown())
+    assert.is_false(view.unlistedText:IsShown())
+  end)
+
+  it("makes a Buy order for a stackable item instead", function()
+    local env, w, ns, view = setupEmpty()
+    searchFor(env, view, "strange dust")
+    view.unlistedButton:Click()
+    assert.equal("orders", w.model.view)
+    assert.equal("Strange Dust", w.buyOrdersView.inputs.name:GetText())
+    assert.same({}, ns.itemSnipes:list())
+  end)
+
+  it("asks to press again while the client loads the item", function()
+    local env, w, ns, view = setupEmpty()
+    searchFor(env, view, "runed ring")
+    env.uncached[40] = true
+    view.unlistedButton:Click()
+    assert.equal("browse", w.model.view)
+    assert.matches("Press Snipe again", view.unlistedText:GetText())
+    env.runTimers()
+    view.unlistedButton:Click()
+    assert.equal("itemsnipe", w.model.view)
+    assert.same({}, ns.itemSnipes:list())
+  end)
+
+  it("a level-0 snipe catches the listing at any level, and Snipe on it later edits the same snipe", function()
+    local env, w, ns, view = setupEmpty()
+    searchFor(env, view, "runed ring")
+    view.unlistedButton:Click()
+    w.itemSnipeView.form.saveButton:Click()
+    assert.equal(1, #ns.itemSnipes:list())
+    assert.is_truthy(ns.itemSnipes:forKey({ itemID = 40, itemLevel = 33, itemSuffix = 0 }))
+    w:select("browse")
+    env.browseResults = { { itemKey = { itemID = 40, itemLevel = 33 }, totalQuantity = 1, minPrice = 40000 } }
+    env.listings[40] = { item = true, { auctionID = 9, buyoutAmount = 40000, minBid = 30000, timeLeft = 2 } }
+    searchFor(env, view, "runed ring")
+    view.rows[1].button:Click()
+    env.runTimers()
+    view.item.snipeButton:Click()
+    assert.equal("Edit snipe", w.detailTitle:GetText())
+  end)
+
+  it("edits a snipe made at the item's level instead of adding a second", function()
+    local env, w, ns, view = setupEmpty()
+    ns.itemSnipes:add({ name = "Runed Ring", key = { itemID = 40, itemLevel = 33 }, mode = "fixed", max = 30000 })
+    searchFor(env, view, "runed ring")
+    view.unlistedButton:Click()
+    assert.equal("Edit snipe", w.detailTitle:GetText())
+    w.itemSnipeView.form.saveButton:Click()
+    assert.equal(1, #ns.itemSnipes:list())
+  end)
+
+  it("drops the offer when a later search can't run", function()
+    local env, _, _, view = setupEmpty()
+    searchFor(env, view, "runed ring")
+    assert.is_true(view.unlistedButton:IsShown())
+    env.CloseAuctionHouse()
+    view.searchBox:SetText("thunderfury")
+    view:search()
+    assert.is_false(view.unlistedButton:IsShown())
+    assert.is_false(view.unlistedText:IsShown())
+  end)
+
+  it("keeps another snipe's open edit and says so", function()
+    local env, w, ns, view = setupEmpty()
+    ns.itemSnipes:add({ name = "Bandit Cinch", key = { itemID = 41, itemLevel = 25, itemSuffix = 596 },
+      mode = "fixed", max = 900 })
+    w:select("itemsnipe")
+    local v = w.itemSnipeView
+    v.rows[1].button:Click()
+    v.editButton:Click()
+    v.form.inputs.max:SetText("12s")
+    w:select("browse")
+    searchFor(env, view, "runed ring")
+    view.unlistedButton:Click()
+    assert.equal("itemsnipe", w.model.view)
+    assert.equal("12s", v.form.inputs.max:GetText(), "the draft stays")
+    assert.matches("Save or cancel this snipe first", v.form.hint:GetText())
+    assert.equal(1, #ns.itemSnipes:list())
+  end)
+
+  it("the runner finds a level-33 listing for a level-0 snipe", function()
+    local env, w, ns = setupEmpty()
+    ns.itemSnipes:add({ name = "Runed Ring", key = { itemID = 40, itemLevel = 0 }, mode = "any" })
+    env.listings[40] = { item = true, { auctionID = 9, buyoutAmount = 40000, minBid = 30000, timeLeft = 2,
+      owners = { "Mirelle" } } }
+    env.listings[40].level = 33
+    w:select("itemsnipe")
+    local v = w.itemSnipeView
+    v.startButton:Click()
+    env.runTimers(2)
+    local find = v:card()
+    assert.is_truthy(find, "offered on the Next buy card")
+    assert.equal(9, find.auctionID)
+  end)
+end)
+
 describe("Item snipe running (#444)", function()
   local function running(opts)
     opts = opts or {}

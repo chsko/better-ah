@@ -5,6 +5,7 @@
 
 pub mod alerts;
 pub mod backfill;
+pub mod catalog;
 pub mod export;
 pub mod history;
 pub mod infer;

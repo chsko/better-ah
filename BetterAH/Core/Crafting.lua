@@ -172,8 +172,8 @@ function Crafting.row(recipe, priceOf, productOf)
 end
 
 -- The view's list (#426): rows ({ recipe fields, char, profession, profit, missing, ... }) kept by
--- f = { profession, char, profitable = true, search = text } (nil fields keep everything), sorted by profit
--- per craft, highest first; rows without a profit last, by name.
+-- f = { profession, char, profitable = true, learned = true, search = text } (nil fields keep everything),
+-- sorted by profit per craft, highest first; rows without a profit last, by name.
 function Crafting.filter(rows, f)
   f = f or {}
   local search = type(f.search) == "string" and f.search:lower():gsub("^%s+", ""):gsub("%s+$", "") or ""
@@ -181,6 +181,7 @@ function Crafting.filter(rows, f)
   for _, r in ipairs(rows or {}) do
     local keep = (not f.profession or r.profession == f.profession) and (not f.char or r.char == f.char)
       and (not f.profitable or (r.profit ~= nil and r.profit > 0))
+      and (not f.learned or r.learned ~= false)
       and (search == "" or r.name:lower():find(search, 1, true) ~= nil)
     if keep then out[#out + 1] = r end
   end

@@ -162,13 +162,13 @@ function CraftingView:build(f, x, y, width, height)
 
   local filters = self.filters
   self.drops = {}
-  local prof = ns.Dropdown.radio(env, panel, { width = 130, title = "Profession",
+  local prof = ns.Dropdown.radio(env, panel, { width = 116, title = "Profession",
     tip = "Show one profession's recipes.", empty = "All professions",
     options = function() return self:options("profession", "All professions") end,
     get = function() return filters.profession or false end,
     set = function(v) filters.profession = v or nil; self.offset = 0; self:render() end })
   prof:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
-  local char = ns.Dropdown.radio(env, panel, { width = 130, title = "Character",
+  local char = ns.Dropdown.radio(env, panel, { width = 116, title = "Character",
     tip = "Show one character's recipes.", empty = "All characters",
     options = function() return self:options("char", "All characters") end,
     get = function() return filters.char or false end,
@@ -176,22 +176,32 @@ function CraftingView:build(f, x, y, width, height)
   char:SetPoint("LEFT", prof, "RIGHT", 6, 0)
   self.drops = { prof, char }
 
-  local profitable = env.CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-  profitable:SetSize(22, 22)
-  profitable:SetPoint("LEFT", char, "RIGHT", 6, 0)
-  profitable:SetScript("OnClick", function(b)
-    filters.profitable = b:GetChecked() and true or false
-    self.offset = 0
-    self:render()
-  end)
-  ns.Window.tooltip(env, profitable, "Profitable only", "Hide recipes that lose money or have no price.")
-  local label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  label:SetPoint("LEFT", profitable, "RIGHT", 0, 0)
-  label:SetText("Profitable only")
+  -- Two filter boxes with short labels, so the row stays one line beside the search box.
+  local function box(field, text, anchor, gap, title, tip)
+    local b = env.CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    b:SetSize(22, 22)
+    b:SetPoint("LEFT", anchor, "RIGHT", gap, 0)
+    b:SetScript("OnClick", function(cb)
+      filters[field] = cb:GetChecked() and true or false
+      self.offset = 0
+      self:render()
+    end)
+    ns.Window.tooltip(env, b, title, tip)
+    local label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetPoint("LEFT", b, "RIGHT", 0, 0)
+    label:SetText(text)
+    return b, label
+  end
+  local profitable, label = box("profitable", "Profitable", char, 4, "Profitable only",
+    "Hide recipes that lose money or have no price.")
   self.profitableBox = profitable
+  local learnedLabel
+  self.learnedBox, learnedLabel = box("learned", "Learned", label, 4, "Learned only",
+    "Hide recipes the character hasn't learned yet.")
+  self.filterLabels = { label, learnedLabel }
 
   local search = env.CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
-  search:SetSize(100, 20)
+  search:SetSize(88, 20)
   search:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -1)
   search:SetAutoFocus(false)
   search:SetScript("OnTextChanged", function(e)
@@ -203,6 +213,7 @@ function CraftingView:build(f, x, y, width, height)
   search:SetScript("OnEnterPressed", function(e) e:ClearFocus() end)
   ns.Window.tooltip(env, search, "Search", "Show recipes whose name has this text.")
   self.searchBox = search
+  self:layoutFilters(width)
 
   local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -28)
@@ -235,6 +246,10 @@ function CraftingView:build(f, x, y, width, height)
     for _, cell in ipairs(self.rows[r]) do
       if cell.SetWordWrap then cell:SetWordWrap(false) end
     end
+    -- The crafted item's own tooltip over its row (#433), as in Browse.
+    local index = r
+    self.rows[r].button:SetScript("OnEnter", function(b) self:showTooltip(b, index) end)
+    self.rows[r].button:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
   end
 
   local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -370,8 +385,26 @@ function CraftingView:options(field, all)
   return out
 end
 
+-- Fits the filter row to a list width (the detail pane can be dragged wider): the drop-downs narrow first,
+-- then the search box takes what is left, so nothing overlaps.
+CraftingView.DROP_WIDE, CraftingView.DROP_NARROW = 116, 90
+CraftingView.SEARCH_MAX, CraftingView.SEARCH_MIN = 110, 50
+function CraftingView:layoutFilters(listWidth)
+  local labels = 0
+  for _, l in ipairs(self.filterLabels or {}) do
+    labels = labels + (l.GetStringWidth and l:GetStringWidth() or 0)
+  end
+  if labels <= 0 then labels = 84 end -- "Profitable" and "Learned" in GameFontHighlightSmall
+  local boxes = 2 * (4 + 22) + labels
+  local function room(drop) return listWidth - 24 - (2 * drop + 6 + boxes) - 8 end
+  local drop = room(CraftingView.DROP_WIDE) >= 70 and CraftingView.DROP_WIDE or CraftingView.DROP_NARROW
+  for _, d in ipairs(self.drops or {}) do d:SetWidth(drop) end
+  self.searchBox:SetWidth(math.max(CraftingView.SEARCH_MIN, math.min(CraftingView.SEARCH_MAX, room(drop))))
+end
+
 function CraftingView:layoutPanes(listWidth)
   self.width = listWidth
+  self:layoutFilters(listWidth)
   self.panel:SetWidth(listWidth)
   self.list:SetWidth(listWidth)
   ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(CraftingView.COLUMNS, listWidth, true, 1),
@@ -388,6 +421,7 @@ function CraftingView:show()
 end
 
 function CraftingView:hide()
+  if self.env.GameTooltip then self.env.GameTooltip:Hide() end
   if self.buyBox then self.buyBox:Hide() end
   if self.craftsBox then self.craftsBox:ClearFocus() end
   local api = self.addon.postingAPI
@@ -460,6 +494,15 @@ function CraftingView:checkPrices(maxAge)
   self:render()
 end
 
+function CraftingView:showTooltip(button, index)
+  local row = self.shown and self.shown[index + self.offset]
+  local tip = self.env.GameTooltip
+  if not (row and tip) then return end
+  tip:SetOwner(button, "ANCHOR_RIGHT")
+  tip:SetHyperlink("item:" .. row.item)
+  tip:Show()
+end
+
 function CraftingView:scroll(by)
   self.offset = math.max(0, self.offset + by)
   self:render()
@@ -486,6 +529,7 @@ function CraftingView:render()
   local list = ns.Crafting.filter(all, self.filters)
   self.shown = list
   self.profitableBox:SetChecked(self.filters.profitable == true)
+  self.learnedBox:SetChecked(self.filters.learned == true)
   for _, d in ipairs(self.drops) do d.refresh() end
   local visible = CraftingView.ROWS
   self.offset = math.max(0, math.min(self.offset, math.max(0, #list - visible)))
@@ -531,6 +575,16 @@ function CraftingView:render()
   self.empty:SetShown(#list == 0)
   self.empty:SetText(#all == 0 and "No recipes yet.\nOpen a profession window on each character to add its recipes."
     or "No recipe matches these filters.")
+  -- A row's tooltip follows what the row now shows (scrolled, filtered).
+  local tip = self.env.GameTooltip
+  if tip and tip.IsOwned then
+    for r = 1, visible do
+      local b = self.rows[r].button
+      if tip:IsOwned(b) then
+        if b:IsShown() then self:showTooltip(b, r) else tip:Hide() end
+      end
+    end
+  end
   if self.window.model.view == "crafting" then self:renderDetail(selected) end
 end
 

@@ -217,7 +217,7 @@ fn write_codes(out: &mut String, codes: &[u32]) {
     let _ = writeln!(out, "{}", line.trim_end());
 }
 
-fn lua_string(s: &str) -> String {
+pub fn lua_string(s: &str) -> String {
     let mut o = String::from("\"");
     for ch in s.chars() {
         match ch {

@@ -12,6 +12,8 @@ SellTimes.lua
 PriceHistory.lua
 # Snipe times data, downloaded by better-ah-companion sync (#414). Gitignored; may be missing.
 SnipeTimes.lua
+# Item names data, downloaded by better-ah-companion sync (#453). Gitignored; may be missing.
+ItemNames.lua
 Core/DebugLog.lua
 Core/Money.lua
 Core/Time.lua

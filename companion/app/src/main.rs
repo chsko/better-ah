@@ -41,6 +41,10 @@ const BACKFILL_UNTIL: Duration = Duration::from_secs(9 * 60);
 /// Forever AH asks for about one request a second.
 const BACKFILL_PACE: Duration = Duration::from_millis(1100);
 const FOREVER_AH: &str = "https://forever-ah.com";
+/// Longest time a run spends crawling the item name list (#453).
+const CATALOG_TIME: Duration = Duration::from_secs(3 * 60);
+/// The crawl also stops this long after the run started, leaving time to save.
+const CATALOG_UNTIL: Duration = Duration::from_secs(12 * 60);
 
 type Res<T> = Result<T, String>;
 
@@ -200,10 +204,22 @@ impl Collect {
         if applied != Applied::Repeated {
             self.lookup_names(&api, &mut stats, started);
         }
+        let catalog_path = self.cache.join("catalog.json.gz");
+        let mut catalog = match read_gz_json::<bah_core::catalog::Catalog>(&catalog_path) {
+            Ok(Some(c)) if c.version == bah_core::catalog::VERSION => c,
+            Ok(_) => bah_core::catalog::Catalog::new(),
+            // A bad cache file only costs a fresh crawl.
+            Err(e) => {
+                println!("item names: starting over ({e})");
+                bah_core::catalog::Catalog::new()
+            }
+        };
+        crawl_catalog(&api, &mut catalog, now, started);
 
         fs::create_dir_all(&self.cache).map_err(|e| format!("cache dir: {e}"))?;
         fs::create_dir_all(&self.out).map_err(|e| format!("out dir: {e}"))?;
         write_gz_json(&state_path, &stats)?;
+        write_gz_json(&catalog_path, &catalog)?;
         if applied != Applied::Repeated {
             write_gz_json(&prev_path, &next)?;
         }
@@ -245,6 +261,11 @@ impl Collect {
             history.len(),
             snipe.len()
         );
+        let all_names = catalog.merged(&NAME_NAMESPACES, &stats.names);
+        let item_names = bah_core::catalog::lua_data(&all_names, now);
+        fs::write(self.out.join("ItemNames.lua"), &item_names)
+            .map_err(|e| format!("ItemNames.lua: {e}"))?;
+        println!("item names={} bytes={}", all_names.len(), item_names.len());
         fs::write(self.out.join("index.html"), INDEX_HTML).map_err(|e| format!("index: {e}"))?;
         fs::write(self.out.join(".nojekyll"), "").map_err(|e| format!(".nojekyll: {e}"))?;
         println!(
@@ -395,6 +416,59 @@ impl Collect {
             "names looked up={done} still unnamed={} undetailed={}",
             stats.unnamed().len(),
             stats.undetailed().len()
+        );
+    }
+}
+
+/// Crawls Blizzard's item search for every item name (#453), a few pages per run in each
+/// static namespace, Forever's first. A failed page stops the crawl until the next run.
+fn crawl_catalog(
+    api: &Api,
+    catalog: &mut bah_core::catalog::Catalog,
+    now: i64,
+    run_started: std::time::Instant,
+) {
+    let started = std::time::Instant::now();
+    for ns in NAME_NAMESPACES {
+        let mut pages = 0;
+        let mut items = 0;
+        while let Some(from) = catalog.next_page(ns, now) {
+            if started.elapsed() > CATALOG_TIME || run_started.elapsed() > CATALOG_UNTIL {
+                println!("item names {ns}: time is up at id {from}");
+                break;
+            }
+            let path = bah_core::catalog::search_path(from);
+            // A failed page ends this namespace's crawl for the run; the next namespace still
+            // runs (Classic Era's list covers shared IDs if Forever's search is missing, #452).
+            let page = match api.get(&path, &format!("{ns}-{}", api.region)) {
+                Ok(resp) => match resp.into_json::<Value>() {
+                    Ok(v) => bah_core::catalog::parse_page(&v),
+                    Err(e) => {
+                        println!("item names {ns}: page at id {from} unreadable: {e}");
+                        break;
+                    }
+                },
+                Err(e) if matches!(*e, ureq::Error::Status(429, _)) => {
+                    println!("item names {ns}: page at id {from}: HTTP 429, stopping");
+                    return;
+                }
+                Err(e) => {
+                    println!("item names {ns}: page at id {from}: {}", status_only(&e));
+                    break;
+                }
+            };
+            if from == 0 && page.names.is_empty() {
+                println!("item names {ns}: the search answered no items");
+            }
+            items += catalog.apply(ns, &page, now);
+            pages += 1;
+        }
+        let c = &catalog.crawls[ns];
+        println!(
+            "item names {ns}: pages={pages} items={items} known={} next={} done={}",
+            c.names.len(),
+            c.next,
+            c.done_at.is_some()
         );
     }
 }

@@ -6394,6 +6394,30 @@ describe("Resizable detail panel (#236)", function()
       end
     end)
 
+    it("keeps every row on one line, with room for gold amounts (#437)", function()
+      local env, w, ns, v = openView()
+      ns.buyOrders:add({ name = "Lesser Nether Essence", item = 11174, max = 457233, n = 20, budget = 9149900 })
+      v:render()
+      assert.equal("45g 72s", v.rows[1][3]:GetText(), "Max each drops copper once there is gold")
+      assert.equal("0c / 914g 99s", v.rows[1][5]:GetText())
+      -- About 6.2 per digit or letter and 2.5 per space in the row font ("0c / 30g 0s" is 57 on the #437 screenshot).
+      local function width(text) local _, spaces = text:gsub(" ", ""); return (#text - spaces) * 6.2 + spaces * 2.5 end
+      local columns = ns.BuyOrdersView.COLUMNS
+      assert.is_true(columns[3][3] >= width("999g 99s"), "Max each")
+      assert.is_true(columns[4][3] >= width("200/200"), "Bought")
+      assert.is_true(columns[5][3] >= width("99g 99s / 999g 99s"), "Spent")
+      assert.is_true(columns[6][3] >= width("999g 99s"), "Cheapest")
+      assert.is_true(columns[7][3] >= width("200 ready"), "Status")
+      for _, cells in ipairs(v.rows) do
+        for i = 1, #columns do
+          assert.is_false(cells[i].wordWrap, "cell " .. i .. " does not wrap")
+        end
+      end
+      drag(env, w.paneDivider, 500, 0)
+      local last = v.rows[1][7]
+      assert.is_true(last.points.LEFT.x + last.width <= 420 - 22, "still fits the narrowest list")
+    end)
+
     it("starts empty, with New order and Start", function()
       local _, w, _, v = openView()
       assert.is_true(w.buyOrdersPanel:IsShown())

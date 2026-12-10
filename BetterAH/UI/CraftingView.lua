@@ -7,19 +7,17 @@ ns = ns or {}
 local CraftingView = {}
 CraftingView.__index = CraftingView
 
+-- Money columns wide enough for "299g 94s 81c" and "-484g 8s 30c" on one line (the in-game screenshot on
+-- #426 had them wrapping); the profession is left to the filter and the detail pane.
 CraftingView.COLUMNS = {
-  { "Recipe", 4, 176, "LEFT" }, { "Crafter", 184, 70, "LEFT" }, { "", 258, 34, "LEFT" }, { "Cost", 296, 66 },
-  { "Sells for", 366, 76 }, { "Profit", 446, 72 },
+  { "Recipe", 4, 160, "LEFT" }, { "Crafter", 168, 52, "LEFT" }, { "Cost", 224, 88 }, { "Sells for", 316, 104 },
+  { "Profit", 424, 92 },
 }
 -- The filter row and the status line above the list; the column headings sit 32 below.
 CraftingView.TOP_ROWS = 30
 CraftingView.ROWS = 19
 CraftingView.REFRESH_WIDTH = 80
-CraftingView.FOOTER = "Cost and Sells for use the cheapest listing now. Sells for is after the 5% AH cut."
--- Short profession names for the narrow column.
-CraftingView.SHORT = { Enchanting = "Ench", Leatherworking = "LW", Blacksmithing = "BS", Tailoring = "Tail",
-  Alchemy = "Alch", Engineering = "Eng", Cooking = "Cook", ["First Aid"] = "Aid", Jewelcrafting = "JC",
-  Mining = "Mine", Poisons = "Pois" }
+CraftingView.FOOTER = "Prices are the cheapest listings now, after the 5% AH cut. Grey recipes aren't learned yet."
 CraftingView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", warn = "ffff9933" }
 
 local function color(code, text) return "|c" .. code .. text .. "|r" end
@@ -232,6 +230,12 @@ function CraftingView:build(f, x, y, width, height)
   self.list = list
   self.rows = w:buildRows(list, CraftingView.COLUMNS, function(i) self:selectRow(i) end,
     function(offset) self.offset = offset; self:render() end, nil, CraftingView.ROWS)
+  -- One line per row: a long name is cut, never wrapped onto the next row.
+  for r = 1, CraftingView.ROWS do
+    for _, cell in ipairs(self.rows[r]) do
+      if cell.SetWordWrap then cell:SetWordWrap(false) end
+    end
+  end
 
   local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -CraftingView.TOP_ROWS - 62)
@@ -491,13 +495,13 @@ function CraftingView:render()
   for r = 1, visible do
     local cells, row = self.rows[r], list[r + self.offset]
     if row then
-      cells[1]:SetText(row.learned and row.name or (row.name .. color(dim, " (not learned)")))
+      -- Not learned: the name in grey (the detail pane says so); "(not learned)" made names wrap.
+      cells[1]:SetText(row.learned and row.name or color(dim, row.name))
       cells[2]:SetText(CraftingView.charName(row.char))
-      cells[3]:SetText(color(dim, CraftingView.SHORT[row.profession] or row.profession:sub(1, 4)))
-      cells[4]:SetText(row.cost and row.cost > 0 and money(row.cost) or color(dim, "-"))
-      cells[5]:SetText(row.sale and (money(row.sale) .. (row.saleSource == "de" and color(dim, " DE") or ""))
+      cells[3]:SetText(row.cost and row.cost > 0 and money(row.cost) or color(dim, "-"))
+      cells[4]:SetText(row.sale and (money(row.sale) .. (row.saleSource == "de" and color(dim, " DE") or ""))
         or color(dim, "-"))
-      cells[6]:SetText(row.missing and color(dim, "no price") or CraftingView.signed(row.profit))
+      cells[5]:SetText(row.missing and color(dim, "no price") or CraftingView.signed(row.profit))
       cells.button:Show()
     else
       for _, cell in ipairs(cells) do cell:SetText("") end

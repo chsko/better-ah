@@ -7132,14 +7132,21 @@ describe("Crafting profit view (#426)", function()
     assert.equal("item:279985", link)
   end)
 
-  it("narrows the filters with the list so the search box never overlaps them (#433)", function()
+  it("narrows the filters with the list so the search box never overlaps them (#433, #435)", function()
     local _, _, _, v = openView()
     v:layoutPanes(540)
-    assert.equal(116, v.drops[1]:GetWidth())
-    assert.equal(110, v.searchBox:GetWidth())
+    assert.equal(140, v.drops[1]:GetWidth(), "the profession drop-down grows so its label fits (#435)")
+    assert.equal(116, v.drops[2]:GetWidth())
+    local wide = v.searchBox:GetWidth()
+    assert.is_true(wide >= 80 and wide <= 110, "the search box keeps at least 80")
+    v:layoutPanes(520)
+    assert.is_true(v.drops[1]:GetWidth() < 140 and v.drops[1]:GetWidth() >= 116)
+    assert.equal(80, v.searchBox:GetWidth(), "it gives up room only down to 80")
     v:layoutPanes(420)
-    assert.equal(90, v.drops[1]:GetWidth())
-    local used = 2 * 90 + 6 + 2 * 26 + 84 + 24 + 8
+    assert.equal(84, v.drops[1]:GetWidth())
+    local labels = 0
+    for _, l in ipairs(v.filterLabels) do labels = labels + l:GetStringWidth() end
+    local used = 2 * 84 + 6 + 2 * 26 + labels + 24 + 8
     assert.is_true(v.searchBox:GetWidth() <= 420 - used, "search fits beside the boxes")
   end)
 end)

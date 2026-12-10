@@ -386,9 +386,12 @@ function CraftingView:options(field, all)
 end
 
 -- Fits the filter row to a list width (the detail pane can be dragged wider): the drop-downs narrow first,
--- then the search box takes what is left, so nothing overlaps.
-CraftingView.DROP_WIDE, CraftingView.DROP_NARROW = 116, 90
+-- then the search box takes what is left, so nothing overlaps. With room to spare the profession drop-down
+-- grows (#435).
+CraftingView.DROP_WIDE, CraftingView.DROP_NARROW = 116, 84
 CraftingView.SEARCH_MAX, CraftingView.SEARCH_MIN = 110, 50
+CraftingView.PROF_EXTRA = 24 -- the most the profession drop-down grows past DROP_WIDE
+CraftingView.SEARCH_KEEP = 80 -- the search box width kept before the profession drop-down grows
 function CraftingView:layoutFilters(listWidth)
   local labels = 0
   for _, l in ipairs(self.filterLabels or {}) do
@@ -396,10 +399,14 @@ function CraftingView:layoutFilters(listWidth)
   end
   if labels <= 0 then labels = 84 end -- "Profitable" and "Learned" in GameFontHighlightSmall
   local boxes = 2 * (4 + 22) + labels
-  local function room(drop) return listWidth - 24 - (2 * drop + 6 + boxes) - 8 end
+  local function room(drop, extra) return listWidth - 24 - (2 * drop + (extra or 0) + 6 + boxes) - 8 end
   local drop = room(CraftingView.DROP_WIDE) >= 70 and CraftingView.DROP_WIDE or CraftingView.DROP_NARROW
-  for _, d in ipairs(self.drops or {}) do d:SetWidth(drop) end
-  self.searchBox:SetWidth(math.max(CraftingView.SEARCH_MIN, math.min(CraftingView.SEARCH_MAX, room(drop))))
+  -- The profession drop-down grows first, so "All professions" fits (#435), while the search box keeps
+  -- SEARCH_KEEP; the box gets the rest up to SEARCH_MAX.
+  local extra = drop == CraftingView.DROP_WIDE
+    and math.max(0, math.min(CraftingView.PROF_EXTRA, room(drop) - CraftingView.SEARCH_KEEP)) or 0
+  for i, d in ipairs(self.drops or {}) do d:SetWidth(i == 1 and drop + extra or drop) end
+  self.searchBox:SetWidth(math.max(CraftingView.SEARCH_MIN, math.min(CraftingView.SEARCH_MAX, room(drop, extra))))
 end
 
 function CraftingView:layoutPanes(listWidth)

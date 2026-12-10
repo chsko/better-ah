@@ -89,6 +89,7 @@ UI/MyBidsView.lua
 UI/LedgerView.lua
 UI/InvestmentsView.lua
 UI/BuyOrdersView.lua
+UI/CraftingView.lua
 UI/Divider.lua
 UI/WindowResize.lua
 UI/Window.lua

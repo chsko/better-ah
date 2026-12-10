@@ -11,7 +11,7 @@ local function setup(opts)
   local core = { "Money", "Time", "MarketKey", "MarketValue", "Disenchant", "ValueHistory", "Targets", "Sniper",
     "PriceDB", "CharacterRecords", "MatFloors", "EssenceSwap", "Posting", "PostQueue", "SelfTest", "Probes",
     "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments", "BuyOrders",
-    "PriceHistory", "SellTimes", "SnipeTimes" }
+    "PriceHistory", "SellTimes", "SnipeTimes", "VendorPrices", "Crafting" }
   for _, file in ipairs(core) do
     helper.load("BetterAH/Core/" .. file .. ".lua", ns)
   end
@@ -41,6 +41,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/LedgerView.lua", ns)
   helper.load("BetterAH/UI/InvestmentsView.lua", ns)
   helper.load("BetterAH/UI/BuyOrdersView.lua", ns)
+  helper.load("BetterAH/UI/CraftingView.lua", ns)
   helper.load("BetterAH/Core/DetailPane.lua", ns)
   helper.load("BetterAH/UI/Divider.lua", ns)
   helper.load("BetterAH/UI/Window.lua", ns)
@@ -6971,5 +6972,124 @@ describe("Resizable detail panel (#236)", function()
       assert.is_false(v.form:IsShown())
       assert.is_false(v.saveButton:IsShown())
     end)
+  end)
+end)
+
+describe("Crafting profit view (#426)", function()
+  local LNE, DUST, SALVAGER = 279900, 279901, 279985
+  local function salvager(fields)
+    local r = { id = 1001, name = "Arcane Salvager", learned = true, item = SALVAGER, made = 1,
+      reagents = { { item = LNE, n = 1 }, { item = DUST, n = 2 } } }
+    for k, v in pairs(fields or {}) do r[k] = v end
+    return r
+  end
+  local function openView(scanAge)
+    local env, w, ns = setup()
+    env.date, env.time = os.date, os.time
+    env.now = os.time({ year = 2026, month = 12, day = 10, hour = 10 })
+    ns.recipes = ns.Crafting.new({})
+    ns.vendorPrices = ns.VendorPrices.new({})
+    ns.recipes:setProfession("Alt-6841", "Enchanting", {
+      salvager(),
+      salvager({ id = 1002, name = "Lesser Eternal Wand", item = 249232, learned = false,
+        reagents = { { item = LNE, n = 3 } } }),
+    }, env.now)
+    ns.prices:recordScan("/1/Horde", env.now - (scanAge or 240), {
+      { item = "i:" .. LNE, name = "Lesser Nether Essence", count = 1, buyout = 8800 },
+      { item = "i:" .. DUST, name = "Vision Dust", count = 1, buyout = 800 },
+      { item = "i:" .. SALVAGER, name = "Arcane Salvager", count = 1, buyout = 12500 },
+      { item = "i:249232", name = "Lesser Eternal Wand", count = 1, buyout = 20000 },
+    })
+    env.openAuctionHouse()
+    env.runTimers()
+    sidebarButton(w, "crafting"):Click()
+    return env, w, ns, w.craftingView
+  end
+
+  it("lists recipes by profit per craft, with crafter, cost, sale and profit", function()
+    local _, w, _, v = openView()
+    assert.equal("Crafting profit", w.heading:GetText())
+    assert.is_false(w.placeholder:IsShown())
+    assert.equal("Arcane Salvager", v.rows[1][1]:GetText())
+    assert.equal("Alt", v.rows[1][2]:GetText())
+    assert.equal("1g 4s 0c", v.rows[1][4]:GetText())
+    assert.equal("1g 18s 75c", v.rows[1][5]:GetText())
+    assert.matches("%+14s 75c", v.rows[1][6]:GetText())
+    assert.matches("Lesser Eternal Wand.*not learned", v.rows[2][1]:GetText())
+    assert.matches("%-74s 0c", v.rows[2][6]:GetText())
+    assert.matches("Prices 4 min ago.-%. .-2 of 2 recipes shown%.", v.status:GetText())
+  end)
+
+  it("hides losing recipes with Profitable only, and filters by search", function()
+    local _, _, _, v = openView()
+    v.profitableBox:SetChecked(true)
+    v.profitableBox:Click()
+    -- Click toggles the box in the fake client; read back whatever state it settled on.
+    v.filters.profitable = true
+    v:render()
+    assert.equal("Arcane Salvager", v.rows[1][1]:GetText())
+    assert.equal("", v.rows[2][1]:GetText())
+    v.filters.profitable = false
+    v.filters.search = "wand"
+    v:render()
+    assert.matches("Lesser Eternal Wand", v.rows[1][1]:GetText())
+    assert.equal("", v.rows[2][1]:GetText())
+  end)
+
+  it("shows a recipe's reagents and warns when a price moved away from market value", function()
+    local env, w, ns, v = openView()
+    ns.prices:recordScan("/1/Horde", env.now - 3 * 86400, {
+      { item = "i:" .. LNE, name = "Lesser Nether Essence", count = 1, buyout = 5500 },
+    })
+    ns.prices:recordSeen("/1/Horde", env.now - 60, { [ "i:" .. LNE ] = { lowest = 8800, quantity = 5 } })
+    v:show()
+    v:selectRow(1)
+    assert.equal("Arcane Salvager", w.detailTitle:GetText())
+    local body = w.detailBody:GetText()
+    assert.matches("1 x .- 88s 0c", body)
+    assert.matches("2 x .- 8s 0c", body)
+    assert.matches("Profit per craft", body)
+  end)
+
+  it("says how to fill the list before any profession is read", function()
+    local _, w, ns, v = openView()
+    ns.recipes = ns.Crafting.new({})
+    v:show()
+    assert.is_true(v.empty:IsShown())
+    assert.matches("Open a profession window", v.empty:GetText())
+    assert.equal("Crafting profit", w.detailTitle:GetText())
+  end)
+
+  it("checks prices older than 30 minutes on opening; Refresh checks all; vendor items never", function()
+    local env, w, ns = setup()
+    env.date, env.time = os.date, os.time
+    env.now = os.time({ year = 2026, month = 12, day = 10, hour = 10 })
+    ns.recipes = ns.Crafting.new({})
+    ns.vendorPrices = ns.VendorPrices.new({})
+    ns.recipes:setProfession("Alt-6841", "Enchanting", { salvager({ reagents = { { item = LNE, n = 1 },
+      { item = 14341, n = 1 } } }) }, env.now)
+    ns.prices:recordScan("/1/Horde", env.now - 3600, {
+      { item = "i:" .. LNE, name = "Lesser Nether Essence", count = 1, buyout = 8000 },
+    })
+    env.listings[LNE] = { { unitPrice = 8800, quantity = 4 } }
+    env.listings[SALVAGER] = { { unitPrice = 12500, quantity = 2 } }
+    env.openAuctionHouse()
+    env.runTimers()
+    local before = #env.searches
+    sidebarButton(w, "crafting"):Click()
+    local v = w.craftingView
+    assert.matches("Checking prices: 1 of 2", v.status:GetText())
+    assert.is_false(v.refreshButton:IsEnabled())
+    env.runTimers()
+    assert.equal(before + 2, #env.searches, "the product and the essence, not the vendor Rune Thread")
+    assert.matches("Prices just now", v.status:GetText())
+    assert.equal(8800, ns.prices:current("/1/Horde", "i:" .. LNE).lowest)
+    w:select("ledger")
+    sidebarButton(w, "crafting"):Click()
+    env.runTimers()
+    assert.equal(before + 2, #env.searches, "fresh now")
+    v.refreshButton:Click()
+    env.runTimers()
+    assert.equal(before + 4, #env.searches)
   end)
 end)

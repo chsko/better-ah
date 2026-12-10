@@ -225,6 +225,10 @@ function Window:build()
     self.investmentsPanel = self.investmentsView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH,
       HEIGHT + TOP - 42 - 8)
   end
+  if ns.CraftingView then
+    self.craftingView = ns.CraftingView.new(self, self.addon)
+    self.craftingPanel = self.craftingView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
+  end
   if ns.SettingsView then
     self.settingsView = ns.SettingsView.new(self, self.addon)
     self.settingsPanel = self.settingsView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
@@ -1100,7 +1104,7 @@ function Window:renderView()
     and view ~= "settings" and not (view == "browse" and self.browsePanel)
     and not (view == "auctions" and self.myAuctionsPanel) and not (view == "ledger" and self.ledgerPanel)
     and not (view == "bids" and self.myBidsPanel) and not (view == "investments" and self.investmentsPanel)
-    and not (view == "orders" and self.buyOrdersPanel))
+    and not (view == "orders" and self.buyOrdersPanel) and not (view == "crafting" and self.craftingPanel))
   self:widenMain(view == "browse" and self.browsePanel ~= nil and self.browseView:wide())
   self:applyPane()
   if self.browsePanel then self.browsePanel:SetShown(view == "browse") end
@@ -1114,6 +1118,8 @@ function Window:renderView()
   if self.ledgerPanel then self.ledgerPanel:SetShown(view == "ledger") end
   if self.investmentsPanel then self.investmentsPanel:SetShown(view == "investments") end
   if view ~= "investments" and self.investmentsView then self.investmentsView:hide() end
+  if self.craftingPanel then self.craftingPanel:SetShown(view == "crafting") end
+  if view ~= "crafting" and self.craftingView then self.craftingView:hide() end
   if self.buyOrdersPanel then self.buyOrdersPanel:SetShown(view == "orders") end
   if view ~= "orders" and self.buyOrdersView then self.buyOrdersView:hide() end
   if self.myBidsPanel then self.myBidsPanel:SetShown(view == "bids") end
@@ -1149,6 +1155,8 @@ function Window:renderView()
     if self.frame:IsShown() then self.myBidsView:show() end
   elseif view == "orders" and self.buyOrdersView then
     self.buyOrdersView:show()
+  elseif view == "crafting" and self.craftingView then
+    self.craftingView:show()
   else
     self.detailTitle:SetText("")
     self.detailBody:SetText("")
@@ -1254,7 +1262,8 @@ end
 function Window:viewObject(view)
   return ({ post = self.postView, auctions = self.myAuctionsView, browse = self.browseView,
     bids = self.myBidsView, disenchant = self.disenchantView, ledger = self.ledgerView,
-    settings = self.settingsView, investments = self.investmentsView, orders = self.buyOrdersView })[view]
+    settings = self.settingsView, investments = self.investmentsView, orders = self.buyOrdersView,
+    crafting = self.craftingView })[view]
 end
 
 -- Columns laid out for the default list width, laid out for listWidth the way buildRows places them:
@@ -1346,6 +1355,7 @@ function Window:onEvent(event)
     if self.myAuctionsView then self.myAuctionsView:reset() end
     if self.myBidsView then self.myBidsView:reset() end
     if self.investmentsView then self.investmentsView:reset() end
+    if self.craftingView then self.craftingView:reset() end
     if self.disenchantView then self.disenchantView.snipe:stop("The auction house closed, so sniping stopped.") end
     if self.buyOrdersView then self.buyOrdersView:stop("The auction house closed, so buying stopped.") end
     self:render()

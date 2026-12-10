@@ -1,6 +1,6 @@
 [package]
 name = "better-ah-companion"
-version = "0.6.0"
+version = "0.7.0"
 edition.workspace = true
 publish.workspace = true
 description = "Better AH companion app: collects Forever auction house exports and syncs stats to the addon."

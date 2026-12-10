@@ -240,4 +240,32 @@ describe("Crafting", function()
       assert.is_false(Crafting.moved(nil, 790))
     end)
   end)
+
+  describe("shopping", function()
+    local prices = { [LNE] = { 8800, "ah" }, [DUST] = { 800, "ah" }, [14341] = { 5000, "vendor" } }
+    local function priceOf(id)
+      local p = prices[id]
+      if p then return p[1], p[2] end
+    end
+
+    it("asks for need x crafts of each auction house reagent, less what is held, at the price used", function()
+      local recipe = salvager({ reagents = { { item = LNE, n = 1 }, { item = DUST, n = 2 }, { item = 14341, n = 1 } } })
+      local held = { [DUST] = 6 }
+      local list, skipped = Crafting.shopping(recipe, 20, function(id) return held[id] or 0 end, priceOf)
+      assert.same({ { item = LNE, n = 20, max = 8800 }, { item = DUST, n = 34, max = 800 } }, list)
+      assert.same({ { item = 14341, why = "vendor" } }, skipped)
+    end)
+
+    it("leaves out reagents already held and says which have no price", function()
+      local recipe = salvager({ reagents = { { item = LNE, n = 1 }, { item = 5, n = 1 } } })
+      local list, skipped = Crafting.shopping(recipe, 3, function(id) return id == LNE and 9 or 0 end, priceOf)
+      assert.same({}, list)
+      assert.same({ { item = LNE, why = "held" }, { item = 5, why = "price" } }, skipped)
+    end)
+
+    it("needs at least one craft", function()
+      assert.is_nil(Crafting.shopping(salvager(), 0, function() return 0 end, priceOf))
+      assert.is_nil(Crafting.shopping(salvager(), "x", function() return 0 end, priceOf))
+    end)
+  end)
 end)

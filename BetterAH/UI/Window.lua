@@ -803,26 +803,32 @@ function Window:scanMaterials()
       if not listings and tries < 2 and complete == "no answer from the auction house" then
         return lookup(m, tries + 1)
       end
-      scan.done = scan.done + 1
-      local rows = {}
-      for _, l in ipairs(listings or {}) do
-        -- Only other sellers' units: own listings would feed the value that sets their own floor.
-        local count = (l.count or 0) - math.min(l.count or 0, l.ownCount or 0)
-        if count > 0 and (l.unit or 0) > 0 then
-          rows[#rows + 1] = { item = entry.item, name = m.name, count = count,
-            buyout = math.floor(l.unit * count + 0.5) }
-        end
-      end
-      if entry.uncached then scan.uncached = (scan.uncached or 0) + 1 end
-      if not listings then
-        scan.failed, scan.why = scan.failed + 1, complete
-      elseif complete ~= true then
-        scan.failed, scan.why = scan.failed + 1, "the auction house didn't send every listing"
-      elseif #rows > 0 then
-        addon.prices:recordScan(key, addon.auctionAPI and addon.auctionAPI:now() or 0, rows, true)
-        scan.found = scan.found + 1
+      if not api.open then
+        -- The auction house closed: every waiting lookup answers at once. The first ends the scan, the rest
+        -- count as failed with it, and the views are redrawn once, not once per answer (#436).
+        scan.failed, scan.why, scan.done = scan.failed + scan.total - scan.done, complete, scan.total
       else
-        scan.empty = scan.empty + 1
+        scan.done = scan.done + 1
+        local rows = {}
+        for _, l in ipairs(listings or {}) do
+          -- Only other sellers' units: own listings would feed the value that sets their own floor.
+          local count = (l.count or 0) - math.min(l.count or 0, l.ownCount or 0)
+          if count > 0 and (l.unit or 0) > 0 then
+            rows[#rows + 1] = { item = entry.item, name = m.name, count = count,
+              buyout = math.floor(l.unit * count + 0.5) }
+          end
+        end
+        if entry.uncached then scan.uncached = (scan.uncached or 0) + 1 end
+        if not listings then
+          scan.failed, scan.why = scan.failed + 1, complete
+        elseif complete ~= true then
+          scan.failed, scan.why = scan.failed + 1, "the auction house didn't send every listing"
+        elseif #rows > 0 then
+          addon.prices:recordScan(key, addon.auctionAPI and addon.auctionAPI:now() or 0, rows, true)
+          scan.found = scan.found + 1
+        else
+          scan.empty = scan.empty + 1
+        end
       end
       if scan.done < scan.total then
         self.statusText = string.format("Scanning materials: %d of %d.", scan.done, scan.total)

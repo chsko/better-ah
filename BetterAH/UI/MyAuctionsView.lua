@@ -356,6 +356,11 @@ function MyAuctionsView:checkPrices(onlyNew)
       unsure = true, tag = self }
     api:search(entry, function(listings, complete)
       if self.visit ~= visit then return end
+      -- The auction house closed: every waiting search answers at once; the check is over, no redraw each (#436).
+      if not api.open then
+        self.checking = nil
+        return
+      end
       run.done = run.done + 1
       if listings then
         visit.checks[a.key] = { listings = listings, at = self:now(), commodity = entry.commodity }

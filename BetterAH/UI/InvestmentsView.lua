@@ -362,6 +362,11 @@ function InvestmentsView:checkPrices(maxAge)
     entry.tag = self
     api:search(entry, function(listings, complete)
       if self.checking ~= run then return end
+      -- The auction house closed: every waiting search answers at once; the check is over, no redraw each (#436).
+      if not api.open then
+        self.checking = nil
+        return
+      end
       run.done = run.done + 1
       if complete == "dropped" then
         run.dropped = true -- left the view: checked when it shows again, not a failure

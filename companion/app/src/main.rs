@@ -206,7 +206,7 @@ impl Collect {
         }
         let catalog_path = self.cache.join("catalog.json.gz");
         let mut catalog = match read_gz_json::<bah_core::catalog::Catalog>(&catalog_path) {
-            Ok(Some(c)) if c.version == bah_core::catalog::VERSION => c,
+            Ok(Some(c)) if c.version == bah_core::catalog::STATE_VERSION => c,
             Ok(_) => bah_core::catalog::Catalog::new(),
             // A bad cache file only costs a fresh crawl.
             Err(e) => {

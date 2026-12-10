@@ -13,6 +13,9 @@ use crate::export::lua_string;
 
 /// Format version of `ItemNames.lua`.
 pub const VERSION: u32 = 1;
+/// Version of the crawl state in the cache. Raised to 2 when crawls ended after their first
+/// full page: a different version starts the crawl over.
+pub const STATE_VERSION: u32 = 2;
 /// Items per search page: the most Blizzard's search serves.
 pub const PAGE_SIZE: usize = 1000;
 /// A finished crawl starts again after this long, to pick up items added since.
@@ -52,7 +55,7 @@ pub struct Catalog {
 impl Catalog {
     pub fn new() -> Catalog {
         Catalog {
-            version: VERSION,
+            version: STATE_VERSION,
             crawls: BTreeMap::new(),
         }
     }
@@ -123,8 +126,8 @@ pub fn search_path(from: u32) -> String {
 
 /// One search page (asked for as page 1 of the IDs from the cursor on). Names are a string or
 /// a map of locales (en_GB, then en_US, then any); entries without an ID or a name are skipped.
-/// Pages follow when the answer counts more than one page (`pageCount`), or, without that
-/// field, when it holds a full `PAGE_SIZE`.
+/// Pages follow when the answer holds a full `PAGE_SIZE` of results (named or not) or counts
+/// more than one page (`pageCount`).
 pub fn parse_page(v: &Value) -> Page {
     let Some(results) = v.get("results").and_then(Value::as_array) else {
         return Page::default();
@@ -134,10 +137,12 @@ pub fn parse_page(v: &Value) -> Page {
         .filter_map(|r| r.get("data")?.get("id")?.as_u64())
         .filter_map(|id| u32::try_from(id).ok())
         .max();
-    let more = match v.get("pageCount").and_then(Value::as_u64) {
-        Some(n) => n > 1,
-        None => results.len() >= PAGE_SIZE,
-    };
+    // A full page means more may follow (the first Actions run showed a full page with a
+    // `pageCount` that didn't say so); a short one is the last.
+    let more = results.len() >= PAGE_SIZE
+        || v.get("pageCount")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 1);
     let names = results
         .iter()
         .filter_map(|r| {
@@ -239,6 +244,16 @@ mod tests {
         let mut c = Catalog::new();
         c.apply("a", &parse_page(&v), 0);
         assert_eq!(c.next_page("a", 1), Some(7));
+    }
+
+    #[test]
+    fn a_full_page_goes_on_whatever_page_count_says() {
+        let results: Vec<_> = (1..=PAGE_SIZE as u32)
+            .map(|i| json!({ "data": { "id": i, "name": "x" } }))
+            .collect();
+        let p = parse_page(&json!({ "pageCount": 1, "results": results }));
+        assert!(p.more);
+        assert_eq!(p.max_id, Some(PAGE_SIZE as u32));
     }
 
     #[test]

@@ -82,6 +82,12 @@ _Avoid_: snipe (as a noun), bargain
 An item to buy cheapest first, up to a max price each, a quantity and a budget. It is Filled when the quantity or budget is reached.
 _Avoid_: shopping list
 
+**Item snipe**:
+One item (exactly the item key you viewed in Browse, suffix included) watched on the auction house, with a max:
+a fixed price, a % of market value, or any price. Its listings at or under max are offered to buy one at a
+time. An optional buy-at-most count makes it Done. Stackable items use a Buy order instead.
+_Avoid_: watch list, shopping list
+
 **Disenchant value**:
 The expected sale value of the materials an item gives when disenchanted, averaged over all possible outcomes.
 _Avoid_: DE price, destroy value

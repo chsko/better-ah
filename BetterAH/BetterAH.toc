@@ -47,6 +47,7 @@ Core/DisenchantTracker.lua
 Core/Ledger.lua
 Core/Investments.lua
 Core/BuyOrders.lua
+Core/ItemSnipes.lua
 Core/VendorPrices.lua
 Core/Crafting.lua
 Core/Mailbox.lua

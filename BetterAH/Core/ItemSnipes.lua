@@ -3,7 +3,7 @@
 -- (BetterAHDB.itemSnipes in the client); listings, market values and times are passed in. Specs in
 -- spec/item_snipes_spec.lua.
 --
--- A snipe is account-wide: { id, name, key = item key { itemID, itemLevel, itemSuffix }, mode, max, pct,
+-- A snipe is account-wide: { id, name, key = item key { itemID, itemLevel, itemSuffix }, quality, mode, max, pct,
 -- n = buy at most (nil: no limit), on = ticked, bought = count, spent = copper, last = time of the last buy,
 -- t = when it was made }. mode is "fixed" (max = copper each), "percent" (pct = whole percent of market
 -- value) or "any" (any price, for scarce items).
@@ -45,7 +45,7 @@ function ItemSnipes.sameKey(a, b)
     and (a.itemLevel or 0) == (b.itemLevel or 0) and (a.itemSuffix or 0) == (b.itemSuffix or 0)
 end
 
-local FIELDS = { "name", "key", "mode", "max", "pct", "n" }
+local FIELDS = { "name", "key", "quality", "mode", "max", "pct", "n" }
 
 -- Checks and tidies a snipe's fields in place. Returns nil, or what is wrong: "item", "mode", "max",
 -- "percent" or "quantity". An empty buy at most (nil, false, "" or 0 written as "") means no limit.
@@ -53,6 +53,7 @@ local function settle(s)
   s.name = bare(s.name)
   s.key = keyOf(s.key)
   if not s.name or not s.key then return "item" end
+  s.quality = tonumber(s.quality) and math.max(0, math.min(9, int(s.quality))) or nil
   if not ItemSnipes.MODES[s.mode] then return "mode" end
   if s.mode == "fixed" then
     s.max, s.pct = int(s.max), nil
@@ -146,7 +147,7 @@ function ItemSnipes:update(id, f)
   for _, k in ipairs(FIELDS) do
     if f[k] ~= nil then copy[k] = f[k] else copy[k] = s[k] end
   end
-  copy.name, copy.key = s.name, s.key
+  copy.name, copy.key, copy.quality = s.name, s.key, s.quality
   local err = settle(copy)
   if err then return nil, err end
   for _, k in ipairs(FIELDS) do s[k] = copy[k] end

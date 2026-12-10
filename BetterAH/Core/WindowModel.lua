@@ -12,6 +12,7 @@ local SECTIONS = {
     { id = "browse", label = "Browse" },
     { id = "bids", label = "My bids" },
     { id = "disenchant", label = "Disenchant snipe" },
+    { id = "itemsnipe", label = "Item snipe" },
     { id = "deals", label = "Deals below market" },
     { id = "orders", label = "Buy orders" },
   } },

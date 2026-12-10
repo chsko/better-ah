@@ -11,6 +11,7 @@ local function setup(opts)
   local core = { "Money", "Time", "MarketKey", "MarketValue", "Disenchant", "ValueHistory", "Targets", "Sniper",
     "PriceDB", "CharacterRecords", "MatFloors", "EssenceSwap", "Posting", "PostQueue", "SelfTest", "Probes",
     "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments", "BuyOrders",
+    "ItemSnipes",
     "PriceHistory", "SellTimes", "SnipeTimes", "VendorPrices", "Crafting" }
   for _, file in ipairs(core) do
     helper.load("BetterAH/Core/" .. file .. ".lua", ns)
@@ -29,6 +30,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/SettingsView.lua", ns)
   helper.load("BetterAH/Game/BrowseAPI.lua", ns)
   helper.load("BetterAH/UI/PriceChart.lua", ns)
+  helper.load("BetterAH/UI/ItemSnipeForm.lua", ns)
   helper.load("BetterAH/UI/BrowseItemView.lua", ns)
   helper.load("BetterAH/UI/BrowseHistory.lua", ns)
   helper.load("BetterAH/UI/BrowseFilterBar.lua", ns)
@@ -42,6 +44,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/InvestmentsView.lua", ns)
   helper.load("BetterAH/UI/BuyOrdersView.lua", ns)
   helper.load("BetterAH/UI/CraftingView.lua", ns)
+  helper.load("BetterAH/UI/ItemSnipeView.lua", ns)
   helper.load("BetterAH/Core/DetailPane.lua", ns)
   helper.load("BetterAH/UI/Divider.lua", ns)
   helper.load("BetterAH/UI/Window.lua", ns)
@@ -292,7 +295,7 @@ describe("Window", function()
     local last = results[#results]
     assert.equal("Better AH window", last.name)
     assert.equal("pass", last.status)
-    assert.equal("window created with 13 sidebar entries; close button CloseButton; auction house art found",
+    assert.equal("window created with 14 sidebar entries; close button CloseButton; auction house art found",
       last.detail)
   end)
 
@@ -301,7 +304,7 @@ describe("Window", function()
     local last = ns.Probes.suite():run(env, { db = {} })
     last = last[#last]
     assert.equal("pass", last.status)
-    assert.equal("window created with 13 sidebar entries; close button BetterAHFrameCloseButton; "
+    assert.equal("window created with 14 sidebar entries; close button BetterAHFrameCloseButton; "
       .. "auction house art found", last.detail)
   end)
 
@@ -319,7 +322,7 @@ describe("Window", function()
     local last = ns.Probes.suite():run(env, { db = {} })
     last = last[#last]
     assert.equal("pass", last.status)
-    assert.equal("window created with 13 sidebar entries; close button CloseButton; "
+    assert.equal("window created with 14 sidebar entries; close button CloseButton; "
       .. "art not checked (no C_Texture.GetAtlasInfo)", last.detail)
   end)
 
@@ -7251,5 +7254,225 @@ describe("Crafting profit view (#426)", function()
     for _, l in ipairs(v.filterLabels) do labels = labels + l:GetStringWidth() end
     local used = 2 * 84 + 6 + 2 * 26 + labels + 24 + 8
     assert.is_true(v.searchBox:GetWidth() <= 420 - used, "search fits beside the boxes")
+  end)
+end)
+
+describe("Item snipe (#443)", function()
+  local function setupItem()
+    local env, w, ns = setup()
+    env.now = 1765400000
+    ns.itemSnipes = ns.ItemSnipes.new({})
+    ns.prices:recordScan(w:market() or "/1/Horde", env.now - 240, {
+      { item = "i:10", name = "Battleforge Shoulderpads", count = 1, buyout = 2000 },
+    })
+    env.openAuctionHouse()
+    w:select("browse")
+    env.guid = "Player-1"
+    env.itemNames = { [10] = "Battleforge Shoulderpads", [20] = "Strange Dust", [30] = "Bandit Cinch" }
+    env.browseResults = {
+      { itemKey = { itemID = 10, itemLevel = 30 }, totalQuantity = 3, minPrice = 1250 },
+      { itemKey = { itemID = 20, itemLevel = 0 }, totalQuantity = 34, minPrice = 98 },
+    }
+    env.listings[10] = { item = true,
+      { auctionID = 7, buyoutAmount = 1500, minBid = 1180, timeLeft = 2, owners = { "Mirelle" } },
+      { auctionID = 5, buyoutAmount = 1250, minBid = 900, timeLeft = 3, owners = { "Grukdar" } },
+    }
+    env.listings[20] = { { unitPrice = 98, quantity = 6 } }
+    local view = w.browseView
+    view.searchButton:Click()
+    env.runTimers()
+    return env, w, ns, view
+  end
+  local function open(view, env, name)
+    for _, cells in ipairs(view.rows) do
+      if cells[1]:GetText() == name then cells.button:Click() break end
+    end
+    env.runTimers()
+    return view.item
+  end
+
+  it("is in the sidebar under Buy, right after Disenchant snipe", function()
+    local _, w = setup()
+    assert.equal("Item snipe", w.model:label("itemsnipe"))
+    local ids = {}
+    for _, e in ipairs(w.model.SECTIONS[2].entries) do ids[#ids + 1] = e.id end
+    assert.same({ "browse", "bids", "disenchant", "itemsnipe", "deals", "orders" }, ids)
+  end)
+
+  it("starts empty and says how to add a snipe", function()
+    local env, w = setupItem()
+    w:select("itemsnipe")
+    env.runTimers()
+    local v = w.itemSnipeView
+    assert.is_true(w.itemSnipePanel:IsShown())
+    assert.is_true(v.empty:IsShown())
+    assert.matches("press Snipe", v.empty:GetText())
+    assert.equal("Item snipe", w.detailTitle:GetText())
+  end)
+
+  it("adds an item from its Browse page at 80% of market value, then lists it", function()
+    local env, w, ns, view = setupItem()
+    local item = open(view, env, "Battleforge Shoulderpads")
+    local value = item.row.value
+    assert.is_number(value)
+    item.snipeButton:Click()
+    local form = item.snipeForm
+    assert.is_true(form.box:IsShown())
+    assert.equal("Snipe this item", w.detailTitle:GetText())
+    assert.matches("Market value", w.detailBody:GetText())
+    assert.is_false(item.itemControls.buy:IsShown(), "the buy controls make room for the form")
+    assert.equal(ns.Money.format(ns.ItemSnipes.defaultMax(value)), form.inputs.max:GetText())
+    assert.is_true(form.modeBoxes.fixed:GetChecked())
+    assert.equal("Add snipe", form.saveButton:GetText())
+    form.saveButton:Click()
+    assert.is_false(form.box:IsShown())
+    local s = ns.itemSnipes:list()[1]
+    assert.same({ "Battleforge Shoulderpads", { itemID = 10, itemLevel = 30, itemSuffix = 0 }, "fixed",
+      ns.ItemSnipes.defaultMax(value) }, { s.name, s.key, s.mode, s.max })
+    assert.is_nil(s.n)
+    assert.matches("Sniping Battleforge Shoulderpads", item.messageText:GetText())
+    w:select("itemsnipe")
+    local v = w.itemSnipeView
+    assert.matches("Battleforge Shoulderpads", v.rows[1][2]:GetText())
+    assert.equal("0", v.rows[1][4]:GetText())
+    assert.matches("Waiting", v.rows[1][6]:GetText())
+    assert.is_true(v.rows[1].check:GetChecked())
+  end)
+
+  it("saves a % of market or any-price snipe with a count, and says what is wrong", function()
+    local env, _, ns, view = setupItem()
+    local item = open(view, env, "Battleforge Shoulderpads")
+    item.snipeButton:Click()
+    local form = item.snipeForm
+    form.modeBoxes.percent:Click()
+    assert.is_true(form.modeBoxes.percent:GetChecked())
+    assert.is_false(form.modeBoxes.fixed:GetChecked())
+    form.inputs.pct:SetText("abc")
+    form.saveButton:Click()
+    assert.matches("share of market value", form.hint:GetText())
+    form.inputs.pct:SetText("70")
+    form.inputs.n:SetText("2")
+    form:render()
+    assert.matches("today", form.todayText:GetText())
+    form.saveButton:Click()
+    local s = ns.itemSnipes:list()[1]
+    assert.same({ "percent", 70, 2 }, { s.mode, s.pct, s.n })
+    -- Snipe again on the same item edits it.
+    item.snipeButton:Click()
+    assert.equal("Edit snipe", item.window.detailTitle:GetText())
+    assert.is_true(form.modeBoxes.percent:GetChecked())
+    form.modeBoxes.any:Click()
+    form.inputs.n:SetText("")
+    form.saveButton:Click()
+    assert.equal(1, #ns.itemSnipes:list())
+    assert.same({ "any" }, { s.mode })
+    assert.is_nil(s.n)
+  end)
+
+  it("makes a Buy order for a stackable item instead", function()
+    local env, w, ns, view = setupItem()
+    local item = open(view, env, "Strange Dust")
+    item.snipeButton:Click()
+    assert.equal("orders", w.model.view)
+    local orders = w.buyOrdersView
+    assert.is_true(orders.form:IsShown())
+    assert.equal("Strange Dust", orders.inputs.name:GetText())
+    assert.same({}, ns.itemSnipes:list())
+  end)
+
+  it("matches only the suffix you viewed", function()
+    local env, w, ns, view = setupItem()
+    env.browseResults = { { itemKey = { itemID = 30, itemLevel = 25, itemSuffix = 596 }, totalQuantity = 1,
+      minPrice = 900 } }
+    env.listings[30] = { item = true, { auctionID = 3, buyoutAmount = 900, minBid = 800, timeLeft = 2 } }
+    view.searchButton:Click()
+    env.runTimers()
+    local item = open(view, env, "Bandit Cinch")
+    item.snipeButton:Click()
+    assert.matches("Only this version", item.snipeForm.hint:GetText())
+    item.snipeForm.inputs.max:SetText("8s")
+    item.snipeForm.saveButton:Click()
+    assert.same({ itemID = 30, itemLevel = 25, itemSuffix = 596 }, ns.itemSnipes:list()[1].key)
+    assert.is_false(item.snipeForm.box:IsShown(), "the form closed")
+    assert.is_truthy(w)
+  end)
+
+  it("refuses a bad max on an edit instead of keeping the old one, and Cancel keeps the snipe", function()
+    local env, w, ns = setupItem()
+    local s = ns.itemSnipes:add({ name = "Battleforge Shoulderpads", key = { itemID = 10, itemLevel = 30 },
+      mode = "fixed", max = 1500 })
+    w:select("itemsnipe")
+    local v = w.itemSnipeView
+    v.rows[1].button:Click()
+    v.editButton:Click()
+    v.form.inputs.max:SetText("abc")
+    v.form.saveButton:Click()
+    assert.is_true(v.form.box:IsShown(), "the form stays open")
+    assert.matches("most to pay", v.form.hint:GetText())
+    assert.equal(1500, s.max)
+    v.form.cancelButton:Click()
+    assert.is_false(v.form.box:IsShown())
+    assert.equal(1500, s.max)
+    assert.is_truthy(env)
+  end)
+
+  it("saves into the snipe as it is now when the other form changed it", function()
+    local env, w, ns, view = setupItem()
+    local item = open(view, env, "Battleforge Shoulderpads")
+    item.snipeButton:Click()
+    item.snipeForm.saveButton:Click()
+    item.snipeButton:Click()
+    assert.equal("Edit snipe", w.detailTitle:GetText())
+    -- Meanwhile the snipe is deleted in Item snipe.
+    ns.itemSnipes:remove(ns.itemSnipes:list()[1].id)
+    item:render()
+    assert.equal("Snipe this item", w.detailTitle:GetText())
+    item.snipeForm.saveButton:Click()
+    assert.equal(1, #ns.itemSnipes:list(), "added again, not lost")
+  end)
+
+  it("says to wait while the item's auctions aren't looked up yet", function()
+    local env, _, _, view = setupItem()
+    local item = open(view, env, "Battleforge Shoulderpads")
+    item.list, item.row.commodity = nil, nil
+    item.snipeButton:Click()
+    assert.matches("Wait until its auctions are looked up", item.messageText:GetText())
+  end)
+
+  it("ticks, edits, renews and deletes a snipe in the view", function()
+    local env, w, ns = setupItem()
+    local s = ns.itemSnipes:add({ name = "Battleforge Shoulderpads", key = { itemID = 10, itemLevel = 30 },
+      quality = 2, mode = "fixed", max = 1500, n = 1 })
+    ns.itemSnipes:bought(s.id, 1400, env.now)
+    w:select("itemsnipe")
+    local v = w.itemSnipeView
+    assert.matches("Done", v.rows[1][6]:GetText())
+    assert.equal("1/1", v.rows[1][4]:GetText())
+    v.rows[1].check:Click()
+    assert.is_false(s.on)
+    v.rows[1].button:Click()
+    assert.matches("Battleforge Shoulderpads", w.detailTitle:GetText())
+    assert.matches("Spent: |r14s 0c", w.detailBody:GetText())
+    v.editButton:Click()
+    assert.equal("Edit snipe", w.detailTitle:GetText())
+    v.form.inputs.max:SetText("20s")
+    v.form.saveButton:Click()
+    assert.equal(2000, s.max)
+    assert.equal(1, s.bought, "progress stays")
+    v.renewButton:Click()
+    assert.same({ 0, 0, true }, { s.bought, s.spent, s.on })
+    v.deleteButton:Click()
+    assert.equal("Sure?", v.deleteButton:GetText())
+    v.deleteButton:Click()
+    assert.same({}, ns.itemSnipes:list())
+  end)
+
+  it("keeps the form off other views' detail panels", function()
+    local env, w, _, view = setupItem()
+    local item = open(view, env, "Battleforge Shoulderpads")
+    item.snipeButton:Click()
+    w:select("orders")
+    assert.is_false(item.snipeForm.box:IsShown())
+    assert.is_false(item.snipeForm.saveButton:IsShown())
   end)
 end)

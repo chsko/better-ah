@@ -81,6 +81,7 @@ UI/ValueChart.lua
 UI/DisenchantView.lua
 UI/SettingsView.lua
 UI/PriceChart.lua
+UI/ItemSnipeForm.lua
 UI/BrowseItemView.lua
 UI/BrowseHistory.lua
 UI/BrowseFilterBar.lua
@@ -90,6 +91,7 @@ UI/MyBidsView.lua
 UI/LedgerView.lua
 UI/InvestmentsView.lua
 UI/BuyOrdersView.lua
+UI/ItemSnipeView.lua
 UI/CraftingView.lua
 UI/Divider.lua
 UI/WindowResize.lua

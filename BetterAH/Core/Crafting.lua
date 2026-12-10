@@ -227,5 +227,29 @@ function Crafting.moved(each, value)
   return math.abs(each - value) >= value * Crafting.STALE_SHARE
 end
 
+-- What to buy for crafts crafts of recipe (#427): one entry per auction house reagent, { item, n = need x
+-- crafts less what the characters hold (heldOf(item)), max = the price each the profit used }. Also gives the
+-- reagents left out, { item, why = "vendor" (buy it at a merchant), "held" (enough already) or "price" (no
+-- price to cap an order at) }. nil when crafts isn't a whole number of 1 or more.
+function Crafting.shopping(recipe, crafts, heldOf, priceOf)
+  crafts = tonumber(crafts)
+  if not crafts or crafts < 1 or crafts ~= math.floor(crafts) then return nil end
+  local list, skipped = {}, {}
+  for _, g in ipairs(recipe.reagents) do
+    local each, source = priceOf(g.item)
+    local n = math.ceil(g.n * crafts) - (tonumber(heldOf(g.item)) or 0)
+    if source == "vendor" then
+      skipped[#skipped + 1] = { item = g.item, why = "vendor" }
+    elseif n <= 0 then
+      skipped[#skipped + 1] = { item = g.item, why = "held" }
+    elseif not positive(each) then
+      skipped[#skipped + 1] = { item = g.item, why = "price" }
+    else
+      list[#list + 1] = { item = g.item, n = n, max = math.floor(each + 0.5) }
+    end
+  end
+  return list, skipped
+end
+
 ns.Crafting = Crafting
 return Crafting

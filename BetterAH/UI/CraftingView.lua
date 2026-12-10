@@ -37,6 +37,8 @@ function CraftingView.charName(key)
   return (tostring(key):match("^(.-)%-%d+$")) or tostring(key)
 end
 
+local function keyOf(r) return r.char .. "/" .. r.profession .. "/" .. r.id end
+
 function CraftingView.new(window, addon)
   return setmetatable({ window = window, env = window.env, addon = addon, offset = 0,
     filters = { profitable = false } }, CraftingView)
@@ -123,6 +125,7 @@ function CraftingView:data()
     return source == "ah" and each or nil
   end
   local productOf = self:productOf(priceOf, ahOf)
+  self.priceOf = priceOf
   local rows, oldest = {}, nil
   local function saw(id)
     local c = currentOf(id)
@@ -243,7 +246,107 @@ function CraftingView:build(f, x, y, width, height)
   if footer.SetWordWrap then footer:SetWordWrap(false) end
   footer:SetText(CraftingView.FOOTER)
   self.footer = footer
+  self:buildBuyBox()
   return panel
+end
+
+-- Buy reagents (#427): a crafts count and Make buy orders, at the foot of the detail pane.
+CraftingView.BUY_WIDTH = 216
+CraftingView.CRAFTS = 20 -- the count it starts at
+function CraftingView:buildBuyBox()
+  local env, w = self.env, self.window
+  local box = env.CreateFrame("Frame", nil, w.detailLayer)
+  box:SetPoint("BOTTOMLEFT", w.detailLayer, "BOTTOMLEFT", 12, 12)
+  box:SetSize(CraftingView.BUY_WIDTH, 66)
+  box:Hide()
+  self.buyBox = box
+  local label = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  label:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -4)
+  label:SetText("Buy reagents for")
+  local count = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
+  count:SetSize(34, 20)
+  count:SetPoint("LEFT", label, "RIGHT", 8, 0)
+  count:SetAutoFocus(false)
+  if count.SetNumeric then count:SetNumeric(true) end
+  if count.SetMaxLetters then count:SetMaxLetters(4) end
+  count:SetText(tostring(CraftingView.CRAFTS))
+  count:SetScript("OnEnterPressed", function(e) e:ClearFocus() end)
+  count:SetScript("OnTextChanged", function(_, user)
+    if user and self.made then
+      self.made = nil
+      self:renderBuyBox(self.selectedRow)
+    end
+  end)
+  count:SetScript("OnEscapePressed", function(e) e:ClearFocus() end)
+  self.craftsBox = count
+  local crafts = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  crafts:SetPoint("LEFT", count, "RIGHT", 4, 0)
+  crafts:SetText("crafts")
+  local make = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  make:SetSize(CraftingView.BUY_WIDTH, 22)
+  make:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -26)
+  make:SetText("Make buy orders")
+  ns.Window.tooltip(env, make, "Make buy orders", "Adds a buy order for each reagent: enough for these crafts, "
+    .. "less what your characters hold and open buy orders still want. Each buys at most at the price used above, "
+    .. "so it may fill only part way until prices drop.")
+  make:SetScript("OnClick", function() self:makeOrders() end)
+  self.makeButton = make
+  local open = env.CreateFrame("Button", nil, box, "UIPanelButtonTemplate")
+  open:SetSize(CraftingView.BUY_WIDTH, 22)
+  open:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -26)
+  open:SetText("Open buy orders")
+  open:SetScript("OnClick", function() self.made = nil; self.window:select("orders") end)
+  open:Hide()
+  self.openOrdersButton = open
+  local note = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  note:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -52)
+  note:SetWidth(CraftingView.BUY_WIDTH)
+  note:SetJustifyH("LEFT")
+  self.buyNote = note
+end
+
+-- Adds the buy orders for the selected recipe's reagents.
+function CraftingView:makeOrders()
+  local row = self.selectedRow
+  local orders = self.addon.buyOrders
+  if not (row and orders and self.priceOf) then return end
+  local crafts = tonumber(self.craftsBox:GetText())
+  local chars = self.addon.characters
+  -- Held: what the characters have, plus what open buy orders for the item still mean to buy, so pressing
+  -- twice (or for the same recipe on another character) doesn't order the same reagents again.
+  local list, skipped = ns.Crafting.shopping(row, crafts, function(id)
+    local held = chars and (chars:count("i:" .. id)) or 0
+    for _, o in ipairs(orders:list()) do
+      if o.item == id and o.on ~= false and not ns.BuyOrders.filled(o) then held = held + (ns.BuyOrders.left(o)) end
+    end
+    return held
+  end, self.priceOf)
+  if not list then
+    self.made = { key = keyOf(row), text = "Type how many crafts, like 20." }
+    return self:render()
+  end
+  local n = 0
+  for _, it in ipairs(list) do
+    if orders:add({ name = self:itemName(it.item), item = it.item, max = it.max, n = it.n, budget = it.n * it.max,
+      t = self:now() }) then
+      n = n + 1
+    end
+  end
+  local unpriced = 0
+  for _, sk in ipairs(skipped) do
+    if sk.why == "price" then unpriced = unpriced + 1 end
+  end
+  local text
+  if n > 0 then
+    text = string.format("%d buy order%s made for %d crafts.", n, n == 1 and "" or "s", crafts)
+    if unpriced > 0 then text = text .. string.format(" %d without a price left out.", unpriced) end
+  elseif unpriced > 0 then
+    text = "No price to order at. Press Refresh first."
+  else
+    text = "Held or ordered already, or sold by vendors."
+  end
+  self.made = { key = keyOf(row), text = text, ok = n > 0 }
+  self:render()
 end
 
 -- The drop-down choices for a field ("profession" or "char") among the recipes, "All" first.
@@ -281,6 +384,8 @@ function CraftingView:show()
 end
 
 function CraftingView:hide()
+  if self.buyBox then self.buyBox:Hide() end
+  if self.craftsBox then self.craftsBox:ClearFocus() end
   local api = self.addon.postingAPI
   if self.checking and api and api.drop then api:drop(self) end
   for _, d in ipairs(self.drops or {}) do d:CloseMenu() end
@@ -356,7 +461,6 @@ function CraftingView:scroll(by)
   self:render()
 end
 
-local function keyOf(r) return r.char .. "/" .. r.profession .. "/" .. r.id end
 
 function CraftingView:selectRow(i)
   local row = self.shown and self.shown[i + self.offset]
@@ -428,6 +532,8 @@ end
 
 function CraftingView:renderDetail(row)
   local w = self.window
+  self.selectedRow = row
+  self:renderBuyBox(row)
   if not row then
     w.detailTitle:SetText("Crafting profit")
     w.detailBody:SetText("Select a recipe to see its reagents.\n\nRecipes come from each profession window "
@@ -476,6 +582,20 @@ function CraftingView:renderDetail(row)
     add(color(c.warn, moved .. "'s price moved away from its market value. Profit uses the cheapest listing."))
   end
   w.detailBody:SetText(table.concat(lines, "\n"))
+end
+
+-- The buy box under a selected recipe: Make buy orders, or what the last press did with Open buy orders.
+function CraftingView:renderBuyBox(row)
+  if not self.buyBox then return end
+  local shown = row ~= nil and self.addon.buyOrders ~= nil
+  self.buyBox:SetShown(shown)
+  if not shown then return end
+  local made = self.made and self.made.key == keyOf(row) and self.made or nil
+  self.makeButton:SetShown(not (made and made.ok))
+  self.openOrdersButton:SetShown(made ~= nil and made.ok == true)
+  local c = CraftingView.COLORS
+  self.buyNote:SetText(made and color(made.ok and c.up or c.warn, made.text)
+    or color(c.dim, "Takes off what your characters hold."))
 end
 
 ns.CraftingView = CraftingView

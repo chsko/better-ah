@@ -1,0 +1,186 @@
+local helper = require("spec.helper")
+local ns = helper.load("BetterAH/Core/Crafting.lua")
+local Crafting = ns.Crafting
+
+local NOW = 1796900000
+
+-- Arcane Salvager: 1 Lesser Nether Essence + 2 Vision Dust (Enchanting).
+local LNE, DUST, SALVAGER = 279900, 279901, 279985
+local function salvager(fields)
+  local r = { id = 1001, name = "Arcane Salvager", learned = true, item = SALVAGER, made = 1,
+    reagents = { { item = LNE, n = 1 }, { item = DUST, n = 2 } } }
+  for k, v in pairs(fields or {}) do r[k] = v end
+  return r
+end
+
+describe("Crafting", function()
+  describe("recipe store", function()
+    local book
+    before_each(function() book = Crafting.new({}) end)
+
+    it("keeps a character's recipes per profession", function()
+      book:setProfession("Alt-6841", "Enchanting", { salvager() }, NOW)
+      local list = book:list()
+      assert.equal(1, #list)
+      assert.equal("Alt-6841", list[1].char)
+      assert.equal("Enchanting", list[1].profession)
+      assert.equal("Arcane Salvager", list[1].name)
+      assert.same({ { item = LNE, n = 1 }, { item = DUST, n = 2 } }, list[1].reagents)
+      assert.equal(NOW, book:seen("Alt-6841", "Enchanting"))
+    end)
+
+    it("replaces a profession's recipes on each read and keeps the others", function()
+      book:setProfession("Alt-6841", "Enchanting", { salvager() }, NOW)
+      book:setProfession("Alt-6841", "Leatherworking", { salvager({ id = 2002, name = "Mender's Shoes" }) }, NOW)
+      book:setProfession("Alt-6841", "Enchanting", { salvager({ id = 1003, name = "Dreambough Wand" }) }, NOW + 1)
+      local names = {}
+      for _, r in ipairs(book:list()) do names[#names + 1] = r.name end
+      table.sort(names)
+      assert.same({ "Dreambough Wand", "Mender's Shoes" }, names)
+    end)
+
+    it("ignores an empty read, so a list that isn't loaded yet doesn't wipe the recipes", function()
+      book:setProfession("Alt-6841", "Enchanting", { salvager() }, NOW)
+      assert.is_false(book:setProfession("Alt-6841", "Enchanting", {}, NOW + 1))
+      assert.equal(1, #book:list())
+    end)
+
+    it("drops broken recipes and starts over from a broken store", function()
+      local b = Crafting.new({ ["Alt-6841"] = "x", Main = { Skinning = { recipes = 5 }, [3] = { recipes = {} } },
+        [7] = { Enchanting = { recipes = {} } } })
+      assert.same({}, b:list())
+      b:setProfession("Alt-6841", "Enchanting", { salvager(), { id = "x" }, salvager({ id = 7, reagents = "y" }),
+        { id = 8, name = "No item", reagents = {} } }, NOW)
+      assert.equal(1, #b:list())
+    end)
+
+    it("lists recipes of every character, sorted by name then character", function()
+      book:setProfession("B-1", "Enchanting", { salvager() }, NOW)
+      book:setProfession("A-1", "Enchanting", { salvager() }, NOW)
+      local list = book:list()
+      assert.equal("A-1", list[1].char)
+      assert.equal("B-1", list[2].char)
+    end)
+  end)
+
+  describe("priceOf", function()
+    local market = { [LNE] = 5500, [DUST] = 800 }
+    local current = {
+      [LNE] = { lowest = 8800, listed = true, seen = NOW - 60 },
+      [DUST] = { quantity = 0, listed = false, seen = NOW - 60 },
+    }
+    local function priceOf(vendor)
+      return Crafting.priceOf(function(id) return market[id] end, function(id) return current[id] end,
+        function(id) return vendor and vendor[id] end)
+    end
+
+    it("uses the cheapest listing, with market value beside it", function()
+      local each, source, value = priceOf()(LNE)
+      assert.equal(8800, each)
+      assert.equal("ah", source)
+      assert.equal(5500, value)
+    end)
+
+    it("has no price when nothing is listed, but still gives market value to show beside it", function()
+      local each, source, value = priceOf()(DUST)
+      assert.is_nil(each)
+      assert.is_nil(source)
+      assert.equal(800, value)
+    end)
+
+    it("ignores a troll listing below a tenth of market value", function()
+      current[999] = { lowest = 1, listed = true, seen = NOW }
+      market[999] = 10000
+      assert.is_nil((priceOf()(999)))
+    end)
+
+    it("prefers a vendor price", function()
+      local each, source = priceOf({ [LNE] = 100 })(LNE)
+      assert.equal(100, each)
+      assert.equal("vendor", source)
+    end)
+
+    it("gives nil when nothing is known", function()
+      assert.is_nil(priceOf()(424242))
+    end)
+  end)
+
+  describe("cost", function()
+    local prices = { [LNE] = 8800, [DUST] = 800 }
+    local function priceOf(id) return prices[id], prices[id] and "ah" or nil, nil end
+
+    it("adds up need x each", function()
+      local total, parts, missing = Crafting.cost(salvager().reagents, priceOf)
+      assert.equal(8800 + 1600, total)
+      assert.equal(0, missing)
+      assert.same({ item = DUST, n = 2, each = 800, total = 1600, source = "ah" }, parts[2])
+    end)
+
+    it("counts reagents without a price as missing", function()
+      local total, parts, missing = Crafting.cost({ { item = LNE, n = 1 }, { item = 5, n = 3 } }, priceOf)
+      assert.equal(8800, total)
+      assert.equal(1, missing)
+      assert.is_nil(parts[2].each)
+    end)
+  end)
+
+  describe("sale", function()
+    it("is the cheapest listing less the 5% cut, times units made", function()
+      local value, source = Crafting.sale(2, { lowest = 12500 })
+      assert.equal(2 * 11875, value)
+      assert.equal("ah", source)
+    end)
+
+    it("takes the disenchant value when it is higher", function()
+      local value, source = Crafting.sale(1, { lowest = 10000, de = 9400 })
+      assert.equal(9500, value)
+      assert.equal("ah", source)
+      value, source = Crafting.sale(1, { lowest = 10000, de = 9800 })
+      assert.equal(9800, value)
+      assert.equal("de", source)
+    end)
+
+    it("values a soulbound craft at its disenchant value only", function()
+      local value, source = Crafting.sale(1, { lowest = 50000, de = 4000, bound = true })
+      assert.equal(4000, value)
+      assert.equal("de", source)
+      assert.is_nil(Crafting.sale(1, { lowest = 50000, bound = true }))
+    end)
+
+    it("ignores a listing that is worth nothing after the cut", function()
+      assert.is_nil(Crafting.sale(1, { lowest = 1 }))
+    end)
+
+    it("gives nil when there is no price", function()
+      assert.is_nil(Crafting.sale(1, {}))
+      assert.is_nil(Crafting.sale(1, nil))
+    end)
+  end)
+
+  describe("row", function()
+    local prices = { [LNE] = 8800, [DUST] = 800 }
+    local function priceOf(id) return prices[id], prices[id] and "ah" or nil end
+
+    it("gives cost, sale and profit per craft", function()
+      local row = Crafting.row(salvager(), priceOf, function(item)
+        assert.equal(SALVAGER, item)
+        return { lowest = 12500 }
+      end)
+      assert.equal(10400, row.cost)
+      assert.equal(11875, row.sale)
+      assert.equal("ah", row.saleSource)
+      assert.equal(1475, row.profit)
+      assert.is_false(row.missing)
+    end)
+
+    it("leaves profit out when a reagent or the product has no price", function()
+      local row = Crafting.row(salvager({ reagents = { { item = 5, n = 1 } } }), priceOf,
+        function() return { lowest = 12500 } end)
+      assert.is_nil(row.profit)
+      assert.is_true(row.missing)
+      row = Crafting.row(salvager(), priceOf, function() return nil end)
+      assert.is_nil(row.profit)
+      assert.is_true(row.missing)
+    end)
+  end)
+end)

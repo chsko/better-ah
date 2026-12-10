@@ -39,6 +39,11 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.buyOrders = ns.BuyOrders.new(BetterAHDB.buyOrders)
       BetterAHDB.buyOrders = ns.buyOrders.store
     end
+    -- Recipes of every opened profession window, per character (#424). Crafting.new drops broken ones.
+    if ns.Crafting then
+      ns.recipes = ns.Crafting.new(BetterAHDB.recipes)
+      BetterAHDB.recipes = ns.recipes.store
+    end
     BetterAHDB.tooltip = BetterAHDB.tooltip or {}
     ns.tooltipSettings = BetterAHDB.tooltip
     BetterAHDB.disenchant = BetterAHDB.disenchant or {}

@@ -55,7 +55,7 @@ spec that stubs one of these passes while the game fails: fake the `C_` call ins
 | `CloseAuctionHouse` | `C_AuctionHouse.CloseAuctionHouse` | |
 | `QueryAuctionItems`, `GetAuctionItemInfo`, `GetNumAuctionItems`, `PlaceAuctionBid`, `CanSendAuctionQuery`, `PostAuction`, `StartAuction`, `CancelAuction` (global), `GetOwnerAuctionItems` | `C_AuctionHouse.*` | Only `Core/Probes.lua` may name them, to prove they are gone |
 | `GetSpellInfo` | `C_Spell.GetSpellInfo` (returns one table) | |
-| `GetNumSkillLines`, `GetSkillLineInfo`, `GetTradeSkillInfo`, `GetCraftInfo` | `GetProfessions`, `GetProfessionInfo`, `C_TradeSkillUI.*` | Matters for crafting cost (#13) |
+| `GetNumSkillLines`, `GetSkillLineInfo`, `GetTradeSkillInfo`, `GetCraftInfo` | `GetProfessions`, `GetProfessionInfo`, `C_TradeSkillUI.*` | Crafting profit (#424) reads `GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo` on `TRADE_SKILL_SHOW` / `TRADE_SKILL_LIST_UPDATE`; unlearned recipes' schematics unverified in game |
 
 `PlaySoundFile` still exists, but the guide reports it fails on interface `.ogg` paths: use
 `PlaySound(SOUNDKIT.X)`.

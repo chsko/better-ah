@@ -510,8 +510,8 @@ function BrowseView:itemByID(id)
 end
 
 -- The item a search that found nothing was for (#448): the item shift-clicked into the search box, or the
--- one whose name the scans know. { itemID, suffix, name, known = false when the name isn't known }, or nil
--- for a blank search.
+-- one whose name the scans know, or any item in the companion's name list (#454). { itemID, suffix, name,
+-- known = false when the name isn't known }, or nil for a blank search.
 function BrowseView:unlistedItem(text)
   text = (text or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then return nil end
@@ -524,6 +524,9 @@ function BrowseView:unlistedItem(text)
   local orders = self.window.buyOrdersView
   local id, name
   if orders and orders.findItem then id, name = orders:findItem(text:lower()) end
+  if id then return { itemID = id, suffix = 0, name = name } end
+  -- Any Forever item, from the name list the companion app syncs (#454).
+  if ns.ItemNames then id, name = ns.ItemNames.find(ns.ItemNamesData, text) end
   if id then return { itemID = id, suffix = 0, name = name } end
   return { name = text, known = false }
 end

@@ -11,7 +11,7 @@ local function setup(opts)
   local core = { "Money", "Time", "MarketKey", "MarketValue", "Disenchant", "ValueHistory", "Targets", "Sniper",
     "PriceDB", "CharacterRecords", "MatFloors", "EssenceSwap", "Posting", "PostQueue", "SelfTest", "Probes",
     "Purchases", "SnipeProfit", "TooltipPrices", "MyAuctions", "MyBids", "Ledger", "Investments", "BuyOrders",
-    "ItemSnipes",
+    "ItemSnipes", "ItemNames",
     "PriceHistory", "SellTimes", "SnipeTimes", "VendorPrices", "Crafting" }
   for _, file in ipairs(core) do
     helper.load("BetterAH/Core/" .. file .. ".lua", ns)
@@ -7654,6 +7654,19 @@ describe("Item snipe for items nobody lists (#448)", function()
     assert.matches("Search again in a moment", view.status:GetText() .. (view.message or ""))
     searchFor(env, view, "279271")
     assert.equal("Snipe Felblood Soul Bag", view.unlistedButton:GetText())
+  end)
+
+  it("offers any Forever item from the synced name list (#454)", function()
+    local env, w, ns, view = setupEmpty()
+    env.itemNames[279271] = "Felblood Soul Bag"
+    env.listings[279271] = { item = true }
+    ns.ItemNamesData = { version = 1, chunks = { function(t) t[279271] = "Felblood Soul Bag" end } }
+    searchFor(env, view, "felblood soul bag")
+    assert.equal("Snipe Felblood Soul Bag", view.unlistedButton:GetText())
+    view.unlistedButton:Click()
+    w.itemSnipeView.form.modeBoxes.any:Click()
+    w.itemSnipeView.form.saveButton:Click()
+    assert.equal(279271, ns.itemSnipes:list()[1].key.itemID)
   end)
 
   it("says when no item has the typed ID (#450)", function()

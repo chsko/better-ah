@@ -11,10 +11,12 @@ local BuyOrdersView = {}
 BuyOrdersView.__index = BuyOrdersView
 
 -- Item takes the change as the pane is dragged (flex 2); the rest fit beside the narrowest list (420), 4 apart,
--- each wide enough for its heading on one line.
+-- each wide enough for its heading on one line. Spent holds two gold amounts on one line ("999g 99s / 999g 99s";
+-- at 84 "15g 20s / 15g 20s" wrapped, #437). The room comes from Max each and Cheapest, which show gold and silver
+-- only once there is gold ("45g 12s", Money.short), and from Bought ("200/200").
 BuyOrdersView.COLUMNS = {
-  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 60 }, { "Bought", 254, 50 },
-  { "Spent", 308, 84 }, { "Cheapest", 396, 60 }, { "Status", 460, 58 },
+  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 56 }, { "Bought", 250, 44 },
+  { "Spent", 298, 102 }, { "Cheapest", 404, 56 }, { "Status", 464, 54 },
 }
 -- The button row above the list; the column headings sit 32 below this, just under the buttons, with no status
 -- line between (the status sits beside Start).
@@ -150,6 +152,10 @@ function BuyOrdersView:build(f, x, y, width, height)
   self.rows = w:buildRows(list, BuyOrdersView.COLUMNS, function(i) self:selectRow(i) end,
     function(offset) self.offset = offset; self:render() end)
   for r, cells in ipairs(self.rows) do
+    -- One line per row: a long value is cut, never wrapped onto the next row (#437).
+    for _, cell in ipairs(cells) do
+      if cell.SetWordWrap then cell:SetWordWrap(false) end
+    end
     local box = env.CreateFrame("CheckButton", nil, cells.button, "UICheckButtonTemplate")
     box:SetSize(18, 18)
     box:SetPoint("LEFT", cells.button, "LEFT", 2, 0)
@@ -559,10 +565,10 @@ function BuyOrdersView:render()
       local price = self:prices(o.item)
       cells[1]:SetText("")
       cells[2]:SetText(o.on and not filled and o.name or color(BuyOrdersView.COLORS.dim, o.name))
-      cells[3]:SetText(money(o.max))
+      cells[3]:SetText(ns.Money.short(o.max))
       cells[4]:SetText(string.format("%d/%d", o.bought, o.n))
       cells[5]:SetText(string.format("%s / %s", ns.Money.short(o.spent), ns.Money.short(o.budget)))
-      cells[6]:SetText(price and money(price) or color(BuyOrdersView.COLORS.dim, "-"))
+      cells[6]:SetText(price and ns.Money.short(price) or color(BuyOrdersView.COLORS.dim, "-"))
       cells[7]:SetText(BuyOrdersView.statusText(o, self.ready[o.id]))
       cells.check:SetChecked(o.on)
       cells.check:Show()

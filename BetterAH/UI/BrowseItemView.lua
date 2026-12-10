@@ -662,19 +662,7 @@ function ItemView:snipe()
     return self:say(self.loadError and "Refresh to look up its auctions, then press Snipe."
       or "Wait until its auctions are looked up, then press Snipe.")
   end
-  if commodity then
-    local orders = self.window.buyOrdersView
-    if not orders then return end
-    self.window:select("orders")
-    -- An open order form keeps its draft: Save or Cancel it first.
-    if orders.editing then
-      orders.message = "Save or cancel this order first, then press Snipe on " .. (row.name or "the item") .. " again."
-      return orders:render()
-    end
-    orders:newOrder()
-    orders.inputs.name:SetText(row.name or "")
-    return orders:render()
-  end
+  if commodity then return ns.ItemSnipeView.toBuyOrder(self.window, row.name) end
   local key = row.itemKey
   if not self.snipeForm or not key then return end
   showAll(self.itemControls, false)

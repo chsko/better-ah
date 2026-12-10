@@ -265,6 +265,36 @@ function View:deleteSelected()
   self:render()
 end
 
+-- Opens Buy orders with a new order for a stackable item (#443): Buy orders buy those cheapest first. An
+-- open order form keeps its draft and says so.
+function View.toBuyOrder(window, name)
+  local orders = window.buyOrdersView
+  if not orders then return end
+  window:select("orders")
+  if orders.editing then
+    orders.message = "Save or cancel this order first, then press Snipe on " .. (name or "the item") .. " again."
+    return orders:render()
+  end
+  orders:newOrder()
+  orders.inputs.name:SetText(name or "")
+  orders:render()
+end
+
+-- Opens this view with the Snipe form for item = { key, name, quality, value } (#448: an item nobody has
+-- listed, picked from Browse's empty result).
+function View:openForm(item)
+  local form = self.form
+  if form:isOpen() and not ns.ItemSnipes.looseKey(form.item.key, item.key) then
+    -- Another snipe's edit is still open here: keep its draft.
+    self.window:select("itemsnipe")
+    form.message = "Save or cancel this snipe first, then press Snipe on " .. (item.name or "the item") .. " again."
+    return self:render()
+  end
+  form:open(item)
+  self.window:select("itemsnipe")
+  self:render()
+end
+
 function View:formClosed(saved)
   if saved then
     self.selected = saved.id

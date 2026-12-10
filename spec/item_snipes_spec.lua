@@ -140,6 +140,20 @@ describe("ItemSnipes", function()
       assert.is_nil(snipes:renew(99))
     end)
 
+    it("finds a snipe made with no item level for the item's listed key (#448)", function()
+      local snipes = ItemSnipes.new({})
+      local s = robe(snipes, { key = { itemID = 15405, itemSuffix = 596 } })
+      assert.equal(0, s.key.itemLevel)
+      assert.equal(s, snipes:forKey(MONKEY))
+      assert.is_nil(snipes:forKey({ itemID = 15405, itemLevel = 30, itemSuffix = 590 }))
+    end)
+
+    it("reads the item, suffix and name from a link", function()
+      assert.same({ 15405, 596, "Bandit Cinch of the Monkey" },
+        { ItemSnipes.fromLink("|cff1eff00|Hitem:15405::::::596:12:60:::::|h[Bandit Cinch of the Monkey]|h|r") })
+      assert.is_nil(ItemSnipes.fromLink("Bandit Cinch"))
+    end)
+
     it("finds a snipe by item key", function()
       local snipes = ItemSnipes.new({})
       local s = robe(snipes, { key = MONKEY })

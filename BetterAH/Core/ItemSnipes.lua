@@ -129,12 +129,32 @@ function ItemSnipes:list()
   return self.store.list
 end
 
--- The snipe of an item key, or nil.
+-- Whether two keys are the same item and suffix, where item level 0 stands for any level (#448). The
+-- suffix sign in links is unverified, so suffixes compare by size.
+function ItemSnipes.looseKey(a, b)
+  if not (type(a) == "table" and type(b) == "table" and a.itemID == b.itemID) then return false end
+  if math.abs(a.itemSuffix or 0) ~= math.abs(b.itemSuffix or 0) then return false end
+  return (a.itemLevel or 0) == 0 or (b.itemLevel or 0) == 0 or a.itemLevel == b.itemLevel
+end
+
+-- The snipe of an item key, or nil. A snipe made for an item nobody had listed has item level 0 (#448): it
+-- stands for that item and suffix at any level, so it is found for the listed key too; and a level-0 key
+-- (an item nobody lists now) finds a snipe made at the item's level. An exact match wins.
 function ItemSnipes:forKey(key)
+  if type(key) ~= "table" then return nil end
+  local loose
   for _, s in ipairs(self.store.list) do
     if ItemSnipes.sameKey(s.key, key) then return s end
+    if not loose and ItemSnipes.looseKey(s.key, key) then loose = s end
   end
-  return nil
+  return loose
+end
+
+-- The item ID, suffix ID and name in an item link ("|Hitem:id:...|h[Name]|h"), or nil.
+function ItemSnipes.fromLink(link)
+  local id, suffix = ItemSnipes.linkSuffix(link)
+  if not id or id <= 0 then return nil end
+  return id, suffix, link:match("|h%[(.-)%]|h")
 end
 
 -- Changes the fields in f (n = false clears the count), keeping progress. Returns the snipe, or nil and
@@ -226,7 +246,7 @@ end
 -- Whether a listing is of the snipe's exact item: its own item key when it has one, else the item and suffix
 -- in its link. A listing with neither is taken as the searched key's (the search was for that key).
 local function ofItem(s, l)
-  if type(l.key) == "table" then return ItemSnipes.sameKey(s.key, l.key) end
+  if type(l.key) == "table" then return ItemSnipes.looseKey(s.key, l.key) end
   local id, suffix = ItemSnipes.linkSuffix(l.link)
   if id then return id == s.key.itemID and math.abs(suffix) == math.abs(s.key.itemSuffix or 0) end
   return true

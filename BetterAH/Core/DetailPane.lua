@@ -15,7 +15,7 @@ DetailPane.MIN_COLUMN = 40
 -- The views whose pane can be resized (Christian, #236): every view with a detail pane but Settings, and
 -- not Disenchant snipe, whose band graphs are drawn for the default width.
 DetailPane.VIEWS = { post = true, auctions = true, browse = true, bids = true, ledger = true, prices = true,
-  alts = true, investments = true, orders = true }
+  alts = true, investments = true, orders = true, crafting = true }
 
 function DetailPane.resizable(view)
   return DetailPane.VIEWS[view] == true

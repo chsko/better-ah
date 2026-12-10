@@ -1,0 +1,482 @@
+-- The Crafting profit view (#426): recipes of every profession window opened on any character, with what
+-- the reagents cost now, what the craft sells for and the profit per craft. Layout follows the mockup linked
+-- from #423. This file only draws and wires; the rules live in Core/Crafting.lua.
+local _, ns = ...
+ns = ns or {}
+
+local CraftingView = {}
+CraftingView.__index = CraftingView
+
+CraftingView.COLUMNS = {
+  { "Recipe", 4, 176, "LEFT" }, { "Crafter", 184, 70, "LEFT" }, { "", 258, 34, "LEFT" }, { "Cost", 296, 66 },
+  { "Sells for", 366, 76 }, { "Profit", 446, 72 },
+}
+-- The filter row and the status line above the list; the column headings sit 32 below.
+CraftingView.TOP_ROWS = 30
+CraftingView.ROWS = 19
+CraftingView.REFRESH_WIDTH = 80
+CraftingView.FOOTER = "Cost and Sells for use the cheapest listing now. Sells for is after the 5% AH cut."
+-- Short profession names for the narrow column.
+CraftingView.SHORT = { Enchanting = "Ench", Leatherworking = "LW", Blacksmithing = "BS", Tailoring = "Tail",
+  Alchemy = "Alch", Engineering = "Eng", Cooking = "Cook", ["First Aid"] = "Aid", Jewelcrafting = "JC",
+  Mining = "Mine", Poisons = "Pois" }
+CraftingView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", warn = "ffff9933" }
+
+local function color(code, text) return "|c" .. code .. text .. "|r" end
+local function money(c) return ns.Money.format(c) end
+
+function CraftingView.signed(c)
+  if not c then return color(CraftingView.COLORS.dim, "-") end
+  if c > 0 then return color(CraftingView.COLORS.up, "+" .. money(c)) end
+  if c < 0 then return color(CraftingView.COLORS.down, "-" .. money(-c)) end
+  return "0c"
+end
+
+-- A character key ("Name-6841") as shown: the name.
+function CraftingView.charName(key)
+  return (tostring(key):match("^(.-)%-%d+$")) or tostring(key)
+end
+
+function CraftingView.new(window, addon)
+  return setmetatable({ window = window, env = window.env, addon = addon, offset = 0,
+    filters = { profitable = false } }, CraftingView)
+end
+
+function CraftingView:book()
+  local addon = self.addon
+  if not addon.recipes then addon.recipes = ns.Crafting.new({}) end
+  return addon.recipes
+end
+
+function CraftingView:now()
+  local f = self.env.GetServerTime
+  return type(f) == "function" and f() or 0
+end
+
+function CraftingView:marketKey()
+  return ns.AuctionAPI and ns.AuctionAPI.currentMarket and ns.AuctionAPI.currentMarket(self.env) or nil
+end
+
+function CraftingView:searchAPI()
+  local api = self.addon.postingAPI
+  return api and api.open and self.window.model.mode == "better" and api or nil
+end
+
+-- The price functions for the current market: market value, the latest scan's or lookup's cheapest
+-- (PriceDB:current) and vendor prices, by item ID.
+function CraftingView:sources()
+  local prices, key, now = self.addon.prices, self:marketKey(), self:now()
+  local function marketOf(id)
+    return prices and key and prices.marketValue and prices:marketValue(key, "i:" .. id, now) or nil
+  end
+  local function currentOf(id)
+    return prices and key and prices.current and prices:current(key, "i:" .. id) or nil
+  end
+  local vendor = self.addon.vendorPrices
+  local function vendorOf(id) return vendor and vendor:price(id) or nil end
+  return marketOf, currentOf, vendorOf
+end
+
+-- What Disenchant needs to know about a crafted item (with bind), or nil while it isn't in the client's cache.
+function CraftingView:itemInfo(id)
+  local api = self.addon.auctionAPI
+  return api and api.itemInfo and api:itemInfo("i:" .. id) or nil
+end
+
+-- The disenchant materials of a crafted item (and the greater essence a lesser one combines into), by ID.
+function CraftingView:matsOf(id)
+  local info = self:itemInfo(id)
+  local yields = info and ns.Disenchant.yields(info, ns.Disenchant.options(self.addon.disenchant))
+  if not yields then return nil end
+  local out = {}
+  for _, y in ipairs(yields) do
+    out[#out + 1] = y.id
+    if ns.Disenchant.GREATER[y.id] then out[#out + 1] = ns.Disenchant.GREATER[y.id] end
+  end
+  return out
+end
+
+-- What a crafted item brings in: its cheapest listing, its disenchant value after the cut (materials priced
+-- the same way as reagents, Arcane Salvager per the Disenchant setting) and whether it is soulbound.
+function CraftingView:productOf(priceOf, ahOf)
+  local opts = ns.Disenchant.options(self.addon.disenchant)
+  return function(id)
+    local lowest = ahOf(id)
+    local info = self:itemInfo(id)
+    local de
+    if info then
+      local value = ns.Disenchant.value(info, function(mat) return (priceOf(mat)) end, opts)
+      de = value and ns.Disenchant.net(value) or nil
+      if de and de <= 0 then de = nil end
+    end
+    return { lowest = lowest, de = de, bound = info ~= nil and info.bind == 1 }
+  end
+end
+
+-- Every stored recipe with its numbers, and the oldest price time among their items.
+function CraftingView:data()
+  local marketOf, currentOf, vendorOf = self:sources()
+  local priceOf = ns.Crafting.priceOf(marketOf, currentOf, vendorOf)
+  local ahPrice = ns.Crafting.priceOf(marketOf, currentOf, nil)
+  local function ahOf(id)
+    local each, source = ahPrice(id)
+    return source == "ah" and each or nil
+  end
+  local productOf = self:productOf(priceOf, ahOf)
+  local rows, oldest = {}, nil
+  local function saw(id)
+    local c = currentOf(id)
+    if c and c.seen and not vendorOf(id) and (not oldest or c.seen < oldest) then oldest = c.seen end
+  end
+  for _, r in ipairs(self:book():list()) do
+    local n = ns.Crafting.row(r, priceOf, productOf)
+    for k, v in pairs(n) do r[k] = v end
+    r.market = {}
+    for _, part in ipairs(r.parts) do
+      local _, _, value = priceOf(part.item)
+      r.market[part.item] = value
+    end
+    local _, _, productValue = ahPrice(r.item)
+    r.productValue = productValue
+    r.productLowest = ahOf(r.item)
+    if r.saleSource == "de" then
+      for _, m in ipairs(self:matsOf(r.item) or {}) do saw(m) end
+    else
+      saw(r.item)
+    end
+    for _, g in ipairs(r.reagents) do saw(g.item) end
+    rows[#rows + 1] = r
+  end
+  return rows, oldest, vendorOf
+end
+
+function CraftingView:build(f, x, y, width, height)
+  local env, w = self.env, self.window
+  local panel = env.CreateFrame("Frame", nil, f)
+  panel:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
+  panel:SetSize(width, height)
+  panel:EnableMouseWheel(true)
+  panel:SetScript("OnMouseWheel", function(_, delta) self:scroll(-delta * 3) end)
+  self.panel, self.width = panel, width
+
+  local filters = self.filters
+  self.drops = {}
+  local prof = ns.Dropdown.radio(env, panel, { width = 130, title = "Profession",
+    tip = "Show one profession's recipes.", empty = "All professions",
+    options = function() return self:options("profession", "All professions") end,
+    get = function() return filters.profession or false end,
+    set = function(v) filters.profession = v or nil; self.offset = 0; self:render() end })
+  prof:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+  local char = ns.Dropdown.radio(env, panel, { width = 130, title = "Character",
+    tip = "Show one character's recipes.", empty = "All characters",
+    options = function() return self:options("char", "All characters") end,
+    get = function() return filters.char or false end,
+    set = function(v) filters.char = v or nil; self.offset = 0; self:render() end })
+  char:SetPoint("LEFT", prof, "RIGHT", 6, 0)
+  self.drops = { prof, char }
+
+  local profitable = env.CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+  profitable:SetSize(22, 22)
+  profitable:SetPoint("LEFT", char, "RIGHT", 6, 0)
+  profitable:SetScript("OnClick", function(b)
+    filters.profitable = b:GetChecked() and true or false
+    self.offset = 0
+    self:render()
+  end)
+  ns.Window.tooltip(env, profitable, "Profitable only", "Hide recipes that lose money or have no price.")
+  local label = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  label:SetPoint("LEFT", profitable, "RIGHT", 0, 0)
+  label:SetText("Profitable only")
+  self.profitableBox = profitable
+
+  local search = env.CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+  search:SetSize(100, 20)
+  search:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -1)
+  search:SetAutoFocus(false)
+  search:SetScript("OnTextChanged", function(e)
+    filters.search = e:GetText()
+    self.offset = 0
+    self:render()
+  end)
+  search:SetScript("OnEscapePressed", function(e) e:ClearFocus() end)
+  search:SetScript("OnEnterPressed", function(e) e:ClearFocus() end)
+  ns.Window.tooltip(env, search, "Search", "Show recipes whose name has this text.")
+  self.searchBox = search
+
+  local status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -28)
+  status:SetWidth(width - 24 - CraftingView.REFRESH_WIDTH - 8)
+  status:SetJustifyH("LEFT")
+  if status.SetWordWrap then status:SetWordWrap(false) end
+  self.status = status
+
+  local refresh = env.CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  refresh:SetSize(CraftingView.REFRESH_WIDTH, 20)
+  refresh:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -24)
+  refresh:SetText("Refresh")
+  refresh:SetScript("OnClick", function() self:checkPrices() end)
+  -- Its tooltip says why it is greyed out, so it must answer the mouse while disabled.
+  if refresh.SetMotionScriptsWhileDisabled then refresh:SetMotionScriptsWhileDisabled(true) end
+  ns.Window.tooltip(env, refresh, "Refresh", "Check the auction house's prices of every reagent and crafted "
+    .. "item now. Needs the auction house open.")
+  self.refreshButton = refresh
+
+  local list = env.CreateFrame("Frame", nil, panel)
+  list:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -CraftingView.TOP_ROWS)
+  list:SetSize(width, height - CraftingView.TOP_ROWS)
+  list:EnableMouseWheel(true)
+  list:SetScript("OnMouseWheel", function(_, delta) self:scroll(-delta * 3) end)
+  self.list = list
+  self.rows = w:buildRows(list, CraftingView.COLUMNS, function(i) self:selectRow(i) end,
+    function(offset) self.offset = offset; self:render() end, nil, CraftingView.ROWS)
+
+  local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -CraftingView.TOP_ROWS - 62)
+  empty:SetWidth(width - 40)
+  empty:SetJustifyH("LEFT")
+  self.empty = empty
+
+  local footer = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 6)
+  footer:SetWidth(width - 24)
+  footer:SetJustifyH("LEFT")
+  if footer.SetWordWrap then footer:SetWordWrap(false) end
+  footer:SetText(CraftingView.FOOTER)
+  self.footer = footer
+  return panel
+end
+
+-- The drop-down choices for a field ("profession" or "char") among the recipes, "All" first.
+function CraftingView:options(field, all)
+  local seen, out = {}, { { false, all } }
+  local values = {}
+  for _, r in ipairs(self.cache and self.cache.rows or {}) do
+    if not seen[r[field]] then
+      seen[r[field]] = true
+      values[#values + 1] = r[field]
+    end
+  end
+  table.sort(values)
+  for _, v in ipairs(values) do
+    out[#out + 1] = { v, field == "char" and CraftingView.charName(v) or v }
+  end
+  return out
+end
+
+function CraftingView:layoutPanes(listWidth)
+  self.width = listWidth
+  self.panel:SetWidth(listWidth)
+  self.list:SetWidth(listWidth)
+  ns.Window.layoutRows(self.rows, self.list, ns.Window.fitColumns(CraftingView.COLUMNS, listWidth, true, 1),
+    listWidth)
+  self.status:SetWidth(listWidth - 24 - CraftingView.REFRESH_WIDTH - 8)
+  self.empty:SetWidth(listWidth - 40)
+  self.footer:SetWidth(listWidth - 24)
+end
+
+function CraftingView:show()
+  self.dirty = true
+  self:render()
+  self:checkPrices(ns.Crafting.STALE)
+end
+
+function CraftingView:hide()
+  local api = self.addon.postingAPI
+  if self.checking and api and api.drop then api:drop(self) end
+  for _, d in ipairs(self.drops or {}) do d:CloseMenu() end
+  if self.searchBox then self.searchBox:ClearFocus() end
+end
+
+function CraftingView:reset()
+  self.checking, self.checkNote, self.checkedAt, self.dirty = nil, nil, nil, true
+end
+
+-- The rows with their numbers, worked out again only when prices may have changed (opening the view, a
+-- price check answering): filtering, scrolling and selecting reuse them.
+function CraftingView:cached()
+  if self.dirty or not self.cache then
+    local rows, oldest = self:data()
+    self.cache, self.dirty = { rows = rows, oldest = oldest }, false
+  end
+  return self.cache.rows, self.cache.oldest
+end
+
+-- Looks up reagents and crafted items on the auction house (as Investments' Refresh, #411): with maxAge
+-- only those whose price is older; without, all of them.
+function CraftingView:checkPrices(maxAge)
+  local api = self:searchAPI()
+  if self.checking or not api then return end
+  local _, currentOf, vendorOf = self:sources()
+  self.checkedAt = self.checkedAt or {}
+  local items = ns.Crafting.toCheck(self:book():list(), function(id)
+    local c = currentOf(id)
+    local seen, checked = c and c.seen, self.checkedAt[id]
+    if checked and (not seen or checked > seen) then return checked end
+    return seen
+  end, self:now(), maxAge, function(id)
+    local info = self:itemInfo(id)
+    return vendorOf(id) ~= nil or (info ~= nil and info.bind == 1)
+  end, function(id) return self:matsOf(id) end)
+  if #items == 0 then return end
+  local run = { done = 0, total = #items, failed = 0 }
+  self.checking, self.checkNote = run, nil
+  local itemsAPI = self.addon.auctionAPI
+  for _, it in ipairs(items) do
+    local name = itemsAPI and itemsAPI.itemName and itemsAPI:itemName("i:" .. it.item) or nil
+    local entry = ns.PostingAPI.commodityEntry(self.env, it.item, name)
+    entry.tag = self
+    api:search(entry, function(listings, complete)
+      if self.checking ~= run then return end
+      run.done = run.done + 1
+      if complete == "dropped" then
+        run.dropped = true
+      elseif listings and complete == true then
+        self.checkedAt[it.item] = self:now()
+        self.window:sawListings(entry, listings, name)
+      else
+        self.checkedAt[it.item] = self:now()
+        run.failed, run.why = run.failed + 1, listings and "the auction house didn't send every listing" or complete
+      end
+      if run.done >= run.total then
+        self.checking = nil
+        if run.failed > 0 then
+          self.checkNote = { short = run.failed == 1 and "1 price not checked"
+            or string.format("%d prices not checked", run.failed), why = tostring(run.why) }
+        end
+      end
+      self.dirty = true
+      if self.window.model.view == "crafting" then self:render() end
+    end)
+  end
+  self:render()
+end
+
+function CraftingView:scroll(by)
+  self.offset = math.max(0, self.offset + by)
+  self:render()
+end
+
+local function keyOf(r) return r.char .. "/" .. r.profession .. "/" .. r.id end
+
+function CraftingView:selectRow(i)
+  local row = self.shown and self.shown[i + self.offset]
+  if not row then return end
+  local key = keyOf(row)
+  self.selected = (self.selected ~= key) and key or nil
+  self:render()
+end
+
+function CraftingView:itemName(id)
+  local api = self.addon.auctionAPI
+  return api and api.itemName and api:itemName("i:" .. id) or ("item " .. id)
+end
+
+function CraftingView:render()
+  if not self.panel then return end
+  local all, oldest = self:cached()
+  local now = self:now()
+  local list = ns.Crafting.filter(all, self.filters)
+  self.shown = list
+  self.profitableBox:SetChecked(self.filters.profitable == true)
+  for _, d in ipairs(self.drops) do d.refresh() end
+  local visible = CraftingView.ROWS
+  self.offset = math.max(0, math.min(self.offset, math.max(0, #list - visible)))
+  ns.Window.syncScrollBar(self.rows.scrollBar, self.offset, #list)
+  local selected
+  local dim = CraftingView.COLORS.dim
+  for r = 1, visible do
+    local cells, row = self.rows[r], list[r + self.offset]
+    if row then
+      cells[1]:SetText(row.learned and row.name or (row.name .. color(dim, " (not learned)")))
+      cells[2]:SetText(CraftingView.charName(row.char))
+      cells[3]:SetText(color(dim, CraftingView.SHORT[row.profession] or row.profession:sub(1, 4)))
+      cells[4]:SetText(row.cost and row.cost > 0 and money(row.cost) or color(dim, "-"))
+      cells[5]:SetText(row.sale and (money(row.sale) .. (row.saleSource == "de" and color(dim, " DE") or ""))
+        or color(dim, "-"))
+      cells[6]:SetText(row.missing and color(dim, "no price") or CraftingView.signed(row.profit))
+      cells.button:Show()
+    else
+      for _, cell in ipairs(cells) do cell:SetText("") end
+      cells.button:Hide()
+    end
+    cells.button.selectedTexture:SetShown(row ~= nil and keyOf(row) == self.selected)
+  end
+  for _, row in ipairs(list) do
+    if keyOf(row) == self.selected then selected = row end
+  end
+  if not selected then self.selected = nil end
+
+  local check, parts = self.checking, {}
+  if check then
+    parts[1] = color(dim, string.format("Checking prices: %d of %d", math.min(check.done + 1, check.total),
+      check.total))
+  elseif self.checkNote then
+    parts[1] = color(CraftingView.COLORS.warn, self.checkNote.short)
+  elseif oldest then
+    parts[1] = color(dim, "Prices " .. ns.Time.ago(oldest, now))
+  end
+  if #all > 0 then parts[#parts + 1] = color(dim, string.format("%d of %d recipes shown.", #list, #all)) end
+  self.status:SetText(table.concat(parts, ". "))
+  self.refreshButton:SetEnabled(self:searchAPI() ~= nil and not self.checking and #all > 0)
+  self.footer:SetText(self.checkNote and "Some prices weren't checked. Press Refresh to try again."
+    or CraftingView.FOOTER)
+  self.empty:SetShown(#list == 0)
+  self.empty:SetText(#all == 0 and "No recipes yet.\nOpen a profession window on each character to add its recipes."
+    or "No recipe matches these filters.")
+  if self.window.model.view == "crafting" then self:renderDetail(selected) end
+end
+
+function CraftingView:renderDetail(row)
+  local w = self.window
+  if not row then
+    w.detailTitle:SetText("Crafting profit")
+    w.detailBody:SetText("Select a recipe to see its reagents.\n\nRecipes come from each profession window "
+      .. "you open, on every character.")
+    return
+  end
+  local c = CraftingView.COLORS
+  w.detailTitle:SetText(row.name)
+  local lines = {}
+  local function add(text) lines[#lines + 1] = text end
+  add(color(c.dim, CraftingView.charName(row.char) .. ", " .. row.profession
+    .. (row.learned and "" or ", not learned yet")))
+  add("")
+  local moved
+  for _, part in ipairs(row.parts) do
+    local value = row.market[part.item]
+    local name = self:itemName(part.item)
+    local each = part.each and money(part.each) or color(c.dim, "no price")
+    local tail = ""
+    if part.source == "vendor" then
+      tail = color(c.dim, "  vendor")
+    elseif value and part.each then
+      local stale = ns.Crafting.moved(part.each, value)
+      tail = color(stale and c.warn or c.dim, "  value " .. money(value))
+      if stale and not moved then moved = name end
+    end
+    add(string.format("%d x %s  %s", part.n, name, each) .. tail)
+  end
+  add("")
+  add(color(c.dim, "Reagents: ") .. (row.cost > 0 and money(row.cost) or "-"))
+  if row.sale then
+    local how = row.saleSource == "de" and "disenchanted, after the 5% cut"
+      or ("cheapest " .. money(row.productLowest or 0) .. ", less 5%")
+    if (row.made or 1) ~= 1 then how = how .. string.format(", %s made", tostring(row.made)) end
+    add(color(c.dim, "Sells for (" .. how .. "): ") .. money(row.sale))
+  else
+    add(color(c.dim, "Sells for: ") .. color(c.dim, "no price"))
+  end
+  if row.productValue and row.productLowest and ns.Crafting.moved(row.productLowest, row.productValue) then
+    add(color(c.warn, "Market value " .. money(row.productValue) .. " is far from the cheapest listing."))
+  end
+  add(color(c.dim, "Profit per craft: ") .. (row.missing and color(c.dim, "needs every price")
+    or CraftingView.signed(row.profit)))
+  if moved then
+    add("")
+    add(color(c.warn, moved .. "'s price moved away from its market value. Profit uses the cheapest listing."))
+  end
+  w.detailBody:SetText(table.concat(lines, "\n"))
+end
+
+ns.CraftingView = CraftingView
+return CraftingView

@@ -171,5 +171,61 @@ function Crafting.row(recipe, priceOf, productOf)
     profit = not missing and sale - cost or nil }
 end
 
+-- The view's list (#426): rows ({ recipe fields, char, profession, profit, missing, ... }) kept by
+-- f = { profession, char, profitable = true, search = text } (nil fields keep everything), sorted by profit
+-- per craft, highest first; rows without a profit last, by name.
+function Crafting.filter(rows, f)
+  f = f or {}
+  local search = type(f.search) == "string" and f.search:lower():gsub("^%s+", ""):gsub("%s+$", "") or ""
+  local out = {}
+  for _, r in ipairs(rows or {}) do
+    local keep = (not f.profession or r.profession == f.profession) and (not f.char or r.char == f.char)
+      and (not f.profitable or (r.profit ~= nil and r.profit > 0))
+      and (search == "" or r.name:lower():find(search, 1, true) ~= nil)
+    if keep then out[#out + 1] = r end
+  end
+  table.sort(out, function(a, b)
+    if (a.profit ~= nil) ~= (b.profit ~= nil) then return a.profit ~= nil end
+    if a.profit and a.profit ~= b.profit then return a.profit > b.profit end
+    if a.name ~= b.name then return a.name < b.name end
+    return a.char < b.char
+  end)
+  return out
+end
+
+-- The items to look up for a price check (#426): every crafted item and reagent of recipes once, in order,
+-- as { item = id }, and the disenchant materials of each crafted item (matsOf(item) gives their IDs, or nil),
+-- since a disenchant value is priced from them. skipOf(id) true leaves an item out: vendor reagents (their
+-- price isn't the auction house's) and soulbound crafts (never listed). seenOf(id) gives the time of the
+-- item's current price, or nil. With maxAge only those older than that (or missing) at now; without, every one
+-- (the Refresh button).
+Crafting.STALE = 30 * 60 -- seconds; opening the view checks prices older than this
+
+function Crafting.toCheck(recipes, seenOf, now, maxAge, skipOf, matsOf)
+  local out, taken = {}, {}
+  local function add(id)
+    if taken[id] then return end
+    taken[id] = true
+    if skipOf and skipOf(id) then return end
+    local seen = seenOf(id)
+    if not maxAge or not seen or now - seen > maxAge then out[#out + 1] = { item = id } end
+  end
+  for _, r in ipairs(recipes or {}) do
+    add(r.item)
+    for _, g in ipairs(r.reagents) do add(g.item) end
+    for _, m in ipairs(matsOf and matsOf(r.item) or {}) do add(m) end
+  end
+  return out
+end
+
+-- Whether a price and its market value differ enough to say so (#426, the Nether Essence case): the
+-- cheapest listing at least STALE_SHARE above or below market value.
+Crafting.STALE_SHARE = 0.3
+function Crafting.moved(each, value)
+  each, value = positive(each), positive(value)
+  if not (each and value) then return false end
+  return math.abs(each - value) >= value * Crafting.STALE_SHARE
+end
+
 ns.Crafting = Crafting
 return Crafting

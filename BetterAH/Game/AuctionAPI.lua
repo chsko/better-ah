@@ -180,7 +180,7 @@ function AuctionAPI:itemName(item)
   return nonEmpty(items and try(items.GetItemNameByID, id)) or nonEmpty(try(self.env.GetItemInfo, id))
 end
 
--- What Disenchant needs to know about an item, from GetItemInfo: { id, quality, classID, level, equip },
+-- What Disenchant needs to know about an item, from GetItemInfo: { id, quality, classID, level, equip, bind },
 -- or nil while the item isn't in the client's cache.
 function AuctionAPI:itemInfo(item)
   local id = type(item) == "string" and tonumber(item:match("^i:(%d+)$"))
@@ -192,9 +192,9 @@ function AuctionAPI:itemInfo(item)
   local r = { pcall(get, id) }
   if not r[1] or r[2] == nil then return nil end
   -- name, link, quality, itemLevel, minLevel, type, subType, stackCount, equipLoc, texture, sellPrice, classID,
-  -- subclassID
+  -- subclassID, bindType (1 = binds on pickup)
   return { id = id, quality = r[4], level = r[5], required = r[6], equip = r[10], classID = r[13],
-    subclassID = r[14] }
+    subclassID = r[14], bind = r[15] }
 end
 
 -- An item's class, subclass and equip slot from GetItemInfoInstant, which answers without the item being

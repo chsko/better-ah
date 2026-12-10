@@ -183,4 +183,61 @@ describe("Crafting", function()
       assert.is_true(row.missing)
     end)
   end)
+
+  describe("filter", function()
+    local rows = {
+      { name = "Arcane Salvager", char = "Alt-1", profession = "Enchanting", profit = 1500 },
+      { name = "Mender's Shoes", char = "Alt-1", profession = "Leatherworking", profit = 17000 },
+      { name = "Lesser Eternal Wand", char = "Alt-1", profession = "Enchanting", profit = -3100 },
+      { name = "Unpriced", char = "Alt-1", profession = "Enchanting" },
+      { name = "Arcane Salvager", char = "Main-1", profession = "Enchanting", profit = 1500 },
+    }
+    local function names(list)
+      local out = {}
+      for _, r in ipairs(list) do out[#out + 1] = r.name .. "/" .. r.char end
+      return out
+    end
+
+    it("sorts by profit, unpriced last", function()
+      assert.same({ "Mender's Shoes/Alt-1", "Arcane Salvager/Alt-1", "Arcane Salvager/Main-1",
+        "Lesser Eternal Wand/Alt-1", "Unpriced/Alt-1" }, names(Crafting.filter(rows)))
+    end)
+
+    it("keeps one profession, one character, profitable ones or a name match", function()
+      assert.equal(4, #Crafting.filter(rows, { profession = "Enchanting" }))
+      assert.equal(1, #Crafting.filter(rows, { char = "Main-1" }))
+      assert.same({ "Mender's Shoes/Alt-1", "Arcane Salvager/Alt-1", "Arcane Salvager/Main-1" },
+        names(Crafting.filter(rows, { profitable = true })))
+      assert.same({ "Arcane Salvager/Alt-1", "Arcane Salvager/Main-1" }, names(Crafting.filter(rows,
+        { search = " salv " })))
+    end)
+  end)
+
+  describe("toCheck", function()
+    it("lists each product and reagent once, skipping vendor items and fresh prices", function()
+      local seen = { [LNE] = NOW - 60, [DUST] = NOW - 3600 }
+      local recipes = { salvager(), salvager({ id = 2, item = 777, reagents = { { item = LNE, n = 2 },
+        { item = 14341, n = 1 } } }) }
+      local function seenOf(id) return seen[id] end
+      local function vendorOf(id) return id == 14341 and 5000 or nil end
+      assert.same({ { item = SALVAGER }, { item = DUST }, { item = 777 } },
+        Crafting.toCheck(recipes, seenOf, NOW, Crafting.STALE, vendorOf))
+      assert.equal(4, #Crafting.toCheck(recipes, seenOf, NOW, nil, vendorOf))
+    end)
+
+    it("adds each crafted item's disenchant materials", function()
+      local function matsOf(id) return id == SALVAGER and { 10940, DUST } or nil end
+      assert.same({ { item = SALVAGER }, { item = LNE }, { item = DUST }, { item = 10940 } },
+        Crafting.toCheck({ salvager() }, function() return nil end, NOW, nil, nil, matsOf))
+    end)
+  end)
+
+  describe("moved", function()
+    it("says when the cheapest listing is far from market value", function()
+      assert.is_true(Crafting.moved(8800, 5500))
+      assert.is_true(Crafting.moved(3000, 5500))
+      assert.is_false(Crafting.moved(800, 790))
+      assert.is_false(Crafting.moved(nil, 790))
+    end)
+  end)
 end)

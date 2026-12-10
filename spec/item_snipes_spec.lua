@@ -29,6 +29,12 @@ describe("ItemSnipes", function()
       assert.same(MONKEY, s.key)
     end)
 
+    it("keeps the item's quality for its colour", function()
+      local snipes = ItemSnipes.new({})
+      assert.equal(3, snipes:add({ name = "Robe", key = ROBE, quality = 3, mode = "any" }).quality)
+      assert.is_nil(snipes:add({ name = "Robe", key = ROBE, quality = "x", mode = "any" }).quality)
+    end)
+
     it("takes the bare name out of an item link", function()
       local s = robe(ItemSnipes.new({}), { name = "|cff0070dd|Hitem:18853::::::::60|h[Robe of Winter Night]|h|r" })
       assert.equal("Robe of Winter Night", s.name)

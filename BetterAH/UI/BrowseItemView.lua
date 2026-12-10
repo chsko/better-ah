@@ -84,6 +84,17 @@ function ItemView:build(parent, width, height)
   refresh:SetScript("OnClick", function() self:load() end)
   ns.Window.tooltip(env, refresh, "Refresh", "Look up this item's auctions again.")
   self.refreshButton = refresh
+  -- Snipe (#443): watch this item in Item snipe; a commodity goes to a new Buy order instead. It sits at the
+  -- right of the tabs' row, under Refresh, so the item's name keeps its room on the top line.
+  local snipe = button(env, panel, "Snipe", 70)
+  snipe:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, ItemView.TABS_TOP)
+  snipe:SetScript("OnClick", function() self:snipe() end)
+  ns.Window.tooltip(env, snipe, "Snipe", "Watch this item in Item snipe and get offered every listing at or "
+    .. "under your max. On herbs, mats and other stackables it makes a Buy order instead.")
+  self.snipeButton = snipe
+  if ns.ItemSnipeForm then
+    self.snipeForm = ns.ItemSnipeForm.new(w, self.addon, function(saved) self:snipeClosed(saved) end)
+  end
   local value = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   value:SetPoint("RIGHT", refresh, "LEFT", -10, 0)
   value:SetJustifyH("RIGHT")
@@ -127,6 +138,7 @@ function ItemView:build(parent, width, height)
   message:SetJustifyH("LEFT")
   message:Hide()
   self.messageText = message
+  if self.snipeForm then self.snipeForm:build() end
   return panel
 end
 
@@ -249,6 +261,7 @@ end
 -- Hides the detail panel controls (another view, or the results list, is showing).
 function ItemView:hideControls()
   if not self.itemControls then return end
+  if self.snipeForm then self.snipeForm:hide() end
   showAll(self.itemControls, false)
   showAll(self.commodityControls, false)
   self.goldText:Hide()
@@ -256,6 +269,7 @@ function ItemView:hideControls()
 end
 
 function ItemView:open(row)
+  if self.snipeForm and self.snipeForm:isOpen() then self.snipeForm:close() end
   if self.api and self:api() then self:api():cancelCommodity() end
   self.row, self.list, self.rows, self.ladder, self.selected = row, nil, nil, nil, nil
   self.quoted, self.message, self.offset, self.busy, self.sending = nil, nil, 0, nil, nil
@@ -267,6 +281,7 @@ function ItemView:open(row)
 end
 
 function ItemView:close()
+  if self.snipeForm and self.snipeForm:isOpen() then self.snipeForm:close() end
   local api = self:api()
   if api then api:cancelCommodity() end
   self.row, self.loadJob, self.quoted, self.busy, self.quoting, self.sending = nil, nil, nil, nil, nil, nil
@@ -614,6 +629,7 @@ end
 -- The detail panel: what is selected, and the controls to buy it. On the Price history tab the range's
 -- numbers go above that, so the buy controls still make sense.
 function ItemView:renderDetail()
+  if self.snipeForm and self.snipeForm:isOpen() then return self:renderSnipeDetail() end
   self:renderBuyDetail()
   local h = self.historyDetail
   if not (h and self:tab() == "history") then return end
@@ -627,6 +643,71 @@ function ItemView:renderDetail()
   end
   if buyBody and buyBody ~= "" then lines[#lines + 1] = buyBody end
   w.detailTitle:SetText(h.title)
+  w.detailBody:SetText(table.concat(lines, "\n"))
+end
+
+-- Whether the page's item is a commodity: its auctions say so once looked up, the browse row before.
+function ItemView:commodity()
+  if self.list then return self.list.commodity == true end
+  return self.row and self.row.commodity
+end
+
+-- Snipe: a commodity opens Buy orders with a new order for it; an item opens the Snipe form here.
+function ItemView:snipe()
+  local row = self.row
+  if not row then return end
+  if self.busy or self.quoted then return self:say("Wait for this buy to finish, then press Snipe.") end
+  local commodity = self:commodity()
+  if commodity == nil then
+    return self:say(self.loadError and "Refresh to look up its auctions, then press Snipe."
+      or "Wait until its auctions are looked up, then press Snipe.")
+  end
+  if commodity then
+    local orders = self.window.buyOrdersView
+    if not orders then return end
+    self.window:select("orders")
+    -- An open order form keeps its draft: Save or Cancel it first.
+    if orders.editing then
+      orders.message = "Save or cancel this order first, then press Snipe on " .. (row.name or "the item") .. " again."
+      return orders:render()
+    end
+    orders:newOrder()
+    orders.inputs.name:SetText(row.name or "")
+    return orders:render()
+  end
+  local key = row.itemKey
+  if not self.snipeForm or not key then return end
+  showAll(self.itemControls, false)
+  showAll(self.commodityControls, false)
+  self.goldText:Hide()
+  self.snipeForm:open({ key = { itemID = key.itemID, itemLevel = key.itemLevel, itemSuffix = key.itemSuffix },
+    name = row.name or "", quality = row.quality, value = row.value })
+  self:render()
+end
+
+function ItemView:snipeClosed(saved)
+  if saved then
+    self.message = "Sniping " .. saved.name .. ". Start it in Item snipe."
+  end
+  self:render()
+end
+
+-- The detail panel while the Snipe form is open: the item's prices above the form.
+function ItemView:renderSnipeDetail()
+  local w, f = self.window, self.snipeForm
+  showAll(self.itemControls, false)
+  showAll(self.commodityControls, false)
+  self.goldText:Hide()
+  self.messageText:Hide()
+  f:render() -- first: it finds the item's snipe as it is now, which the title names
+  w.detailTitle:SetText(f:title())
+  local cheapest
+  for _, r in ipairs(self.rows or {}) do
+    if not r.own and r.buyout and (not cheapest or r.buyout < cheapest) then cheapest = r.buyout end
+  end
+  local lines = { "Market value: " .. (self.row.value and money(self.row.value) or "none yet"),
+    "Cheapest now: " .. (cheapest and money(cheapest) or "none listed") }
+  if self.message then lines[#lines + 1] = self.message end
   w.detailBody:SetText(table.concat(lines, "\n"))
 end
 

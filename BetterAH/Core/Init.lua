@@ -39,6 +39,11 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.buyOrders = ns.BuyOrders.new(BetterAHDB.buyOrders)
       BetterAHDB.buyOrders = ns.buyOrders.store
     end
+    -- Item snipes (#441), account-wide. ItemSnipes.new drops broken snipes.
+    if ns.ItemSnipes then
+      ns.itemSnipes = ns.ItemSnipes.new(BetterAHDB.itemSnipes)
+      BetterAHDB.itemSnipes = ns.itemSnipes.store
+    end
     -- Recipes of every opened profession window, per character (#424). Crafting.new drops broken ones.
     if ns.Crafting then
       ns.recipes = ns.Crafting.new(BetterAHDB.recipes)

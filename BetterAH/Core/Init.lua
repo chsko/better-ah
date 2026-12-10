@@ -44,6 +44,11 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.recipes = ns.Crafting.new(BetterAHDB.recipes)
       BetterAHDB.recipes = ns.recipes.store
     end
+    -- Vendor reagent prices recorded at merchants (#425). VendorPrices.new drops broken entries.
+    if ns.VendorPrices then
+      ns.vendorPrices = ns.VendorPrices.new(BetterAHDB.vendor)
+      BetterAHDB.vendor = ns.vendorPrices.store
+    end
     BetterAHDB.tooltip = BetterAHDB.tooltip or {}
     ns.tooltipSettings = BetterAHDB.tooltip
     BetterAHDB.disenchant = BetterAHDB.disenchant or {}

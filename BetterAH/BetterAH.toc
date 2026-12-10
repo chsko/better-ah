@@ -47,6 +47,7 @@ Core/DisenchantTracker.lua
 Core/Ledger.lua
 Core/Investments.lua
 Core/BuyOrders.lua
+Core/VendorPrices.lua
 Core/Crafting.lua
 Core/Mailbox.lua
 Core/MailCollect.lua
@@ -58,6 +59,7 @@ Core/MyBids.lua
 Game/AuctionAPI.lua
 Game/CharacterTracker.lua
 Game/RecipeReader.lua
+Game/MerchantReader.lua
 Game/PostingAPI.lua
 Game/SnipeAPI.lua
 Game/BrowseAPI.lua

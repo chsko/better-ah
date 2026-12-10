@@ -1006,6 +1006,37 @@ describe("Mailbox window: Collect", function()
     assert.truthy(w.lastRunText:GetText():find("Stopped", 1, true))
   end)
 
+  it("collects a row of look-alike mails: the next one moving up is not the taken one left as it was", function()
+    local mails = {}
+    for i = 1, 8 do
+      mails[i] = { sender = AH, subject = "Auction won: Guardian Gloves", items = 1,
+        attachments = { { "Guardian Gloves", 1 } } }
+    end
+    local env, _, w = collect({ mails = mails, free = 20 })
+    w.collectButton:Click()
+    runAll(env, w)
+    assert.is_false(w.collector:running())
+    assert.are.equal(8, #env.mailCalls)
+    assert.are.equal(0, #env.mails)
+    assert.are.equal("Last run: Collected 8 mails: 8 bought.", w.lastRunText:GetText())
+  end)
+
+  it("collects a row of look-alike sale mails and counts all their gold", function()
+    local mails = {}
+    for i = 1, 8 do
+      mails[i] = { invoice = "seller", sender = AH, subject = "Auction successful: Arcane Dust", money = 1000,
+        invoiceItem = "Arcane Dust", invoiceCount = 1 }
+    end
+    local env, _, w = collect({ mails = mails })
+    w.collectButton:Click()
+    runAll(env, w)
+    assert.is_false(w.collector:running())
+    assert.are.equal(8, #env.mailCalls)
+    assert.are.equal(0, #env.mails)
+    assert.are.equal(8000, w.collector.run.money)
+    assert.truthy(w.lastRunText:GetText():find("8 sold", 1, true))
+  end)
+
   it("reads refused items as full bags, and still takes the gold after them", function()
     local mails = {}
     for i = 1, 6 do

@@ -171,14 +171,17 @@ end
 
 -- After a take: where is that mail now, and did the take change it? A mail that went from the inbox (the game
 -- removes auction mail once it is empty) or holds nothing more Collect takes counts as collected, under its kind.
--- When the inbox got shorter, the mail is looked for at its place and one up (a mail before it went).
+-- When the inbox got shorter, a take that left its mail empty took it away (#455): the mail now at its place is the
+-- next one moved up, which may look just like it (a row of "Auction won: Guardian Gloves"). Otherwise the mail is
+-- looked for at its place and one up (a mail before it went).
 function MailCollector:settle(rows)
   local run, last = self.run, self.run.last
   if not last then return end
   run.last = nil
   local now, gone = rows[last.index], false
   if #rows < last.count then
-    if unchanged(rows[last.index - 1], last) then now = rows[last.index - 1]
+    if last.empties and not run.answered then gone, now = true, nil
+    elseif unchanged(rows[last.index - 1], last) then now = rows[last.index - 1]
     elseif not unchanged(now, last) then gone, now = true, nil end
   end
   local changed = gone or not unchanged(now, last)
@@ -236,6 +239,9 @@ function MailCollector:step()
   local m = t.row.mail
   run.last = { index = t.row.index, kind = t.row.kind, count = #rows, money = m.money or 0, items = m.items or 0,
     take = t.take, sender = m.sender, subject = m.subject }
+  -- Does this take leave the mail with nothing in it? Then the game may take the mail away (auction mail).
+  run.last.empties = (t.take == "money" and run.last.items == 0)
+    or (t.take == "item" and run.last.money == 0 and run.last.items <= 1)
   log("take %s from mail %d%s (%s), bags %s free, stuck %d", t.take, t.row.index,
     t.slot and (" slot " .. t.slot) or "", tostring(m.subject), tostring(free), run.stuck)
   if t.take == "money" then

@@ -54,6 +54,7 @@ spec that stubs one of these passes while the game fails: fake the `C_` call ins
 | `GetContainerItemInfo`, `GetContainerNumSlots`, `PickupContainerItem`, `UseContainerItem` | `C_Container.*` | |
 | `CloseAuctionHouse` | `C_AuctionHouse.CloseAuctionHouse` | |
 | `QueryAuctionItems`, `GetAuctionItemInfo`, `GetNumAuctionItems`, `PlaceAuctionBid`, `CanSendAuctionQuery`, `PostAuction`, `StartAuction`, `CancelAuction` (global), `GetOwnerAuctionItems` | `C_AuctionHouse.*` | Only `Core/Probes.lua` may name them, to prove they are gone |
+| `GetMerchantItemInfo` | `C_MerchantFrame.GetItemInfo(i)` (one table: `price`, `stackCount`, `hasExtendedCost`, ...) with `GetMerchantItemID(i)`, `GetMerchantNumItems()` | Vendor reagent prices (#425, `Game/MerchantReader.lua`); `numAvailable` -1 = unlimited |
 | `GetSpellInfo` | `C_Spell.GetSpellInfo` (returns one table) | |
 | `GetNumSkillLines`, `GetSkillLineInfo`, `GetTradeSkillInfo`, `GetCraftInfo` | `GetProfessions`, `GetProfessionInfo`, `C_TradeSkillUI.*` | Crafting profit (#424) reads `GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic`, `GetBaseProfessionInfo` on `TRADE_SKILL_SHOW` / `TRADE_SKILL_LIST_UPDATE`; unlearned recipes' schematics unverified in game |
 

@@ -773,8 +773,11 @@ describe("Window", function()
       env.openAuctionHouse()
       w:select("prices")
       w:scanMaterials()
+      local render, draws = w.renderMaterials, 0
+      w.renderMaterials = function(...) draws = draws + 1; return render(...) end
       env.CloseAuctionHouse()
       assert.is_nil(w.materialScan, "the scan ends")
+      assert.equal(1, draws, "redrawn once, not once per lookup (#436)")
       assert.matches("24 failed (the auction house closed)", w.scanStatus:GetText(), 1, true)
       assert.is_nil(ns.prices:marketValue("/1/Horde", "i:16204", env.now))
     end)
@@ -4507,6 +4510,23 @@ describe("My auctions view (#123)", function()
     assert.matches("Undercut: 2%. Cancelling them all loses 60c in deposits", w.detailBody:GetText())
   end)
 
+  it("ends a running price check on close without redrawing per answer (#436)", function()
+    local env, w = setup()
+    owned(env)
+    env.searchSilent = true
+    env.openAuctionHouse()
+    env.runTimers()
+    sidebarButton(w, "auctions"):Click()
+    local v = w.myAuctionsView
+    assert.is_not_nil(v.checking)
+    local render, draws = v.render, 0
+    v.render = function(...) draws = draws + 1; return render(...) end
+    env.CloseAuctionHouse()
+    env.runTimers()
+    assert.is_nil(v.checking)
+    assert.is_true(draws <= 1, "redrawn " .. draws .. " times on close")
+  end)
+
   it("filters to the undercut auctions", function()
     local _, _, _, v = open()
     v.filterButtons.undercut:Click()
@@ -5909,6 +5929,28 @@ describe("Resizable detail panel (#236)", function()
         assert.equal("5s 0c", v.rows[1][4]:GetText())
       end)
 
+      it("ends a running check on close without redrawing per answer (#436)", function()
+        local env, w, ns = setup()
+        env.date, env.time = os.date, os.time
+        ns.investments = ns.Investments.new({})
+        withOld(env, ns)
+        ns.investments:add({ name = "Peacebloom", item = 2447, n = 10, cost = 100, low = 500, high = 500 })
+        ns.prices:recordScan("/1/Horde", env.now - 9 * 3600,
+          { { item = "i:2447", name = "Peacebloom", count = 1, buyout = 300 } })
+        env.searchSilent = true
+        env.openAuctionHouse()
+        env.runTimers()
+        sidebarButton(w, "investments"):Click()
+        local v = w.investmentsView
+        assert.is_not_nil(v.checking)
+        local render, draws = v.render, 0
+        v.render = function(...) draws = draws + 1; return render(...) end
+        env.CloseAuctionHouse()
+        env.runTimers()
+        assert.is_nil(v.checking)
+        assert.is_true(draws <= 1, "redrawn " .. draws .. " times on close")
+      end)
+
       it("says when a check got no answer, and doesn't search for it again on the next open", function()
         local env, w, ns = setup()
         env.date, env.time = os.date, os.time
@@ -7091,6 +7133,43 @@ describe("Crafting profit view (#426)", function()
     v.refreshButton:Click()
     env.runTimers()
     assert.equal(before + 4, #env.searches)
+  end)
+
+  it("ends a running price check on close without working the list out again per answer (#436)", function()
+    local env, w, ns = setup()
+    env.date, env.time = os.date, os.time
+    env.now = os.time({ year = 2026, month = 12, day = 10, hour = 10 })
+    ns.recipes = ns.Crafting.new({})
+    ns.vendorPrices = ns.VendorPrices.new({})
+    ns.recipes:setProfession("Alt-6841", "Enchanting", { salvager({ reagents = { { item = LNE, n = 1 },
+      { item = DUST, n = 1 } } }) }, env.now)
+    env.openAuctionHouse()
+    env.runTimers()
+    env.searchSilent = true -- no answers: the check's searches wait in the queue
+    sidebarButton(w, "crafting"):Click()
+    local v = w.craftingView
+    assert.is_not_nil(v.checking)
+    local data, passes = v.data, 0
+    v.data = function(...) passes = passes + 1; return data(...) end
+    env.CloseAuctionHouse()
+    env.runTimers()
+    assert.is_nil(v.checking)
+    assert.is_true(passes <= 1, "worked out " .. passes .. " times on close")
+  end)
+
+  it("reads each item's price once per pass over the recipes (#436)", function()
+    local _, _, ns, v = openView()
+    local reads = {}
+    local market = ns.prices.marketValue
+    ns.prices.marketValue = function(db, key, item, now)
+      reads[item] = (reads[item] or 0) + 1
+      return market(db, key, item, now)
+    end
+    v.dirty = true
+    v:cached()
+    ns.prices.marketValue = market
+    for item, n in pairs(reads) do assert.equal(1, n, item .. " read " .. n .. " times") end
+    assert.is_not_nil(next(reads))
   end)
 
   it("makes buy orders for a recipe's reagents, less what the characters hold (#427)", function()

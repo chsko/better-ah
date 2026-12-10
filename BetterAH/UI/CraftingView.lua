@@ -114,8 +114,26 @@ function CraftingView:productOf(priceOf, ahOf)
 end
 
 -- Every stored recipe with its numbers, and the oldest price time among their items.
+-- A function that answers each argument once and keeps the answer (nil included), for one pass of data().
+local function memo(fn)
+  local seen, none = {}, {}
+  return function(id)
+    local v = seen[id]
+    if v == nil then
+      v = fn(id)
+      seen[id] = v == nil and none or v
+      return v
+    end
+    if v == none then return nil end
+    return v
+  end
+end
+
 function CraftingView:data()
+  -- Each item is asked for many times in one pass (a reagent of many recipes, a material of many crafts); its
+  -- market value decodes its price history every time, so each is read once per pass (#436).
   local marketOf, currentOf, vendorOf = self:sources()
+  marketOf, currentOf, vendorOf = memo(marketOf), memo(currentOf), memo(vendorOf)
   local priceOf = ns.Crafting.priceOf(marketOf, currentOf, vendorOf)
   local ahPrice = ns.Crafting.priceOf(marketOf, currentOf, nil)
   local function ahOf(id)
@@ -470,6 +488,12 @@ function CraftingView:checkPrices(maxAge)
     entry.tag = self
     api:search(entry, function(listings, complete)
       if self.checking ~= run then return end
+      -- The auction house closed: every waiting search answers at once, in one frame. The check is over;
+      -- redrawing for each answer worked out every recipe again per answer and froze the game (#436).
+      if not api.open then
+        self.checking, self.dirty = nil, true
+        return
+      end
       run.done = run.done + 1
       if complete == "dropped" then
         run.dropped = true

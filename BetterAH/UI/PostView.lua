@@ -1079,6 +1079,8 @@ function PostView:lookup(api, e)
   api:search(e, function(listings, reason)
     if queue ~= self.queue then return end -- from an earlier visit
     self.searching[e.item] = nil
+    -- The auction house closed: every waiting search answers at once; no retry or redraw for each (#436).
+    if not api.open then return end
     -- What the search saw counts toward the item's market value (reason is true for full results).
     local prices = self.addon.prices
     -- Once per item per visit, so re-checks between posts don't outweigh the day's other points.

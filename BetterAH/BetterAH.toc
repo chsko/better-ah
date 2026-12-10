@@ -19,6 +19,7 @@ Core/Money.lua
 Core/Time.lua
 Core/SellTimes.lua
 Core/SnipeTimes.lua
+Core/ItemNames.lua
 Core/MarketKey.lua
 Core/MarketValue.lua
 Core/PriceHistory.lua

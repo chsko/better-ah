@@ -146,7 +146,8 @@ pub fn page_files(stats: &Stats, now: i64, market: &str) -> Vec<(String, Value)>
     files
 }
 
-/// The addon's data file: only items with hints. Loaded by Better AH like any addon file,
+/// The addon's data file: items with hints, and items with only a buy time (#469). Loaded by
+/// Better AH like any addon file,
 /// so it uses the addon's namespace and creates no globals.
 pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let first = stats.collecting_since.map_or(hour_of(now), hour_of);
@@ -167,6 +168,7 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "-- code = betterBy * 16 + advice * 4 + rating (betterBy 0-999, 1000 = none;\n-- advice 0 wait, 1 = 2h, 2 = 8h, 3 = 24h; rating 0 best, 1 good, 2 average, 3 slow).");
     let _ = writeln!(out, "-- split: run lengths like hints, code = price * 10000 + sales: the best window as a percentage\n-- of the next 3 hours (100 = same), 0 = no sales expected now.");
     let _ = writeln!(out, "-- sold, price: units estimated sold over the whole data window and the estimated sale price in\n-- the best window's first hour (both count cancelled listings); low: the best window's\n-- lowest listed unit price (copper, 0 = never listed), what a post then undercuts.");
+    let _ = writeln!(out, "-- sellDay: Oslo weekday (1 = Monday) that sells best on average; false = none (#469).\n-- buy, buyDay, buyLow: when it is cheapest to buy (#469): start of the cheapest 3 listed hours\n-- (UTC weekday-hour), the Oslo weekday with the lowest prices (1 = Monday, false = none stands out) and the usual lowest\n-- listed unit price in those hours. Items with only these fields have too few sales for hints.");
     let _ = writeln!(out, "local _, ns = ...");
     let _ = writeln!(out, "ns.SellTimesData = {{");
     let _ = writeln!(out, "  version = {VERSION},");
@@ -177,7 +179,22 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "  items = {{");
     for (item, rows) in &stats.items {
         let r = rank_local(rows, first, hour_of(now), offset);
-        let Some(ref hints) = r.hints else { continue };
+        // When it is cheapest to buy (#469): weekday-hour, Oslo weekday 1-7 and usual lowest price.
+        let buy = r.buy.map_or_else(String::new, |b| {
+            format!(
+                "buy = {}, buyDay = {}, buyLow = {}",
+                b.start,
+                b.day
+                    .map_or_else(|| "false".to_string(), |d| (d + 1).to_string()),
+                b.low
+            )
+        });
+        let Some(ref hints) = r.hints else {
+            if !buy.is_empty() {
+                let _ = writeln!(out, "    [{item}] = {{ {buy} }},");
+            }
+            continue;
+        };
         let days: Vec<String> = r
             .day_best
             .iter()
@@ -185,12 +202,15 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
             .collect();
         let _ = writeln!(
             out,
-            "    [{item}] = {{ sold = {}, price = {}, low = {}, best = {}, dayBest = {{ {} }}, hints = {{",
+            "    [{item}] = {{ sold = {}, price = {}, low = {}, best = {}, dayBest = {{ {} }}, sellDay = {}, {}{}hints = {{",
             r.sold,
             r.cells[r.best_start].price,
             r.window_low(r.best_start),
             r.best_start,
-            days.join(", ")
+            days.join(", "),
+            r.sell_day.map_or_else(|| "false".to_string(), |d| (d + 1).to_string()),
+            buy,
+            if buy.is_empty() { "" } else { ", " }
         );
         write_codes(&mut out, &run_lengths(hints));
         let _ = writeln!(out, "    }}, split = {{");
@@ -238,6 +258,63 @@ pub fn lua_string(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::rank::Split;
+
+    #[test]
+    fn data_file_writes_buy_only_items_and_items_without_a_buy_time() {
+        use crate::stats::{HourRow, Stats};
+        // 2026-11-16 00:00 UTC, a Monday, in Unix hours; four weeks of rows.
+        let monday: u32 = 1_794_787_200 / 3600;
+        let end = monday + 4 * 168 - 1;
+        let mut s = Stats::new();
+        s.collecting_since = Some(i64::from(monday) * 3600);
+        // 765: listed every hour at 1000, Tuesday 03-06 UTC at 700, never sold.
+        let buy_only: Vec<HourRow> = (monday..=end)
+            .map(|hour| {
+                let w = crate::rank::week_hour(hour);
+                let min_price = if (27..30).contains(&w) { 700 } else { 1000 };
+                HourRow {
+                    hour,
+                    sold: 0,
+                    gold: 0,
+                    min_price,
+                    supply: 5,
+                }
+            })
+            .collect();
+        // 2589: a flat 1000 every hour, 3 sold every Sunday 19:00 UTC.
+        let flat: Vec<HourRow> = (monday..=end)
+            .map(|hour| {
+                let sold = if crate::rank::week_hour(hour) == 163 {
+                    3
+                } else {
+                    0
+                };
+                HourRow {
+                    hour,
+                    sold,
+                    gold: 1000 * u64::from(sold),
+                    min_price: 1000,
+                    supply: 5,
+                }
+            })
+            .collect();
+        s.items.insert(765, buy_only);
+        s.items.insert(2589, flat);
+        let lua = lua_data(&s, i64::from(end) * 3600 + 60, "/Normal/Horde");
+        assert!(
+            lua.contains("    [765] = { buy = 27, buyDay = 2, buyLow = 700 },\n"),
+            "{lua}"
+        );
+        let line = lua
+            .lines()
+            .find(|l| l.starts_with("    [2589] = {"))
+            .unwrap();
+        assert!(line.contains("sellDay = 7, hints = {"), "{line}");
+        assert!(
+            !line.contains("buy ="),
+            "a flat price has no buy time: {line}"
+        );
+    }
 
     #[test]
     fn encode_packs_all_three_parts() {

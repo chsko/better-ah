@@ -647,6 +647,7 @@ function Engine:buildCard()
   status:SetWidth(width)
   status:SetJustifyH("LEFT")
   if status.SetMaxLines then status:SetMaxLines(2) end
+  status:SetSpacing(2) -- two lines ("Sniping ..., paused: ...") mustn't touch
   self.status = status
   local x, stats = 0, {}
   for i, col in ipairs(Engine.STATS) do

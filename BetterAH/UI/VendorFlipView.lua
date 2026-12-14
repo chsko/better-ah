@@ -24,7 +24,7 @@ View.COLUMNS = {
   { "Item", 4, 170, "LEFT" }, { "Buyout", 178, 62 }, { "Vendor pays", 244, 70 }, { "Profit %", 318, 56 },
   { "Vendor price", 382, 130, "LEFT", "optional" },
 }
-View.TOP_ROWS = 52
+View.TOP_ROWS = 24 -- below the tick box; the list's header (32 px into it) sits right under the heading
 View.FINDS_SHOWN = 40 -- the best this many go to the session; the rest are counted (#484)
 View.MAX_PAGES = 40 -- a sweep reads up to 20,000 rows per group (the default browse stops at 10 pages)
 View.READY_HOLD = 3 -- seconds a lookup that made the card buyable holds checks (#273)
@@ -168,7 +168,7 @@ function View:build(f, x, y, width, height)
   end
 
   local empty = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -View.TOP_ROWS - 40)
+  empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -View.TOP_ROWS - 62) -- under the header row, as in other views
   empty:SetWidth(width - 40)
   empty:SetJustifyH("LEFT")
   self.empty = empty

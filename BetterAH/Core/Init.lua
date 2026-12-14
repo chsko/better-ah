@@ -57,6 +57,11 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.vendorPrices = ns.VendorPrices.new(BetterAHDB.vendor)
       BetterAHDB.vendor = ns.vendorPrices.store
     end
+    -- Vendor flipping (#492): learned merchant payouts and the flips held, with the synced vendor price list.
+    if ns.VendorFlip then
+      ns.vendorFlip = ns.VendorFlip.new(BetterAHDB.vendorFlip, ns.VendorSellData)
+      BetterAHDB.vendorFlip = ns.vendorFlip.store
+    end
     BetterAHDB.tooltip = BetterAHDB.tooltip or {}
     ns.tooltipSettings = BetterAHDB.tooltip
     BetterAHDB.disenchant = BetterAHDB.disenchant or {}

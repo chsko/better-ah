@@ -207,4 +207,35 @@ describe("VendorFlip (#492)", function()
     assert.equal(0, v:held(1))
     assert.equal("new", v:status(1, 50))
   end)
+  it("adds up Vendor flip buys and sales per item for Results (#516)", function()
+    local entries = {
+      { t = 50, k = "buy", item = 14047, name = "Runecloth", n = 14, c = 2800, src = "Vendor flip" },
+      { t = 60, k = "sale", item = 14047, name = "Runecloth", n = 14, c = 5600, src = "Vendor flip" },
+      { t = 70, k = "buy", item = 10, name = "Hacking Cleaver", n = 1, c = 5500, src = "Vendor flip" },
+      { t = 70, k = "buy", item = 10, name = "Hacking Cleaver", n = 1, c = 9000 }, -- not a flip
+      { t = 10, k = "buy", item = 11, name = "Linen Robe", n = 1, c = 10, src = "Vendor flip" }, -- too old
+    }
+    local r = VendorFlip.results(entries, 40, function(id) if id == 10 then return 1 end return 0 end)
+    assert.equal(2, #r.rows)
+    assert.same({ "Hacking Cleaver", 1, 5500, 0, 1, 5500, 0 }, { r.rows[1].name, r.rows[1].n, r.rows[1].spent,
+      r.rows[1].sales, r.rows[1].heldN, r.rows[1].held, r.rows[1].earned })
+    assert.same({ 2800, 5600, 2800 }, { r.rows[2].spent, r.rows[2].sales, r.rows[2].earned })
+    assert.same({ 8300, 5600, 5500, 2800 }, { r.total.spent, r.total.sales, r.total.held, r.total.earned })
+  end)
+
+  it("counts in Results only what the period bought, held at its average cost (#516)", function()
+    local entries = {
+      { t = 10, k = "buy", item = 5, name = "Belt", n = 2, c = 1000, src = "Vendor flip" }, -- before the period
+      { t = 50, k = "buy", item = 5, name = "Belt", n = 2, c = 3000, src = "Vendor flip" },
+      { t = 60, k = "sale", item = 5, name = "Belt", n = 3, c = 6000, src = "Vendor flip" },
+      { t = 60, k = "sale", item = 6, name = "Cloak", n = 1, c = 900, src = "Vendor flip" }, -- bought before
+    }
+    local r = VendorFlip.results(entries, 40, function() return 1 end)
+    assert.equal(1, #r.rows, "a sale with no buy in the period isn't income")
+    -- 3 sold but only 2 bought in the period: 2 of the 3 sales count; nothing of the period's buys is left.
+    assert.same({ 2, 3000, 2, 4000, 0, 0, 1000 }, { r.rows[1].n, r.rows[1].spent, r.rows[1].sold, r.rows[1].sales,
+      r.rows[1].heldN, r.rows[1].held, r.rows[1].earned })
+    local held = VendorFlip.results({ entries[2] }, 40, function() return 5 end)
+    assert.same({ 2, 3000 }, { held.rows[1].heldN, held.rows[1].held }, "never more held than bought")
+  end)
 end)

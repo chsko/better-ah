@@ -1083,6 +1083,46 @@ describe("Window", function()
       assert.equal("Not sniped", v.results.rows[1][1]:GetText())
     end)
 
+    it("shows vendor flips under the targets on Results, in the one Total (#516)", function()
+      local env, w, ns = deSetup()
+      local armor = { name = "Armor", min = 26, max = 30, profit = "2s", worth = 4000 }
+      ns.snipeProfit:bought(5001, nil, 3000, env.now - 100, armor)
+      ns.snipeProfit:disenchanted(5001, nil, "A", env.now - 90, { [11083] = 4 })
+      ns.ledger:sale({ t = env.now - 10, name = "Soul Dust", n = 4, money = 1900, cut = 100 })
+      helper.load("BetterAH/Core/VendorFlip.lua", ns)
+      ns.vendorFlip = ns.VendorFlip.new({}, {})
+      -- Belt: 2 bought for 1g, 1 sold to a merchant for 65s, 1 held. Robe: bought, not sold yet.
+      ns.ledger:buy({ t = env.now - 80, name = "Belt", item = 7001, n = 2, c = 10000, src = "Vendor flip" })
+      ns.vendorFlip:bought(7001, 2, 10000)
+      ns.ledger:sale({ t = env.now - 20, name = "Belt", item = 7001, n = 1, money = 6500, src = "Vendor flip" })
+      ns.vendorFlip:sold(7001, 1, 6500)
+      ns.ledger:buy({ t = env.now - 70, name = "Robe", item = 7002, n = 1, c = 4000, src = "Vendor flip" })
+      ns.vendorFlip:bought(7002, 1, 4000)
+      local v = w.disenchantView
+      v.tabButtons.results:Click()
+      local rows = v.results.rows
+      local function cells(r)
+        local out = {}
+        for c = 1, 8 do out[c] = rows[r][c]:GetText() end
+        return out
+      end
+      assert.equal("Armor 26-30", cells(1)[1])
+      assert.same({ "VENDOR FLIPS", "Bought", "Spent", "Sold", "Held", "", "", "Earned" }, cells(2))
+      assert.same({ "Belt", "2", "1g 0s", "65s 0c", "50s 0c", "", "", "+15s 0c" }, cells(3))
+      assert.same({ "Robe", "1", "40s 0c", "0", "40s 0c", "", "", "held" }, cells(4))
+      -- Greens: 30s spent, 19s sales = -11s. Flips: +15s. Total -11s + 15s = +4s.
+      assert.same({ "Total", "1", "1g 70s", "84s 0c", "90s 0c", "0", "0", "+4s 0c" }, cells(5))
+      rows[2].button:Click()
+      assert.is_nil(v.results.selected, "the heading can't be picked")
+      rows[3].button:Click()
+      assert.equal("Belt", w.detailTitle:GetText())
+      assert.is_false(v.results.detail:IsShown(), "no mats table for a flip")
+      assert.matches("Sold to merchants: 1 for 65s 0c", w.detailBody:GetText())
+      rows[5].button:Click()
+      assert.equal("All results", w.detailTitle:GetText())
+      assert.matches("Vendor flips: 3 bought, earned %+15s 0c", w.detailBody:GetText())
+    end)
+
     it("says so on Results when nothing was bought yet", function()
       local _, w = deSetup()
       local v = w.disenchantView

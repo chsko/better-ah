@@ -143,38 +143,52 @@ describe("Outlook.timingRows (#470)", function()
   end)
 end)
 
-describe("Outlook.postLine (#471)", function()
+describe("Outlook.postLine (#471, #506)", function()
   local ns = helper.load("BetterAH/Core/SellTimes.lua")
   local Outlook = ns.Outlook
   local now = 1000000
-  local sell = { rating = 1, word = "Good", window = "Thu 17:00-20:00", day = "Thursday",
-    todo = "Wait until Thu 17:00", low = 598 }
-  local buy = { window = "Tue 03:00-06:00", day = "Tuesday", low = 380 }
+  local sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", day = "Saturday", duration = 0,
+    advice = "wait until then", low = 598 }
   local fresh = { listed = true, lowest = 544, seen = now - 240 }
 
-  it("says how now rates, the best window and day, and the advice, with the tooltip's words", function()
+  it("says how now rates, the week's best hours and day, and the advice, one idea per sentence", function()
     local line = Outlook.postLine({ sell = sell, now = now })
-    assert.equal("Good now.", line.lead)
-    assert.equal(1, line.rating)
-    assert.equal(" Best Thu 17:00-20:00 (Thursday), wait until Thu 17:00.", line.rest)
+    assert.equal("Average now.", line.lead)
+    assert.equal(2, line.rating)
+    assert.equal(" Best this week: Thu 17:00-20:00 (best day Saturday). Wait until then.", line.rest)
     assert.is_nil(line.profitNow)
-    assert.is_nil(line.atBest, "no buy window: no profit at best times")
+    assert.is_nil(line.ifSold, "no cost: no profit")
   end)
 
-  it("keeps the hint's own lead and leaves the day out when the companion has none", function()
-    local line = Outlook.postLine({ sell = { rating = 0, lead = "Best time now.", window = "Thu 17:00-20:00",
-      todo = "Post 2h now" }, now = now })
+  it("keeps today's best hours apart from the week's, and says when now is the week's best", function()
+    local today = { rating = 1, word = "Good", inToday = true, window = "Tue 21:00-00:00", duration = 24,
+      advice = "post 24h", low = 2200 }
+    local line = Outlook.postLine({ sell = today, now = now })
+    assert.equal("Good now:", line.lead)
+    assert.equal(" these are today's best hours. Best this week: Tue 21:00-00:00. A 24h auction posted now is "
+      .. "still up then.", line.rest)
+    line = Outlook.postLine({ sell = { rating = 0, word = "Best", window = "Thu 17:00-20:00", duration = 2,
+      advice = "post 2h now" }, now = now })
     assert.equal("Best time now.", line.lead)
-    assert.equal(" Best Thu 17:00-20:00, post 2h now.", line.rest)
+    assert.equal(" These are the week's best hours. Post 2h now.", line.rest)
+    line = Outlook.postLine({ sell = { rating = 0, word = "Best", window = "Thu 17:00-20:00", duration = 2,
+      advice = "post 2h now", low = 598 }, now = now, cost = 500 })
+    assert.equal("now", line.ifSoldAt, "inside the best hours: if sold now")
+    line = Outlook.postLine({ sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", day = "Thursday",
+      duration = 0, advice = "wait until then" }, now = now })
+    assert.equal(" Best this week: Thu 17:00-20:00. Wait until then.", line.rest, "no best day on the window's day")
+    line = Outlook.postLine({ sell = { rating = 1, word = "Good", window = "Thu 17:00-20:00", duration = 2,
+      advice = "or post 2h now" }, now = now })
+    assert.equal(" Best this week: Thu 17:00-20:00. Posting 2h now is fine too.", line.rest)
   end)
 
-  it("prices Profit now from what the player paid and Profit at best times like the tooltip", function()
-    local line = Outlook.postLine({ sell = sell, buy = buy, current = fresh, value = 797, now = now, cost = 574 })
+  it("prices Profit now and if sold in the best hours from what the player paid, never buy-and-resell", function()
+    local line = Outlook.postLine({ sell = sell, current = fresh, value = 797, now = now, cost = 574 })
     assert.equal(Outlook.afterCut(543) - 574, line.profitNow)
     assert.is_false(line.est)
-    assert.equal(Outlook.afterCut(597) - 380, line.atBest)
-    local rows = Outlook.timingRows({ sell = sell, buy = buy, now = now })
-    assert.equal(rows[1].money, line.atBest, "the same figure the tooltip shows")
+    assert.equal(Outlook.afterCut(597) - 574, line.ifSold)
+    assert.equal("Thu 17:00", line.ifSoldAt)
+    assert.is_nil(line.atBest)
   end)
 
   it("marks Profit now est. on market value and matches the player's own auction", function()
@@ -190,6 +204,7 @@ describe("Outlook.postLine (#471)", function()
     assert.is_true(line.none)
     assert.is_nil(line.lead)
     assert.equal(Outlook.afterCut(543) - 574, line.profitNow)
+    assert.is_nil(line.ifSold)
     assert.is_nil(Outlook.postLine({ now = now }))
     line = Outlook.postLine({ current = fresh, now = now, cost = 574 })
     assert.is_nil(line.lead)

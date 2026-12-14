@@ -657,7 +657,7 @@ function BuyOrdersView:renderDetail(o)
   local editing = self.editing ~= nil
   -- While sniping runs, the detail panel is the session's Next buy card (mockup, #462); the form still wins.
   local engine = w.snipeEngine
-  if engine and engine.running and not editing then
+  if engine and (engine.running or (engine:hasSession() and not o)) and not editing then
     self.form:Hide(); self.saveButton:Hide(); self.cancelButton:Hide(); self.detailButtons:Hide()
     self.investLink:Hide()
     return engine:showCard()
@@ -941,6 +941,7 @@ function BuyOrdersView:engineBuy(find)
         self:say("No answer from the auction house. It may have gone through: check your mail. "
           .. o.name .. " waits for the answer.")
       else
+        if self.engine then self.engine:missed() end
         self:say("Not bought: " .. tostring(reason) .. ".")
       end
       self:recheck(o, run)
@@ -984,7 +985,7 @@ function BuyOrdersView:booked(o, n, total)
   if ledger then ledger:bought(o.item, o.name, n, total, "Buy orders") end
   self:addToInvestment(o, n, total, now)
   local line = string.format("Bought %d %s for %s.", n, o.name, money(total))
-  if self.engine then self.engine:bought(total, line) end
+  if self.engine then self.engine:bought(total, line, n) end
   if filled then self:say(o.name .. " is filled.") end
   -- Less gold now: every other card is worked out again.
   if self.running then self:replanAll() end

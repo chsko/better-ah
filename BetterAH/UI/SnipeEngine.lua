@@ -38,7 +38,8 @@ Engine.POINTER = "your pointer is on the next buy"
 Engine.READY = "the next buy is ready"
 Engine.BUYING = "you're buying"
 Engine.KINDS = { de = "Disenchant", item = "Item snipe", order = "Buy order" }
-Engine.COLORS = { dim = "ff9d9d9d", good = "ff1eff00", bad = "ffff4040", hint = "ffffcc33", kind = "ffffd100" }
+Engine.COLORS = { dim = "ff9d9d9d", good = "ff1eff00", bad = "ffff4040", hint = "ffffcc33", kind = "ffffd100",
+  warn = "ffff9933" }
 
 local function color(code, text) return "|c" .. code .. text .. "|r" end
 local function money(c) return ns.Money.format(c) end
@@ -210,6 +211,8 @@ function Engine:start()
   self.running, self.run, self.message, self.problem = true, {}, nil, nil
   self.schedule = ns.SnipeQueue.Schedule.new()
   self.log, self.spent, self.passed, self.seen = {}, 0, {}, {}
+  -- What this session bought and missed, and when it ran (#486): shown on the pane, kept after Stop.
+  self.boughtCount, self.missedCount, self.startedAt, self.endedAt = 0, 0, self:now(), nil
   self.shownId, self.swappedAt, self.wantBuyAt, self.cardNote = nil, nil, nil, nil
   self.checkedAt, self.lastCheck, self.checkSeconds, self.held, self.topId = nil, nil, nil, nil, nil
   self.topFind = nil
@@ -223,6 +226,7 @@ end
 function Engine:stop(why)
   if not self.running then return end
   self.running, self.run = false, nil
+  self.endedAt = self:now()
   self:dirty()
   self.message = why
   for _, src in ipairs(self:sources()) do src:engineEnd() end
@@ -285,6 +289,7 @@ function Engine:clock(run)
   if not (self.running and self.run == run) then return end
   self:after(1, function()
     if not (self.running and self.run == run) then return end
+    self.pulse = not self.pulse
     self:renderHeader()
     if self.box and self.box:IsVisible() then self:showCard() end
     self:clock(run)
@@ -340,13 +345,24 @@ function Engine:say(text)
   while #self.log > Engine.LOG_LINES do table.remove(self.log) end
 end
 
+-- A source's buy didn't go through (gone, no answer, refused): counted as missed on the pane (#486).
+function Engine:missed()
+  self.missedCount = (self.missedCount or 0) + 1
+end
+
+-- Whether the pane has a session to show: one runs, or one ran since the window opened (#486).
+function Engine:hasSession()
+  return self.running or self.endedAt ~= nil
+end
+
 function Engine:note(text)
   self.cardNote = text
 end
 
--- A source booked a buy: it counts toward the spend cap.
-function Engine:bought(copper, line)
+-- A source booked a buy: it counts toward the spend cap. n: the items it bought (1 when not given).
+function Engine:bought(copper, line, n)
   self.spent = self.spent + (tonumber(copper) or 0)
+  self.boughtCount = (self.boughtCount or 0) + (tonumber(n) or 1)
   self:dirty()
   if line then self:say(line) end
 end
@@ -444,6 +460,8 @@ function Engine:refresh()
   elseif view == "itemsnipe" and w.itemSnipeView then w.itemSnipeView:render()
   elseif view == "orders" and w.buyOrdersView then w.buyOrdersView:render() end
   if w.snipeHub then w.snipeHub:render() end
+  -- The badge, the sidebar dot and the title also change while another view shows (a stop from AH close, #486).
+  self:renderHeader()
 end
 
 -- What is ticked, like "2 targets, 1 item", or "nothing ticked".
@@ -469,8 +487,9 @@ function Engine:statusText()
   return text
 end
 
--- Start/Stop and the status line, on the Snipe tab row (built by SnipeHub).
-function Engine:buildHeader(row, x, width)
+-- Start/Stop and the Sniping badge, on the Snipe tab row (built by SnipeHub). The status line sits on the
+-- session block of the pane (#486): the tab row has no room for it beside the badge.
+function Engine:buildHeader(row, x)
   local env = self.env
   local start = env.CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
   start:SetSize(70, 22)
@@ -480,19 +499,65 @@ function Engine:buildHeader(row, x, width)
     .. "session, the most profitable most often and each at least once a minute. The best find shows on the "
     .. "Next buy card: click Buy or turn the mouse wheel over the card to buy it.")
   self.startButton = start
-  local status = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  status:SetPoint("LEFT", start, "RIGHT", 8, 0)
-  -- Two lines at most beside the tabs: a long status (a failed check) wraps rather than runs under the pane.
-  status:SetWidth(math.max(120, width or 200))
-  status:SetHeight(26)
-  status:SetJustifyH("LEFT")
-  self.status = status
+  -- The badge: green SNIPING with a pulsing dot while a session runs, grey NOT SNIPING otherwise (#486).
+  local badge = env.CreateFrame("Frame", nil, row)
+  badge:SetSize(Engine.BADGE_WIDTH, 18)
+  badge:SetPoint("LEFT", start, "RIGHT", 8, 0)
+  badge:EnableMouse(true)
+  local bg = badge:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints(badge)
+  local dot = badge:CreateTexture(nil, "ARTWORK")
+  dot:SetSize(7, 7)
+  dot:SetPoint("LEFT", badge, "LEFT", 7, 0)
+  local text = badge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  text:SetPoint("LEFT", dot, "RIGHT", 5, 0)
+  badge:SetScript("OnEnter", function()
+    local tip = env.GameTooltip
+    if not tip then return end
+    tip:SetOwner(badge, "ANCHOR_BOTTOM")
+    tip:SetText(self.running and "Sniping" or "Not sniping")
+    if tip.AddLine then tip:AddLine(self:statusText(), 1, 1, 1, true) end
+    tip:Show()
+  end)
+  badge:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
+  self.badge, self.badgeBg, self.badgeDot, self.badgeText = badge, bg, dot, text
 end
 
+Engine.BADGE_WIDTH = 92
+Engine.TITLE, Engine.TITLE_RUNNING = "Better AH", "Better AH · Sniping"
+
 function Engine:renderHeader()
-  if not self.startButton then return end
-  self.startButton:SetText(self.running and "Stop" or "Start")
-  self.status:SetText(self:statusText())
+  if self.startButton then self.startButton:SetText(self.running and "Stop" or "Start") end
+  if self.badge then
+    local on = self.running
+    self.badgeBg:SetColorTexture(on and 0.12 or 0.24, on and 1 or 0.2, on and 0 or 0.13, 1)
+    self.badgeDot:SetColorTexture(on and 0.05 or 0.62, on and 0.04 or 0.62, on and 0.03 or 0.62, 1)
+    self.badgeDot:SetAlpha(on and self.pulse and 0.35 or 1)
+    self.badgeText:SetText(on and "|cff0c0a07SNIPING|r" or "|cffccccccNOT SNIPING|r")
+  end
+  if self.status then self.status:SetText(self:statusText()) end
+  -- Seen from any view: a green dot on the Snipe sidebar entry and the window title (#486).
+  local w = self.window
+  local entry = w.buttons and w.buttons.snipe
+  if entry and self.env then
+    if not entry.runDot then
+      local dot = entry:CreateTexture(nil, "OVERLAY")
+      dot:SetSize(7, 7)
+      dot:SetPoint("RIGHT", entry, "RIGHT", -10, 0)
+      dot:SetColorTexture(0.12, 1, 0, 1)
+      entry.runDot = dot
+    end
+    entry.runDot:SetShown(self.running and true or false)
+    entry.runDot:SetAlpha(self.pulse and 0.35 or 1)
+  end
+  local frame = w.frame
+  if frame and frame.SetTitle then
+    local title = self.running and Engine.TITLE_RUNNING or Engine.TITLE
+    if frame.engineTitle ~= title then
+      frame.engineTitle = title
+      frame:SetTitle(title)
+    end
+  end
 end
 
 -- The Next buy card, the session log, spend cap, gold to keep and the sound, on the detail panel. Every Snipe
@@ -557,13 +622,38 @@ function Engine:buildCard()
   pass:SetScript("OnClick", function() self:pass() end)
   ns.Window.tooltip(env, pass, "Pass", "Skips this find for the rest of the session.")
   self.passButton = pass
-  local spent = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  spent:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 0, -10)
-  spent:SetWidth(width)
-  spent:SetJustifyH("LEFT")
-  self.spentText = spent
+  -- The session block (#486): "This session · 4 min" (or "Last session · 20:24 to 20:28" after Stop), what
+  -- the session does now, then what it bought, spent and missed.
+  local head = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  head:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 0, -10)
+  head:SetWidth(width)
+  head:SetJustifyH("LEFT")
+  self.sessionHead = head
+  local status = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -3)
+  status:SetWidth(width)
+  status:SetJustifyH("LEFT")
+  if status.SetMaxLines then status:SetMaxLines(2) end
+  self.status = status
+  local x, stats = 0, {}
+  for i, col in ipairs(Engine.STATS) do
+    local value = box:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    value:SetPoint("TOPLEFT", status, "BOTTOMLEFT", x, -6)
+    value:SetWidth(col[2])
+    value:SetJustifyH("LEFT")
+    if value.SetWordWrap then value:SetWordWrap(false) end
+    local statLabel = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    statLabel:SetPoint("TOPLEFT", value, "BOTTOMLEFT", 0, -1)
+    statLabel:SetWidth(col[2])
+    statLabel:SetJustifyH("LEFT")
+    statLabel:SetText(col[1])
+    stats[i] = { value = value, label = statLabel }
+    x = x + col[2] + 6
+  end
+  self.boughtText, self.spentText, self.missedText = stats[1].value, stats[2].value, stats[3].value
+  self.spentLabel = stats[2].label
   local log = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  log:SetPoint("TOPLEFT", spent, "BOTTOMLEFT", 0, -6)
+  log:SetPoint("TOPLEFT", stats[1].label, "BOTTOMLEFT", 0, -8)
   -- Down to just above the spend cap: the newest lines are on top, so the oldest are cut, never the settings
   -- drawn over (#484).
   log:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, Engine.SETTINGS_HEIGHT)
@@ -602,6 +692,9 @@ function Engine:hoverItem(parent, item)
   f:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
   return f
 end
+
+-- The session block's numbers: { label, width } (#486). 50 + 6 + 104 + 6 + 50 = the card's 216.
+Engine.STATS = { { "bought", 50 }, { "spent", 104 }, { "missed", 50 } }
 
 -- The spend cap, gold to keep and sound rows at the bottom of the card's pane, with a gap above them.
 Engine.SETTINGS_HEIGHT = 80
@@ -701,8 +794,7 @@ function Engine:showCard()
     self.buyButton:Disable()
     self.passButton:Disable()
   end
-  self.spentText:SetText("Spent this session: " .. money(self.spent)
-    .. (s.cap > 0 and (" of " .. money(s.cap)) or ""))
+  self:showSession()
   self.logText:SetText(#self.log > 0 and table.concat(self.log, "\n") or color(c.dim, "Nothing found yet."))
   local function fill(box, amount)
     if not (box.HasFocus and box:HasFocus()) then box:SetText(amount > 0 and money(amount) or "") end
@@ -713,6 +805,26 @@ function Engine:showCard()
   -- The find under the pointer may have changed (a buy, a new check): its tooltip follows.
   local tip = self.env.GameTooltip
   if tip and tip.IsOwned and tip:IsOwned(self.cardHover) then self.cardHover.showTip() end
+end
+
+-- The session block (#486): heading, status, and bought / spent (of the cap) / missed.
+function Engine:showSession()
+  local s, c = self:settings(), Engine.COLORS
+  local function clock(t) return type(self.env.date) == "function" and t and self.env.date("%H:%M", t) or "" end
+  if self.running then
+    local minutes = math.floor(math.max(0, self:now() - (self.startedAt or self:now())) / 60)
+    self.sessionHead:SetText(string.format("THIS SESSION  ·  %d MIN", minutes))
+  elseif self.endedAt then
+    self.sessionHead:SetText(string.format("LAST SESSION  ·  %s TO %s", clock(self.startedAt), clock(self.endedAt)))
+  else
+    self.sessionHead:SetText("")
+  end
+  self.status:SetText(self:statusText())
+  local bought, missed = self.boughtCount or 0, self.missedCount or 0
+  self.boughtText:SetText(color(bought > 0 and c.good or c.dim, tostring(bought)))
+  self.spentText:SetText(money(self.spent or 0))
+  self.spentLabel:SetText(s.cap > 0 and ("spent of " .. ns.Money.short(s.cap)) or "spent")
+  self.missedText:SetText(missed > 0 and color(c.warn or c.hint, tostring(missed)) or color(c.dim, "0"))
 end
 
 ns.SnipeEngine = Engine

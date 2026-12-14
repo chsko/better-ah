@@ -562,6 +562,8 @@ function SnipeView:engineBuy(top, source)
       end
     else
       session:missed(self:now(), find, failure, kind)
+      -- Not "no answer" (it may still go through, then it counts as bought) nor never sent (#486).
+      if engine and self.session == session and kind ~= "unknown" and kind ~= "unsent" then engine:missed() end
     end
     if self.session == session then self:logged() end
     self:refresh()

@@ -13,6 +13,7 @@
 -- Kinds:
 --   "sale"     an auction sold and its gold was taken from the mail. c = what it sold for (before the cut),
 --              cut = the auction house's cut, dep = the deposit that came back with it.
+--              With src set, a sale made elsewhere ("Vendor flip", #494): income, not an auction sold.
 --   "buy"      a buyout or a won bid. c = what was paid for all n units.
 --   "deposit"  the deposit paid when posting. c = the deposit.
 --
@@ -87,13 +88,14 @@ local function push(self, e)
 end
 
 -- A sale from a seller invoice whose gold was taken. s = { t, char, name, item, n, money = copper taken
--- from the mail, cut = the AH cut, deposit = deposit returned }. What it sold for is worked out from the
+-- from the mail, cut = the AH cut, deposit = deposit returned,
+-- src = where it was sold when not the AH }. What it sold for is worked out from the
 -- money, as the money is what really arrived: money = sold for - cut + deposit.
 function Ledger:sale(s)
   local money, cut, dep = int(s.money), math.max(0, int(s.cut)), math.max(0, int(s.deposit))
   if money <= 0 then return nil end
   return push(self, { t = int(s.t), k = "sale", char = str(s.char), name = name(s.name) or "?", item = tonumber(s.item),
-    n = math.max(1, int(s.n)), c = money + cut - dep, cut = cut, dep = dep })
+    n = math.max(1, int(s.n)), c = money + cut - dep, cut = cut, dep = dep, src = str(s.src) })
 end
 
 -- A buy. b = { t, char, name, item, n, c = paid for all n, src }. own = true for a buy made through
@@ -221,7 +223,8 @@ function Ledger:soldAndPosted(itemID, itemName, from)
     local e = list[i]
     -- Not a break at the first older one: a sale is booked when its gold is taken, so entries aren't in
     -- time order.
-    if e.t >= from and (e.k == "sale" or e.k == "deposit")
+    -- A sale made somewhere else (src, a vendor flip #494) isn't an auction sold.
+    if e.t >= from and ((e.k == "sale" and not e.src) or e.k == "deposit")
       and ((wanted and e.name == wanted) or (not wanted and id and tonumber(e.item) == id)) then
       if e.k == "sale" then sold = sold + int(e.n) else posted = posted + int(e.n) end
     end

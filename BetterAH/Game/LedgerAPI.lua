@@ -247,6 +247,15 @@ function LedgerAPI:bought(itemID, name, n, copper, src)
   if self.onChange then pcall(self.onChange) end
 end
 
+-- Flips sold to a merchant (#494): income, recorded as a sale with no AH cut.
+function LedgerAPI:vendorSold(itemID, name, n, copper)
+  local ledger = self:ledger()
+  if not ledger then return end
+  ledger:sale({ t = self:now(), char = self:char(), name = name or (itemID and LedgerAPI.itemName(self.env, itemID)),
+    item = itemID, n = n, money = copper, src = "Vendor flip" })
+  if self.onChange then pcall(self.onChange) end
+end
+
 function LedgerAPI:onEvent(event)
   if event == "MAIL_SHOW" then
     self:readInbox(true)

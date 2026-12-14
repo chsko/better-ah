@@ -171,7 +171,7 @@ function Investments:sync(entries)
   end
   local sales = {}
   for _, e in ipairs(entries) do
-    if e.k == "sale" and e.name and int(e.n) > 0 then sales[#sales + 1] = e end
+    if e.k == "sale" and not e.src and e.name and int(e.n) > 0 then sales[#sales + 1] = e end
   end
   table.sort(sales, function(a, b) return a.t < b.t end)
   local byAge = {}

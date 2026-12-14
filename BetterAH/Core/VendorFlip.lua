@@ -268,8 +268,8 @@ function VendorFlip:costHeld(id, n)
 end
 
 -- n held units were sold to a merchant for paid copper in all: takes them out (oldest first) and records what
--- the merchant paid each. Returns the profit and what they cost; nil when fewer are held.
-function VendorFlip:sold(id, n, paid)
+-- the merchant paid each (not when learn is false). Returns the profit and what they cost; nil when fewer are held.
+function VendorFlip:sold(id, n, paid, learn)
   n, paid = positive(n), num(paid)
   if not n or not paid or paid < 0 then return nil end
   local cost = self:costHeld(id, n)
@@ -283,7 +283,7 @@ function VendorFlip:sold(id, n, paid)
     if lot.n == 0 then table.remove(lots, 1) end
   end
   if #lots == 0 then self.store.held[id] = nil end
-  self:record(id, paid / n)
+  if learn ~= false then self:record(id, paid / n) end
   return math.floor(paid - cost + 0.5), cost
 end
 
@@ -318,6 +318,7 @@ function VendorFlip:sellPlan(bags, priceOf)
   end
   return plan
 end
+
 
 ns.VendorFlip = VendorFlip
 return VendorFlip

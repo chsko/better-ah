@@ -103,6 +103,7 @@ UI/SnipeEngine.lua
 UI/SnipeHub.lua
 UI/ItemSnipeView.lua
 UI/VendorFlipView.lua
+UI/FlipsPanel.lua
 UI/CraftingView.lua
 UI/Divider.lua
 UI/WindowResize.lua

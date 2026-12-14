@@ -19,7 +19,8 @@ read_globals = {
   "AuctionFrame", "AuctionHouseFrame", "CloseAuctionHouse", "hooksecurefunc", "ChatEdit_InsertLink",
   "GetItemQualityColor", "TooltipDataProcessor", "ItemRefTooltip", "GetCoinTextureString", "GetItemCount",
   "IsShiftKeyDown", "IsAltKeyDown", "CursorHasItem", "ClearCursor", "HandleModifiedItemClick", "C_CurrencyInfo",
-  "C_TradeSkillUI", "C_MerchantFrame", "GetMerchantNumItems", "GetMerchantItemID",
+  "C_TradeSkillUI", "C_MerchantFrame", "GetMerchantNumItems", "GetMerchantItemID", "SpellIsTargeting", "MerchantFrame",
+  "ERR_VENDOR_DOESNT_BUY",
 }
 
 files["spec/"] = { std = "+busted" }

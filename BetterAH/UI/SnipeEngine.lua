@@ -1,0 +1,645 @@
+-- One snipe session for every kind of rule (#460, #462): disenchant targets, item snipes and buy orders.
+-- One Start runs them all; SnipeQueue picks which rule is checked next (by expected profit, every ticked
+-- rule at least once a minute) and ranks the finds of all kinds (most gold profit first, Any price on top)
+-- for one Next buy card. One gold to keep and one optional spend cap count every kind's buys, and one log
+-- holds the session. Layout follows the mockup linked from #460.
+--
+-- The three views stay the sources of their rules and finds. Each answers:
+--   kind                                    "de", "item" or "order"
+--   engineRules()                           { { key, weight, ... } } of its ticked rules that can be checked
+--   engineBegin(run, engine), engineEnd()   the session starts and ends (sets the view's running and run)
+--   engineCheck(rule, run, done, peek)      checks one rule, then calls done(problem) once
+--   engineHold()                            why checks wait for the view (a buy out, a read, ...), or nil
+--   engineBusy()                            whether a buy of the view waits for its answer
+--   engineFinds()                           { { id, name, price, profit, any, at, ref } } it could buy now
+--   engineFresh(find), engineFreshen(find)  whether a buy would be answered now; read the item again
+--   engineBuy(find, how)                    buys inside a click or notch; the game call goes first (#130)
+--   engineCard(find)                        { lines = { ... }, buy = "Buy for 9s" } for the card
+--   enginePass(find)                        drops the find for the session
+--   engineHeld()                            copper of buys with no answer yet that may have gone through
+--   engineCount()                           its part of the status line, like "2 targets", or nil
+-- and tells the engine what happened with engine:bought(copper, line), engine:say(line), engine:wantBuy()
+-- and engine:note(text).
+local _, ns = ...
+ns = ns or {}
+
+local Engine = {}
+Engine.__index = Engine
+
+-- Seconds between one check's end and the next (the auction house's throttle sets the real pace, #279), how
+-- often held checks look again, how long a notch that found the auction house busy holds checks (#279), how
+-- often a check still goes while the pointer rests on the card (#285), and how long Buy waits after a new
+-- find took the top spot (#267).
+Engine.REST, Engine.HOLD_POLL, Engine.BUY_INTENT, Engine.PEEK_EVERY, Engine.SWAP = 0.05, 0.25, 2, 5, 1.2
+Engine.LOG_LINES = 14
+Engine.WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
+-- The holds that come from buying; the disenchant source still looks up what a peek found during them.
+Engine.POINTER = "your pointer is on the next buy"
+Engine.READY = "the next buy is ready"
+Engine.BUYING = "you're buying"
+Engine.KINDS = { de = "Disenchant", item = "Item snipe", order = "Buy order" }
+Engine.COLORS = { dim = "ff9d9d9d", good = "ff1eff00", bad = "ffff4040", hint = "ffffcc33", kind = "ffffd100" }
+
+local function color(code, text) return "|c" .. code .. text .. "|r" end
+local function money(c) return ns.Money.format(c) end
+
+function Engine.new(window, addon)
+  return setmetatable({ window = window, env = window.env, addon = addon, log = {}, spent = 0, passed = {},
+    seen = {} }, Engine)
+end
+
+-- The views that feed the session, in the order their rules are listed.
+function Engine:sources()
+  local w, out = self.window, {}
+  local de = w.disenchantView and w.disenchantView.snipe
+  if de then out[#out + 1] = de end
+  if w.itemSnipeView then out[#out + 1] = w.itemSnipeView end
+  if w.buyOrdersView then out[#out + 1] = w.buyOrdersView end
+  return out
+end
+
+-- Spend cap, gold to keep and the sound: one set for every kind (saved where Disenchant snipe kept it).
+function Engine:settings()
+  return ns.SnipeView.settings(self.addon)
+end
+
+function Engine:api() return self.addon.snipeAPI end
+
+function Engine:now()
+  local api = self.addon.auctionAPI
+  return api and api:now() or 0
+end
+
+function Engine:fineTime()
+  local t = self.env.GetTime and self.env.GetTime()
+  return tonumber(t) or self:now()
+end
+
+function Engine:after(seconds, fn)
+  local timer = self.env.C_Timer
+  if timer and timer.After then timer.After(seconds, fn) end
+end
+
+-- Every ticked rule of every kind, each with its source (src).
+function Engine:rules()
+  local out = {}
+  for _, src in ipairs(self:sources()) do
+    for _, r in ipairs(src:engineRules()) do
+      r.src = src
+      out[#out + 1] = r
+    end
+  end
+  return out
+end
+
+-- Every find that could be bought now, best first (SnipeQueue.rank); passed ones are left out. quick: inside a
+-- click or notch, where sources skip any work that isn't needed to name the finds (#130).
+function Engine:finds(quick)
+  local all = {}
+  if not self.running then return all end
+  for _, src in ipairs(self:sources()) do
+    for _, f in ipairs(src:engineFinds(quick)) do
+      if not self.passed[f.id] then
+        f.src, f.kind = src, src.kind
+        all[#all + 1] = f
+      end
+    end
+  end
+  return ns.SnipeQueue.rank(all)
+end
+
+function Engine:top()
+  return self:finds()[1]
+end
+
+-- Whether a buy of find keeps the session's limits: true, or false and why.
+function Engine:canBuy(find)
+  local s, api = self:settings(), self:api()
+  local cash = api and api:money()
+  local ok, why = ns.SnipeQueue.canBuy(find.price, cash, s.keep, s.cap, self.spent)
+  if not ok then return ok, why end
+  local held = 0
+  for _, src in ipairs(self:sources()) do held = held + (src.engineHeld and src:engineHeld() or 0) end
+  if s.cap > 0 and held > 0 and self.spent + held + find.price > s.cap then
+    return false, "over your spend cap for this session if buys still waiting for an answer went through"
+  end
+  return true
+end
+
+-- The most copper a source may plan to spend now under the cap (nil: no cap).
+function Engine:capLeft()
+  local cap = self:settings().cap
+  if cap <= 0 then return nil end
+  local held = 0
+  for _, src in ipairs(self:sources()) do held = held + (src.engineHeld and src:engineHeld() or 0) end
+  return math.max(0, cap - self.spent - held)
+end
+
+function Engine:busy()
+  for _, src in ipairs(self:sources()) do
+    if src:engineBusy() then return true end
+  end
+  return false
+end
+
+-- Whether the pointer is on the Next buy card (its buttons included). IsVisible, not IsShown: sniping goes
+-- on behind other views, and IsMouseOver tests only the rectangle.
+function Engine:pointerOnCard()
+  local card = self.card
+  return card ~= nil and card:IsVisible() and card.IsMouseOver ~= nil and card:IsMouseOver() and true or false
+end
+
+function Engine:cardShown()
+  return self.running and self.box ~= nil and self.box:IsVisible() and true or false
+end
+
+-- Why the next check waits (#96), or nil. Checks keep the auction house's one query pipe busy, and a buy sent
+-- while it is busy gets no answer. Checks go on while a find waits, so a cheaper one can still turn up (#267),
+-- but stop while a source's buy or read is out, a moment after a notch found the auction house busy, while
+-- the pointer is on a card it can buy, and while a full or materials scan uses the pipe.
+function Engine:holdReason()
+  for _, src in ipairs(self:sources()) do
+    local why = src:engineHold()
+    if why then return why end
+  end
+  local top = self:top()
+  if top and self.wantBuyAt and self:fineTime() - self.wantBuyAt < Engine.BUY_INTENT then return Engine.BUYING end
+  if top and self:pointerOnCard() and self:canBuy(top) then return Engine.POINTER end
+  local scan = self.addon.auctionAPI
+  if scan and scan.pending then return "a full scan is running" end
+  if self.window.materialScan then return "the materials scan is running" end
+  return nil
+end
+
+-- Why sniping can't start now, or nil.
+function Engine:cantStart()
+  local api = self:api()
+  if not (api and api:open()) then return "Open the auction house to snipe." end
+  if #self:rules() == 0 then return "Tick a target, an item snipe or a buy order first." end
+  return nil
+end
+
+function Engine:start()
+  if self.running then return end
+  local why = self:cantStart()
+  if why then
+    self.message = why
+    return self:refresh()
+  end
+  self.running, self.run, self.message, self.problem = true, {}, nil, nil
+  self.schedule = ns.SnipeQueue.Schedule.new()
+  self.log, self.spent, self.passed, self.seen = {}, 0, {}, {}
+  self.shownId, self.swappedAt, self.wantBuyAt, self.cardNote = nil, nil, nil, nil
+  self.checkedAt, self.lastCheck, self.checkSeconds, self.held, self.topId = nil, nil, nil, nil, nil
+  for _, src in ipairs(self:sources()) do src:engineBegin(self.run, self) end
+  self:say("Started sniping " .. self:ticked() .. ".")
+  self:refresh()
+  self:tick(self.run)
+  self:clock(self.run)
+end
+
+function Engine:stop(why)
+  if not self.running then return end
+  self.running, self.run = false, nil
+  self.message = why
+  for _, src in ipairs(self:sources()) do src:engineEnd() end
+  self:refresh()
+end
+
+function Engine:toggle()
+  if self.running then self:stop() else self:start() end
+end
+
+-- One check: the next rule SnipeQueue picks. The next check starts REST seconds after this one ends.
+function Engine:tick(run)
+  if not (self.running and self.run == run) then return end
+  local rules = self:rules()
+  if #rules == 0 then return self:stop("Nothing ticked is left to check, so sniping stopped.") end
+  local hold = self:holdReason()
+  -- A check now and then while the pointer rests on the card, so a more profitable find can take the top
+  -- spot (#285). Counted from the end of the last check, so checks can't run back to back.
+  local peek = hold == Engine.POINTER and (self.checkedAt == nil
+    or self:fineTime() - self.checkedAt >= Engine.PEEK_EVERY)
+  if peek then hold = nil end
+  if hold ~= self.held then
+    self.held = hold
+    self:refresh()
+  end
+  if hold then
+    -- The pointer is on the card: a find a browse has made stale is read again now, so Buy is ready (#273).
+    local top = self:top()
+    if top and hold == Engine.POINTER and not top.src:engineFresh(top) then top.src:engineFreshen(top) end
+    return self:after(Engine.HOLD_POLL, function() self:tick(run) end)
+  end
+  local api = self:api()
+  if not (api and api:open()) then return self:stop("The auction house closed, so sniping stopped.") end
+  local rule = self.schedule:next(rules, self:now())
+  -- A rule a source asked to check again next (a find gone, a buy made): it goes before the schedule's pick.
+  local soon = self.soon
+  self.soon = nil
+  for _, r in ipairs(rules) do
+    if soon and r.key == soon then rule = r end
+  end
+  local started, finished = self:fineTime(), false
+  self.checkedAt, self.checking = started, rule
+  rule.src:engineCheck(rule, run, function(problem)
+    if finished or self.run ~= run then return end
+    finished = true
+    -- The next check is set first, so an error below can't stall the loop.
+    self:after(Engine.REST, function() self:tick(run) end)
+    local took = math.max(0.1, self:fineTime() - started)
+    self.checkSeconds = self.checkSeconds and (self.checkSeconds * 0.8 + took * 0.2) or took
+    self.schedule:checked(rule.key, self:rules(), self:now(), self.checkSeconds)
+    self.checkedAt, self.lastCheck, self.problem, self.checking = self:fineTime(), self:now(), problem, nil
+    self:refresh()
+  end, peek)
+  self:refresh()
+end
+
+-- Keeps "checked Xs ago" and the Buy button current while nothing else redraws: once a second, the status
+-- line and the card alone.
+function Engine:clock(run)
+  if not (self.running and self.run == run) then return end
+  self:after(1, function()
+    if not (self.running and self.run == run) then return end
+    self:renderHeader()
+    if self.box and self.box:IsVisible() then self:showCard() end
+    self:clock(run)
+  end)
+end
+
+-- Checks a rule next (by key), ahead of the schedule.
+function Engine:checkSoon(key)
+  self.soon = key
+end
+
+-- A notch or click found the auction house busy: checks hold BUY_INTENT seconds so the next one finds it free.
+function Engine:wantBuy()
+  self.wantBuyAt = self:fineTime()
+end
+
+function Engine:say(text)
+  local stamp = type(self.env.date) == "function" and self.env.date("%H:%M", self:now()) or ""
+  table.insert(self.log, 1, (stamp ~= "" and (stamp .. " ") or "") .. text)
+  while #self.log > Engine.LOG_LINES do table.remove(self.log) end
+end
+
+function Engine:note(text)
+  self.cardNote = text
+end
+
+-- A source booked a buy: it counts toward the spend cap.
+function Engine:bought(copper, line)
+  self.spent = self.spent + (tonumber(copper) or 0)
+  if line then self:say(line) end
+end
+
+-- Buys the card. Runs inside a click or a mouse wheel notch (how names which, for the log): nothing but these
+-- checks goes before the source's game call (#130).
+function Engine:buy(how)
+  if not self:cardShown() or self:busy() then return end
+  local top = self:finds(true)[1]
+  if not top then return end
+  -- Only what the card shows, and not in the moment it changed (#267): a click or notch meant for the find
+  -- before never buys a new one unseen.
+  if top.id ~= self.shownId or (self.swappedAt and self:fineTime() - self.swappedAt < Engine.SWAP) then
+    return self:refresh()
+  end
+  -- A source that works its card out again from the gold of now (an order's plan) shows a changed card, not buys.
+  if top.src.engineStill then
+    local still, note = top.src:engineStill(top)
+    if not still then
+      self:watchTop()
+      self.cardNote = note
+      return self:refresh()
+    end
+  end
+  local ok, why = self:canBuy(top)
+  if not ok then
+    self.cardNote = "Can't buy " .. top.name .. ": " .. why .. "."
+    return self:refresh()
+  end
+  self.cardNote = nil
+  top.src:engineBuy(top, how)
+end
+
+function Engine:pass()
+  local top = self:top()
+  if not top or self:busy() then return end
+  self.passed[top.id] = true
+  top.src:enginePass(top)
+  self:refresh()
+end
+
+-- Notes a new top find: Buy waits SWAP seconds when it pushed a waiting one down, and a find not on top before
+-- this session is logged with the find sound.
+function Engine:watchTop()
+  local finds = self:finds()
+  local top = finds[1]
+  local id = top and top.id
+  if id == self.topId then return top end
+  local before = self.topId
+  self.topId = id
+  if not top then return nil end
+  self.cardNote = nil
+  -- A new top while the one before still waits: a better find turned up under the pointer (#267).
+  for _, f in ipairs(finds) do
+    if before and f.id == before then self.swappedAt = self:fineTime() end
+  end
+  if not self.seen[id] then
+    self.seen[id] = true
+    self:say(string.format("Found %s at %s.", top.name, money(top.price)))
+    local api = self:api()
+    if self:settings().sound and api and api.alert then api:alert() end
+  end
+  return top
+end
+
+-- Whether Buy shows as ready (#277): off the card it shows its price; on it, "Wait..." until the auction house
+-- is free and the find was read since the last browse. A find over a limit shows ready too: a click says why.
+function Engine:buyShown(top)
+  if not self:pointerOnCard() then return true end
+  if not self:canBuy(top) then return true end
+  local api = self:api()
+  local swapped = self.swappedAt and self:fineTime() - self.swappedAt < Engine.SWAP
+  return api ~= nil and api:ready() and not swapped and top.src:engineFresh(top)
+end
+
+-- Redraws the window's snipe view (when it shows one) and the status line.
+function Engine:refresh()
+  -- The last ticked rule done, filled or unticked: the session ends now, not at the next check.
+  if self.running and #self:rules() == 0 then
+    return self:stop("Nothing ticked is left to check, so sniping stopped.")
+  end
+  if self.running then self:watchTop() end
+  local w = self.window
+  local view = w.model and w.model.view
+  if view == "disenchant" and w.disenchantView then w.disenchantView:render()
+  elseif view == "itemsnipe" and w.itemSnipeView then w.itemSnipeView:render()
+  elseif view == "orders" and w.buyOrdersView then w.buyOrdersView:render() end
+  if w.snipeHub then w.snipeHub:render() end
+end
+
+-- What is ticked, like "2 targets, 1 item", or "nothing ticked".
+function Engine:ticked()
+  local parts = {}
+  for _, src in ipairs(self:sources()) do
+    local part = src:engineCount()
+    if part then parts[#parts + 1] = part end
+  end
+  return #parts > 0 and table.concat(parts, ", ") or "nothing ticked"
+end
+
+-- The status line beside Start: what runs, and when it last checked or why it waits.
+function Engine:statusText()
+  local what = self:ticked()
+  if not self.running then
+    return self.message or ("Not sniping. Ticked: " .. what .. ".")
+  end
+  local ago = self.lastCheck and math.max(0, self:now() - self.lastCheck)
+  local text = "Sniping " .. what .. (self.held and (", paused: " .. self.held)
+    or ago and (ago < 1 and ", checked just now" or string.format(", checked %ds ago", ago)) or "")
+  if self.problem then text = text .. ". Last check failed: " .. self.problem end
+  return text
+end
+
+-- Start/Stop and the status line, on the Snipe tab row (built by SnipeHub).
+function Engine:buildHeader(row, x, width)
+  local env = self.env
+  local start = env.CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+  start:SetSize(70, 22)
+  start:SetPoint("TOPLEFT", row, "TOPLEFT", x, -2)
+  start:SetScript("OnClick", function() self:toggle() end)
+  ns.Window.tooltip(env, start, "Start sniping", "Checks your ticked targets, item snipes and buy orders in one "
+    .. "session, the most profitable most often and each at least once a minute. The best find shows on the "
+    .. "Next buy card: click Buy or turn the mouse wheel over the card to buy it.")
+  self.startButton = start
+  local status = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  status:SetPoint("LEFT", start, "RIGHT", 8, 0)
+  -- Two lines at most beside the tabs: a long status (a failed check) wraps rather than runs under the pane.
+  status:SetWidth(math.max(120, width or 200))
+  status:SetHeight(26)
+  status:SetJustifyH("LEFT")
+  self.status = status
+end
+
+function Engine:renderHeader()
+  if not self.startButton then return end
+  self.startButton:SetText(self.running and "Stop" or "Start")
+  self.status:SetText(self:statusText())
+end
+
+-- The Next buy card, the session log, spend cap, gold to keep and the sound, on the detail panel. Every Snipe
+-- tab shows it while sniping runs (unless a form is open there).
+function Engine:buildCard()
+  local env, w = self.env, self.window
+  local width = Engine.WIDTH
+  local box = env.CreateFrame("Frame", nil, w.detailLayer)
+  box:SetPoint("TOPLEFT", w.detailTitle, "BOTTOMLEFT", 0, -8)
+  box:SetPoint("BOTTOMRIGHT", w.detailLayer, "BOTTOMRIGHT", -12, 12)
+  box:Hide()
+  box:EnableMouseWheel(true)
+  -- A mouse wheel turn is a hardware event, so it can buy: each notch buys the card.
+  box:SetScript("OnMouseWheel", function() self:buy("the mouse wheel") end)
+  self.box = box
+  local card = env.CreateFrame("Frame", nil, box)
+  card:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
+  card:SetSize(width, 150)
+  card:EnableMouse(true)
+  self.card = card
+  -- The pointer coming onto the card or leaving it redraws at once: Buy shows "Wait..." only on the card, and
+  -- a stale find is read again as soon as the pointer arrives, not at the next check's end (#273, #277).
+  card:SetScript("OnUpdate", function()
+    local on = self:pointerOnCard()
+    if on == self.drawnPointer then return end
+    self.drawnPointer = on
+    if not self.running then return end
+    local top = on and not self:busy() and self:top()
+    if top and not top.src:engineFresh(top) then top.src:engineFreshen(top) end
+    self:refresh()
+  end)
+  local label = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  label:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
+  label:SetWidth(width)
+  label:SetJustifyH("LEFT")
+  self.cardLabel = label
+  local name = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  name:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -4)
+  name:SetWidth(width)
+  name:SetJustifyH("LEFT")
+  if name.SetWordWrap then name:SetWordWrap(false) end
+  self.cardName = name
+  self.cardHover = self:hoverItem(card, function() return self.running and self:top() or nil end)
+  self.cardHover:SetPoint("TOPLEFT", name, "TOPLEFT", 0, 0)
+  self.cardHover:SetSize(width, 16)
+  local text = card:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  text:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, -4)
+  text:SetWidth(width)
+  text:SetJustifyH("LEFT")
+  text:SetSpacing(3)
+  self.cardText = text
+  local buy = env.CreateFrame("Button", nil, card, "UIPanelButtonTemplate")
+  buy:SetSize(width - 64, 24)
+  buy:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 0)
+  buy:SetScript("OnClick", function() self:buy("the Buy button") end)
+  ns.Window.tooltip(env, buy, "Buy", "Buys the find on the card. A mouse wheel notch over the card does the same.")
+  self.buyButton = buy
+  local pass = env.CreateFrame("Button", nil, card, "UIPanelButtonTemplate")
+  pass:SetSize(60, 24)
+  pass:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", 0, 0)
+  pass:SetText("Pass")
+  pass:SetScript("OnClick", function() self:pass() end)
+  ns.Window.tooltip(env, pass, "Pass", "Skips this find for the rest of the session.")
+  self.passButton = pass
+  local spent = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  spent:SetPoint("TOPLEFT", card, "BOTTOMLEFT", 0, -10)
+  spent:SetWidth(width)
+  spent:SetJustifyH("LEFT")
+  self.spentText = spent
+  local log = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  log:SetPoint("TOPLEFT", spent, "BOTTOMLEFT", 0, -6)
+  log:SetWidth(width)
+  log:SetJustifyH("LEFT")
+  log:SetSpacing(2)
+  self.logText = log
+  self:buildSettings(box, width)
+end
+
+-- An invisible frame over a region that shows the item tooltip of what item() returns: a find with a link (an
+-- auction's item link, which knows its random stats) or an itemKey. Nothing while it is nil.
+function Engine:hoverItem(parent, item)
+  local env = self.env
+  local f = env.CreateFrame("Frame", nil, parent)
+  f:EnableMouse(true)
+  -- The tooltip API answers false (and hides the tooltip) when it has no data, so try each way in turn.
+  local function try(tip, method, ...)
+    if not tip[method] then return false end
+    local ok, r = pcall(tip[method], tip, ...)
+    return ok and r ~= false
+  end
+  function f.showTip()
+    local tip, it = env.GameTooltip, item()
+    if not tip then return end
+    if not it then return tip:Hide() end
+    tip:SetOwner(f, "ANCHOR_CURSOR")
+    local key = it.itemKey
+    local shown = (it.link and try(tip, "SetHyperlink", it.link))
+      or (key and try(tip, "SetItemKey", key.itemID, key.itemLevel or 0, key.itemSuffix or 0))
+      or (key and try(tip, "SetItemByID", key.itemID))
+    if not shown then tip:Hide() end
+  end
+  f:SetScript("OnEnter", f.showTip)
+  f:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
+  return f
+end
+
+function Engine:buildSettings(box, width)
+  local env = self.env
+  local function field(label, y, key, tip)
+    local l = box:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    l:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, y + 4)
+    l:SetText(label)
+    local e = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
+    e:SetSize(80, 20)
+    e:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", width - 80, y)
+    e:SetAutoFocus(false)
+    e:SetScript("OnEscapePressed", function(b) b.cancel = true; b:ClearFocus() end)
+    e:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)
+    e:SetScript("OnEditFocusLost", function(b)
+      local cancel = b.cancel
+      b.cancel = nil
+      if not cancel then self:saveSetting(key, b:GetText()) end
+      self:refresh()
+    end)
+    ns.Window.tooltip(env, e, label, tip)
+    return e
+  end
+  self.capInput = field("Spend cap", 48, "cap", "The most to spend in one sniping session, on every kind of "
+    .. "find, like 50g. Empty or 0 for no cap.")
+  self.keepInput = field("Gold to keep", 24, "keep", "Buying never takes you below this, like 20g. Empty or 0 "
+    .. "for none.")
+  local sound = env.CreateFrame("CheckButton", nil, box, "UICheckButtonTemplate")
+  sound:SetSize(20, 20)
+  sound:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", -2, 0)
+  local label = sound.Text
+  if not label then
+    label = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    label:SetPoint("LEFT", sound, "RIGHT", 1, 0)
+  end
+  label:SetText("Sound on a find")
+  if sound.SetHitRectInsets then sound:SetHitRectInsets(0, -90, 0, 0) end
+  sound:SetScript("OnClick", function(b) self:settings().sound = b:GetChecked() and true or false end)
+  self.soundBox = sound
+end
+
+function Engine:saveSetting(key, text)
+  text = (text or ""):gsub("%s", "")
+  local amount = text == "" and 0 or ns.Money.parse(text)
+  if not amount then
+    self.cardNote = "Type an amount like 5g or 20g 50s."
+    return
+  end
+  self:settings()[key] = amount
+  self.cardNote = nil
+  -- Orders plan their buys within gold to keep and the cap: worked out again.
+  local orders = self.window.buyOrdersView
+  if orders and orders.running and orders.replanAll then orders:replanAll() end
+end
+
+function Engine:hideCard()
+  if self.box then self.box:Hide() end
+end
+
+-- Shows the card on the detail panel and draws it.
+function Engine:showCard()
+  local w = self.window
+  if not self.box then return end
+  self.box:Show()
+  w.detailTitle:SetText("Next buy")
+  w.detailBody:SetText("")
+  local c, s = Engine.COLORS, self:settings()
+  local top = self.running and self:watchTop() or nil
+  self.shownId = top and top.id or nil
+  if top then
+    local shown = top.src:engineCard(top)
+    local more = #self:finds() - 1
+    self.cardLabel:SetText(color(c.kind, Engine.KINDS[top.kind] or "Next buy")
+      .. (shown.what and color(c.dim, "  ·  " .. shown.what) or "")
+      .. (more > 0 and color(c.dim, string.format("  ·  %d more", more)) or ""))
+    self.cardName:SetText(top.name)
+    local lines = {}
+    for _, line in ipairs(shown.lines or {}) do lines[#lines + 1] = line end
+    lines[#lines + 1] = color(c.dim, "Profit: ") .. (top.any and top.profit <= 0 and color(c.hint, "any price")
+      or color(top.profit >= 0 and c.good or c.bad, (top.profit >= 0 and "+" or "-") .. money(math.abs(top.profit))))
+    if self.held == nil and not self:busy() then lines[#lines + 1] = color(c.dim, "Still looking for cheaper.") end
+    if self.cardNote then lines[#lines + 1] = color(c.hint, self.cardNote) end
+    self.cardText:SetText(table.concat(lines, "\n"))
+    local busy = self:busy()
+    local ready = self:buyShown(top)
+    self.buyButton:SetText(busy and "Buying..." or not ready and "Wait..." or shown.buy)
+    self.buyButton:SetEnabled(not busy and ready)
+    self.passButton:SetEnabled(not busy)
+  else
+    self.cardLabel:SetText(color(c.kind, "Next buy"))
+    self.cardName:SetText(self.running and "Nothing at or under your max yet" or "Press Start to snipe")
+    self.cardText:SetText(self.cardNote and color(c.hint, self.cardNote) or "")
+    self.buyButton:SetText("Buy")
+    self.buyButton:Disable()
+    self.passButton:Disable()
+  end
+  self.spentText:SetText("Spent this session: " .. money(self.spent)
+    .. (s.cap > 0 and (" of " .. money(s.cap)) or ""))
+  self.logText:SetText(#self.log > 0 and table.concat(self.log, "\n") or color(c.dim, "Nothing found yet."))
+  local function fill(box, amount)
+    if not (box.HasFocus and box:HasFocus()) then box:SetText(amount > 0 and money(amount) or "") end
+  end
+  fill(self.capInput, s.cap)
+  fill(self.keepInput, s.keep)
+  self.soundBox:SetChecked(s.sound)
+  -- The find under the pointer may have changed (a buy, a new check): its tooltip follows.
+  local tip = self.env.GameTooltip
+  if tip and tip.IsOwned and tip:IsOwned(self.cardHover) then self.cardHover.showTip() end
+end
+
+ns.SnipeEngine = Engine
+return Engine

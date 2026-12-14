@@ -95,6 +95,7 @@ UI/MyBidsView.lua
 UI/LedgerView.lua
 UI/InvestmentsView.lua
 UI/BuyOrdersView.lua
+UI/SnipeEngine.lua
 UI/SnipeHub.lua
 UI/ItemSnipeView.lua
 UI/CraftingView.lua

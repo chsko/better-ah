@@ -675,7 +675,10 @@ end
 
 function ItemView:snipeClosed(saved)
   if saved then
-    self.message = "Sniping " .. saved.name .. ". Start it on Snipe's Items tab."
+    -- One session runs every kind (#462): a snipe saved while it runs is checked from now on.
+    local engine = self.window and self.window.snipeEngine
+    self.message = "Sniping " .. saved.name .. (engine and engine.running and ": checked from now on."
+      or ". Press Start on Snipe to look for it.")
   end
   self:render()
 end

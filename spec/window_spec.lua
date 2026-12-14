@@ -45,6 +45,8 @@ local function setup(opts)
   helper.load("BetterAH/UI/BuyOrdersView.lua", ns)
   helper.load("BetterAH/UI/CraftingView.lua", ns)
   helper.load("BetterAH/UI/ItemSnipeView.lua", ns)
+  helper.load("BetterAH/Core/SnipeQueue.lua", ns)
+  helper.load("BetterAH/UI/SnipeEngine.lua", ns)
   helper.load("BetterAH/UI/SnipeHub.lua", ns)
   helper.load("BetterAH/Core/DetailPane.lua", ns)
   helper.load("BetterAH/UI/Divider.lua", ns)
@@ -86,6 +88,29 @@ end
 
 -- The sidebar button of a view; the views that are Snipe's tabs now (#462) give their tab's button.
 local HUB_TABS = { disenchant = "targets", itemsnipe = "items", orders = "orders" }
+-- A Snipe tab's view as it was before one session ran every kind (#462): its Start, card, log and settings are
+-- the session's (SnipeEngine), the rest the view's own. start and stop run the session.
+local ENGINE_KEYS = { startButton = true, buyButton = true, passButton = true, cardText = true, cardName = true,
+  cardLabel = true, logText = true, spentText = true, card = true, keepInput = true, capInput = true, box = true,
+  log = true }
+local function sessionView(w, v)
+  local e = w.snipeEngine
+  return setmetatable({}, { __index = function(_, k)
+    -- The Items tab called its card's find card(), and the card's frame cardFrame.
+    if v.kind == "item" and k == "card" then
+      return function() local top = e:top(); return top and top.ref or nil end
+    end
+    if k == "cardFrame" then return e.card end
+    if ENGINE_KEYS[k] then return e[k] end
+    if k == "stop" or k == "start" then return function(_, ...) return e[k](e, ...) end end
+    if k == "buy" then return function() return e:buy("the Buy button") end end
+    if k == "setKeep" then return function(_, text) e:saveSetting("keep", text); e:refresh() end end
+    local x = v[k]
+    if type(x) == "function" then return function(_, ...) return x(v, ...) end end
+    return x
+  end, __newindex = v })
+end
+
 local function sidebarButton(w, id)
   if HUB_TABS[id] and w.snipeHub then return w.snipeHub.buttons[HUB_TABS[id]] end
   return w.buttons[id]
@@ -193,8 +218,9 @@ describe("Window", function()
     assert.is_false(hub.row:IsShown())
     sidebarButton(w, "snipe"):Click()
     assert.equal("items", hub:current(), "back on the tab used last")
-    hub.buttons.run:Click()
-    assert.equal("snipe", w.disenchantView.tab)
+    assert.is_nil(hub.buttons.run, "the run tab went into the one Start and card (#462)")
+    assert.equal("Start", w.snipeEngine.startButton:GetText(), "one Start on the tab row")
+    assert.is_true(w.snipeEngine.startButton:IsVisible())
   end)
 
   it("draws sidebar entries with Blizzard's category list art, not action buttons", function()
@@ -1117,7 +1143,7 @@ describe("Window", function()
       v.targetRows[7].check:Click()
       assert.is_true(ns.disenchant.targets[7].enabled, "ticked: sniped")
       assert.same({ 1, 1, 1 }, v.targetRows[7][2].textColor)
-      assert.equal("Start sniping 1 target", v.startButton:GetText())
+      assert.equal("Not sniping. Ticked: 1 target.", w.snipeEngine.status:GetText())
       v.targetRows[7].button:Click()
       typeIn(v.profitInput, "30")
       v.targetRows[7].check:Click()
@@ -1219,7 +1245,7 @@ describe("Window", function()
       assert.equal("none", v.materialLines[2].adds:GetText(), "Greater Magic Essence has no price")
       assert.matches("has no price yet", v.materialsNote:GetText(), 1, true)
       assert.equal("Greater Magic Ess.", v.materialLines[2].material:GetText(), "short enough for its column")
-      v.tabButtons.snipe:Click()
+      v.tabButtons.results:Click()
       assert.is_false(v.bandDetail:IsShown())
       assert.is_false(v.salvagerNote:IsShown())
       assert.is_false(v.paneButtons.materials:IsShown())
@@ -1263,13 +1289,14 @@ describe("Window", function()
       assert.equal("Full scan just now.", w.disenchantView.status:GetText())
     end)
 
-    it("opens on Targets, with Snipe and Results beside it", function()
+    it("opens on Targets, with Results beside it", function()
       local _, w = deSetup()
       local v = w.disenchantView
       assert.is_true(v.targetsPanel:IsShown())
       assert.is_true(v.tabButtons.targets.selectedTexture:IsShown())
       assert.is_nil(v.tabButtons.values, "Values is part of Targets (#386)")
-      assert.is_true(v.tabButtons.snipe:IsEnabled())
+      assert.is_true(v.tabButtons.results:IsEnabled())
+      assert.is_nil(v.tabButtons.snipe, "sniping runs from the tab row's Start (#462)")
       assert.is_false(v.targetsEmpty:IsShown())
       assert.is_true(v.targetRows[1].button:IsShown())
       assert.is_true(v.salvagerButton:IsShown(), "the Salvager counts on every tab")
@@ -1509,8 +1536,16 @@ describe("Window", function()
           if not names[id] or env.uncached[id] then return nil end
           return names[id], "link", 2, id == 5003 and 35 or 28, 23, "Armor", "Leather", 1, "INVTYPE_WRIST", 0, 100, 4, 2
         end
-        v.tabButtons.snipe:Click()
-        return env, w, ns, v.snipe
+        v.tabButtons.targets:Click()
+        -- One session for every kind (#462): Start, the card, the log and the settings are the engine's; the
+        -- finds and the saved session are the disenchant source's.
+        local e = w.snipeEngine
+        local s = setmetatable({ panel = e.box }, { __index = function(_, k)
+          local x = e[k]
+          if x ~= nil and type(x) ~= "function" then return x end
+          return v.snipe[k]
+        end })
+        return env, w, ns, s
       end
 
       describe("Profit now on Targets (#246)", function()
@@ -1639,7 +1674,7 @@ describe("Window", function()
           ns.prices:recordScan("/1/Horde", env.now - 600, { { item = "i:5001", name = "Ridgeback Bracers", count = 1,
             buyout = 2000 } })
           local v = w.disenchantView
-          v.snipe:start()
+          w.snipeEngine:start()
           env.runTimers()
           v.tabButtons.targets:Click()
           assert.equal("9s 0c", target(w, 7)[5], "the check's cheapest")
@@ -1655,7 +1690,7 @@ describe("Window", function()
           local env, w, ns = snipeSetup()
           instant(env)
           local v = w.disenchantView
-          v.snipe:start()
+          w.snipeEngine:start()
           env.runTimers()
           v.snipe.listed[ns.disenchant.targets[7]].market = "/1/Alliance"
           v.tabButtons.targets:Click()
@@ -1678,40 +1713,29 @@ describe("Window", function()
         end)
       end)
 
-      it("starts from Targets and lists the buys it finds, most profit first", function()
-        local env, w, ns = snipeSetup()
-        local v = w.disenchantView
-        v.tabButtons.targets:Click()
-        assert.equal("Start sniping 1 target", v.startButton:GetText())
-        v.startButton:Click()
-        local s = v.snipe
-        assert.is_true(v.snipePanel:IsShown())
-        assert.is_true(s.running)
+      it("starts from the tab row and puts the best buy on the one Next buy card (#462)", function()
+        local env, w, ns, s = snipeSetup()
+        local e = w.snipeEngine
+        assert.equal("Not sniping. Ticked: 1 target.", e.status:GetText())
+        e.startButton:Click()
+        assert.is_true(e.running)
+        assert.is_true(w.disenchantView.snipe.running, "the disenchant source runs in the session")
+        assert.equal("Stop", e.startButton:GetText())
         assert.equal(21, env.browses[1].minLevel)
         assert.equal(25, env.browses[1].maxLevel)
         env.runTimers()
         assert.equal(1, #env.searches, "only the cheap bracer in the band is looked up")
         assert.equal("[Ridgeback Bracers]", s.cardName:GetText())
-        assert.equal("Next buy: Armor, ilvl 26-30  ·  1 at this price  ·  still looking for cheaper",
-          s.cardLabel:GetText())
+        assert.matches("Disenchant.*Armor, ilvl 26%-30", s.cardLabel:GetText())
+        assert.matches("1 at this price", s.cardText:GetText())
+        assert.matches("Profit: .*%+5s 20c", s.cardText:GetText())
+        assert.matches("Still looking for cheaper", s.cardText:GetText())
         assert.equal("Buy for 9s 0c", s.buyButton:GetText())
-        assert.equal("+5s 20c", s.cols[3].value:GetText())
-        local function near(i)
-          local row = s.nearRows[i]
-          return { row[1]:GetText(), row[2]:GetText(), row[3]:GetText(), row[4]:GetText(), row[5]:GetText() }
-        end
-        assert.same({ "Ridgeback Bracers", "Armor, ilvl 26-30", "9s 0c", "12s 78c", "|cff1eff003s 78c under|r" },
-          near(1), "the cheapest bracer, under the max")
-        assert.is_true(s.nearRows[1].bg:IsShown(), "buyable: tinted")
-        assert.equal("2", s.nearRows[1][6]:GetText(), "how many are listed")
-        assert.same({ "Ridgeback Boots", "Armor, ilvl 26-30", "50s 0c", "12s 78c", "|cffff9d3a37s 22c over|r" },
-          near(2), "over the max, and by how much")
-        assert.is_false(s.nearRows[2].bg:IsShown())
-        assert.equal("", near(3)[1], "the item level 35 result is out of the band")
         assert.equal(1, #env.sounds)
-        assert.matches("^Sniping 1 target", s.status:GetText())
-        assert.equal("This session", w.detailTitle:GetText())
-        assert.is_true(s.settingsBox:IsShown())
+        assert.matches("Found %[Ridgeback Bracers%] at 9s 0c", s.logText:GetText())
+        assert.matches("^Sniping 1 target", e.status:GetText())
+        assert.equal("Next buy", w.detailTitle:GetText())
+        assert.is_true(e.box:IsShown())
         assert.is_not_nil(ns.disenchant.session, "the session is saved")
       end)
 
@@ -1731,11 +1755,10 @@ describe("Window", function()
         env.runTimers()
         assert.same({ auctionID = 78, amount = 1200 }, env.bids[2])
         assert.equal("Spent this session: 21s 0c", s.spentText:GetText())
-        assert.equal("2 bought, worth 28s 40c disenchanted: +7s 40c expected profit", s.summary:GetText())
         assert.equal(2100, ns.disenchant.session.spent)
         env.runTimers(1)
         assert.equal(2, #env.browses, "the next round starts after a rest")
-        assert.equal("Nothing under your max prices yet", s.cardName:GetText(), "bought auctions don't come back")
+        assert.equal("Nothing at or under your max yet", s.cardName:GetText(), "bought auctions don't come back")
       end)
 
       it("holds checks a moment after a notch the busy auction house couldn't take (#279)", function()
@@ -1805,7 +1828,7 @@ describe("Window", function()
         assert.equal(1, #env.bids, "the other bracer from the same search isn't tried")
         assert.matches("Missed %[Ridgeback Bracers%]: already gone %(sold to someone else, or taken down%)%. "
           .. "Dropped 1 more from the same search; looking again", s.logText:GetText())
-        assert.equal("Nothing under your max prices yet", s.cardName:GetText())
+        assert.equal("Nothing at or under your max yet", s.cardName:GetText())
         env.bidFails, env.bidError = false, nil
         env.runTimers(1)
         env.runTimers()
@@ -1814,80 +1837,24 @@ describe("Window", function()
         assert.equal("Buy for 12s 0c", s.buyButton:GetText(), "but not the auction that was gone")
       end)
 
-      it("lists the 20 closest in five rows with a scroll bar, and blinks rows that change (#201)", function()
-        local env, _, ns, s = snipeSetup()
-        local clock = 100
-        env.GetTime = function() return clock end
-        env.GetItemInfo = function(id)
-          return "Piece " .. id, "link", 2, 28, 23, "Armor", "Leather", 1, "INVTYPE_WRIST", 0, 100, 4, 2
-        end
-        env.browseResults = {}
-        for i = 1, 25 do
-          env.browseResults[i] = { itemKey = { itemID = 6000 + i, itemLevel = 28 }, minPrice = 1300 + i,
-            totalQuantity = 1 }
-        end
-        s.startButton:Click()
-        env.runTimers()
-        assert.equal(20, #s.nearList, "the 20 closest are kept")
-        assert.equal(11, #s.nearRows, "the list keeps its eleven-row height")
-        assert.equal("Piece 6001", s.nearRows[1][1]:GetText())
-        assert.is_true(s.nearBar:IsShown(), "more than fit: the bar shows")
-        local barAt = s.nearBar.points.TOPLEFT
-        local rowWidth = 540 - ns.SnipeView.NEAR_BAR_ROOM
-        assert.equal(rowWidth + ns.SnipeView.NEAR_BAR_GAP, barAt.x, "inside the panel, right of the rows")
-        local cols = {}
-        for _, col in ipairs(ns.SnipeView.NEAR_COLUMNS) do cols[#cols + 1] = col end
-        table.sort(cols, function(x, y) return x[2] < y[2] end)
-        for i, col in ipairs(cols) do
-          assert.is_true(col[2] + col[3] <= rowWidth, col[1] .. " stays clear of the bar")
-          local after = cols[i + 1]
-          if after then assert.is_true(col[2] + col[3] <= after[2], col[1] .. " doesn't overlap the next") end
-        end
-        s.nearBar:drag(1)
-        assert.equal(9, s.nearOffset)
-        assert.equal("Piece 6010", s.nearRows[1][1]:GetText())
-        assert.equal("Piece 6020", s.nearRows[11][1]:GetText())
-        s.nearBar:wheel(1)
-        assert.equal("Piece 6009", s.nearRows[1][1]:GetText(), "wheeling over the bar scrolls a row")
-        for _, row in ipairs(s.nearRows) do assert.is_false(row.flash:IsShown(), "the first list doesn't blink") end
-        -- The next check: one listing got cheaper. Only its row blinks, and it scrolls with the list.
-        env.browseResults[16].minPrice = 1290
-        env.runTimers(2)
-        assert.equal(6016, s.nearList[1].itemKey.itemID, "now the closest")
-        s:scrollNear(0)
-        assert.is_true(s.nearRows[1].flash:IsShown(), "the changed row blinks")
-        assert.is_false(s.nearRows[2].flash:IsShown())
-        assert.is_true(s.flashDriver:IsShown())
-        s:scrollNear(1)
-        for _, row in ipairs(s.nearRows) do assert.is_false(row.flash:IsShown(), "the blink goes with its row") end
-        s:scrollNear(0)
-        assert.is_true(s.nearRows[1].flash:IsShown())
-        clock = clock + ns.SnipeView.FLASH / 4
-        s.flashDriver.scripts.OnUpdate(s.flashDriver, 0.3)
-        assert.is_true(s.nearRows[1].flash:GetAlpha() > 0.3, "at its brightest a quarter in")
-        clock = clock + ns.SnipeView.FLASH
-        s.flashDriver.scripts.OnUpdate(s.flashDriver, 1)
-        assert.is_false(s.nearRows[1].flash:IsShown(), "and gone once it's over")
-        assert.is_false(s.flashDriver:IsShown())
-        s.panel.scripts.OnMouseWheel(s.panel, -1)
-        assert.equal(0, s.nearOffset, "the wheel over the tab buys; it doesn't scroll the list")
-      end)
-
-      it("checks unticked targets every few rounds, without buying for them (#270)", function()
+      it("checks unticked targets about once a minute, without buying for them (#270, #462)", function()
         local env, w, ns, s = snipeSetup()
         local v = w.disenchantView
         v.tabButtons.targets:Click()
         env.browseResults[1].minPrice = 1300 -- over the ticked target's max: no find pauses the checks
         env.browseResults[2].minPrice = 1400
-        v.tabButtons.snipe:Click()
         s.startButton:Click()
-        env.runTimers(ns.Sniper.WATCH_EVERY * 2)
-        assert.is_true(#env.browses >= ns.Sniper.WATCH_EVERY, "rounds ran")
-        assert.is_not_nil(s.listed[ns.disenchant.targets[1]], "an unticked band was checked")
+        env.runTimers(30)
+        assert.is_nil(s.listed[ns.disenchant.targets[1]], "the ticked target has the first minute to itself")
+        env.runTimers(32)
+        assert.is_not_nil(s.listed[ns.disenchant.targets[1]], "then an unticked band is checked")
+        assert.is_nil(s.listed[ns.disenchant.targets[2]], "the next one waits: watch rounds go once a minute")
+        env.runTimers(62)
+        assert.is_true(#env.browses >= 100, "the ticked target was checked meanwhile")
         assert.is_not_nil(s.listed[ns.disenchant.targets[2]], "and the next one in turn")
         assert.equal(0, #env.searches, "and nothing was looked up or bought for them")
-        assert.is_nil(s.shownFind)
-        assert.is_nil(s.seen[ns.disenchant.targets[1]], "the sniping status only counts ticked targets")
+        assert.equal("Nothing at or under your max yet", s.cardName:GetText())
+        assert.matches("^Sniping 1 target,", s.status:GetText(), "the status only counts ticked targets")
       end)
 
       it("checks no unticked target the filters hide: Ticked turns the watch rounds off (#386)", function()
@@ -1913,46 +1880,7 @@ describe("Window", function()
         env.runTimers(ns.Sniper.WATCH_EVERY * 2)
         assert.is_true(#env.browses >= ns.Sniper.WATCH_EVERY)
         for _, b in ipairs(env.browses) do assert.equal(21, b.minLevel) end
-        assert.is_true(s.ticks >= ns.Sniper.WATCH_EVERY, "rounds ran")
         assert.equal(0, s.watchIndex, "with no watch rounds")
-      end)
-
-      it("doesn't blink the rows a target brings in on its first check (#201)", function()
-        local env, _, _, s = snipeSetup()
-        env.GetTime = function() return 100 end
-        env.browseResults[1].minPrice = 1300 -- over the max, so no find pauses the checks
-        env.browseResults[2].minPrice = 1400
-        s.startButton:Click()
-        env.runTimers(3)
-        assert.is_true(#env.browses >= 2, "checked more than once")
-        assert.equal(2, #s.nearList, "both items listed")
-        assert.same({}, s.flashes, "nothing changed")
-        env.browseResults[2].minPrice = 1350
-        env.runTimers(3)
-        local n = 0
-        for _ in pairs(s.flashes) do n = n + 1 end
-        assert.equal(1, n, "a later check that moves a price blinks its row")
-      end)
-
-      it("shows what is left from the lookup in the closest list after a buy (#145)", function()
-        local env, _, _, s = snipeSetup()
-        s.startButton:Click()
-        env.runTimers()
-        assert.equal("9s 0c", s.nearRows[1][3]:GetText(), "the browse's cheapest")
-        s.buyButton:Click()
-        env.runTimers()
-        assert.equal("Ridgeback Bracers", s.nearRows[1][1]:GetText())
-        assert.equal("12s 0c", s.nearRows[1][3]:GetText(), "the bought bracer is no longer the cheapest")
-        assert.equal("|cff1eff0078c under|r", s.nearRows[1][5]:GetText())
-        s.buyButton:Click()
-        env.runTimers()
-        assert.equal("Nothing under your max prices yet", s.cardName:GetText())
-        assert.equal("13s 0c", s.nearRows[1][3]:GetText(), "the one left is over the max")
-        assert.equal("|cffff9d3a22c over|r", s.nearRows[1][5]:GetText())
-        assert.is_false(s.nearRows[1].bg:IsShown())
-        s.session.taken[79] = math.huge
-        s:refresh()
-        assert.equal("Ridgeback Boots", s.nearRows[1][1]:GetText(), "nothing left of the bracers: their row goes")
       end)
 
       it("says on the filter line that ticking or changing a target acts at once while sniping (#206, #386)",
@@ -1966,8 +1894,7 @@ describe("Window", function()
         v.tabButtons.targets:Click()
         assert.equal(ns.DisenchantView.TARGETS_LIVE_HINT, v.targetsCount:GetText())
         assert.matches("act at once", v.targetsCount:GetText())
-        s:stop()
-        v:render()
+        w.snipeEngine:stop()
         assert.equal("22 rows, 1 ticked", v.targetsCount:GetText())
       end)
 
@@ -2015,7 +1942,6 @@ describe("Window", function()
         v.tabButtons.targets:Click()
         v.targetRows[7].check:Click()
         assert.is_nil(s.session:next(), "its finds go with it")
-        v.tabButtons.snipe:Click()
         s.buyButton:Click()
         assert.equal(0, #env.bids)
       end)
@@ -2036,19 +1962,14 @@ describe("Window", function()
       it("passes, logs a missed buy and stops at the spend cap", function()
         local env, w, ns, s = snipeSetup()
         s.startButton:Click()
-        assert.is_true(s.loading.spinnerFrame:IsShown(), "the spinner turns while sniping runs")
-        assert.equal(s.startButton, s.loading.spinnerFrame.points.LEFT.rel, "in a fixed slot after Start")
-        assert.equal(s.loading.spinnerFrame, s.status.points.LEFT.rel, "with the status text after it")
         env.runTimers()
-        assert.is_true(s.loading.spinnerFrame:IsShown(), "and keeps turning between checks, so it doesn't blink")
         assert.matches("checked just now", s.status:GetText())
         s.passButton:Click()
         assert.equal("Buy for 12s 0c", s.buyButton:GetText(), "most profit first: 78 was behind 77")
         env.bidFails = true
         s.buyButton:Click()
-        assert.is_true(s.buySpinner:IsShown(), "the Buy button spins while the auction house answers")
+        assert.equal("Buying...", s.buyButton:GetText(), "while the auction house answers")
         env.runTimers()
-        assert.is_false(s.buySpinner:IsShown())
         assert.matches("Missed %[Ridgeback Bracers%]: sold to someone else", s.logText:GetText())
         assert.matches("Passed", s.logText:GetText())
         assert.equal(0, ns.disenchant.session.spent)
@@ -2058,14 +1979,14 @@ describe("Window", function()
         s.capInput:ClearFocus()
         assert.equal(1000, ns.disenchant.snipe.cap)
         assert.equal("Spent this session: 0c of 10s 0c", s.spentText:GetText())
-        ns.disenchant.session.spent = 500
+        w.snipeEngine.spent = 500
         local entry = s:runnable()[1]
         s.session:add({ auctionID = 90, itemID = 5001, name = "[Pricey]", price = 600, worth = 1420, max = 1278,
           target = "Armor", source = entry.target, band = entry.row.band.min })
         w.disenchantView:render()
         s.buyButton:Click()
         assert.equal(1, #env.bids, "no bid over the cap")
-        assert.equal("Can't buy [Pricey]: over your spend cap for this session.", s.status:GetText())
+        assert.matches("Can't buy %[Pricey%]: over your spend cap for this session%.", s.cardText:GetText())
       end)
 
       it("stops when the auction house closes and keeps the session in the history", function()
@@ -2077,14 +1998,12 @@ describe("Window", function()
         env.CloseAuctionHouse()
         assert.is_false(s.running)
         assert.equal("The auction house closed, so sniping stopped.", s.status:GetText())
-        assert.equal("", s.nearRows[1][1]:GetText(), "the closest listings go with it")
         assert.equal(1, #ns.disenchant.history)
         assert.equal(900, ns.disenchant.history[1].spent)
-        assert.equal("Start sniping", s.startButton:GetText())
-        assert.equal("Press Start sniping", s.cardName:GetText())
-        assert.equal("Spent this session: 9s 0c", s.spentText:GetText(), "the last session stays in view")
+        assert.equal("Start", s.startButton:GetText())
+        assert.is_false(s.box:IsShown(), "Targets shows its own detail again")
         w:select("prices")
-        assert.is_false(s.settingsBox:IsShown())
+        assert.is_false(s.box:IsShown())
       end)
 
       it("records a sniped green with a copy of its target for Results (#255)", function()
@@ -2147,14 +2066,14 @@ describe("Window", function()
         env.runTimers(1)
         assert.equal(2, #env.browses, "checks go on while a find waits")
         assert.matches("checked just now", s.status:GetText())
-        assert.matches("still looking for cheaper$", s.cardLabel:GetText())
+        assert.matches("Still looking for cheaper", s.cardText:GetText())
         s.card.mouseOver = true
         env.runTimers(1)
         local paused = #env.browses
         env.runTimers(3)
         assert.equal(paused, #env.browses, "no checks while the pointer is on the card")
         assert.equal("Sniping 1 target, paused: your pointer is on the next buy", s.status:GetText())
-        assert.is_nil(s.cardLabel:GetText():find("still looking", 1, true))
+        assert.is_nil(s.cardText:GetText():find("Still looking", 1, true))
         assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "the buy is free to go")
         s.card.mouseOver = false
         env.runTimers(1)
@@ -2237,7 +2156,6 @@ describe("Window", function()
         s.buyButton:Click()
         s.panel.scripts.OnMouseWheel(s.panel, -1)
         assert.equal(0, #env.bids, "a click or notch meant for the find before buys nothing")
-        assert.is_true(s.cardFlash:IsShown(), "the card blinks for the new top find")
         env.GetTime = function() return 51.5 end
         s.card.mouseOver = true -- checks went on: the pointer on the card reads the item again (#273)
         env.runTimers(1)
@@ -2246,13 +2164,10 @@ describe("Window", function()
         for _, f in ipairs(s.session.finds) do ids[#ids + 1] = f.auctionID end
         assert.same({ 80, 77, 78 }, ids, "the pricier finds stay queued")
         env.GetTime = function() return 52 end
-        s:drawFlashes()
-        assert.is_false(s.cardFlash:IsShown(), "once")
         s.buyButton:Click()
         env.runTimers()
         w.disenchantView:render()
-        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "bought: the next one doesn't blink")
-        assert.is_false(s.cardFlash:IsShown())
+        assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "bought: the next one waits no moment")
       end)
 
       it("keeps checking while the next find can't be bought", function()
@@ -2290,7 +2205,7 @@ describe("Window", function()
         s.panel.scripts.OnMouseWheel(s.panel, -1)
         assert.equal(0, #env.bids, "a wheel notch does nothing meanwhile")
         assert.equal("[Ridgeback Bracers]", s.cardName:GetText(), "still the next buy")
-        assert.equal("Nothing bought, passed or missed yet.", s.logText:GetText(), "and isn't logged")
+        assert.is_nil(s.logText:GetText():find("Not bought", 1, true), "and isn't logged")
         env.throttled = false
         env.fire("AUCTION_HOUSE_THROTTLED_SYSTEM_READY")
         env.runTimers()
@@ -2308,14 +2223,13 @@ describe("Window", function()
         s.buyButton:Click()
         local searches = #env.searches
         s.card.mouseOver = true -- no checks meanwhile: the miss alone is seen first
-        local class = getmetatable(s).__index
+        local class = getmetatable(w.snipeEngine).__index
         local peekEvery = class.PEEK_EVERY
         finally(function() class.PEEK_EVERY = peekEvery end)
         class.PEEK_EVERY = 100 -- (no check while you buy either, #285)
         env.runTimers(4)
         assert.matches("Missed %[Ridgeback Bracers%]: no answer", s.logText:GetText())
         assert.equal("Buy for 12s 0c", s.buyButton:GetText(), "the next find")
-        assert.is_true(s.nearRows[1].bg:IsShown(), "the bracer is under the max and buyable again")
         env.C_AuctionHouse.PlaceBid = placeBid
         s.card.mouseOver = false
         env.runTimers(1)
@@ -2323,34 +2237,6 @@ describe("Window", function()
         s.card.mouseOver = true
         env.runTimers(2) -- past the moment a new next buy waits before it can be bought
         assert.equal("Buy for 9s 0c", s.buyButton:GetText(), "still listed: found again")
-      end)
-
-      it("scrolls a long session log above the settings, newest on top", function()
-        local env, w, ns, s = snipeSetup()
-        s.startButton:Click()
-        env.runTimers()
-        for i = 1, 30 do s.session:log(i, "passed", { name = "[Item " .. i .. "]" }) end
-        w.disenchantView:render()
-        assert.is_true(s.logFrame:IsShown())
-        assert.equal("", w.detailBody:GetText(), "the log has its own area")
-        assert.matches("^ Passed %[Item 30%]", s.logText:GetText())
-        assert.is_true(s.logBar:IsShown(), "it doesn't fit: the bar shows")
-        assert.equal(0, s.logFrame:GetVerticalScroll())
-        s.logFrame.scripts.OnMouseWheel(s.logFrame, -1)
-        assert.equal(ns.SnipeView.LOG_STEP, s.logFrame:GetVerticalScroll())
-        assert.is_true(s.logBar:GetScrollPercentage() > 0, "the bar moves with it")
-        s.logBar:drag(1)
-        assert.equal(s:logRange(), s.logFrame:GetVerticalScroll(), "dragging the bar to the end")
-        s.logFrame.scripts.OnMouseWheel(s.logFrame, -100)
-        assert.equal(s:logRange(), s.logFrame:GetVerticalScroll(), "no further than the end")
-        w.disenchantView:render()
-        assert.equal(s:logRange(), s.logFrame:GetVerticalScroll(), "a redraw keeps the place")
-        s.session:log(31, "passed", { name = "[Item 31]" })
-        w.disenchantView:render()
-        assert.equal(0, s.logFrame:GetVerticalScroll(), "a new line: back to the top to show it")
-        w:select("prices")
-        assert.is_false(s.logFrame:IsShown())
-        assert.is_false(s.logBar:IsShown())
       end)
 
       it("logs a call of this addon the game blocks while sniping", function()
@@ -2370,14 +2256,12 @@ describe("Window", function()
         env.browseSilent = true
         env.runTimers(3)
         assert.matches("checked 3s ago", s.status:GetText())
-        assert.is_true(s.loading.spinnerFrame:IsShown())
         s.startButton:Click()
-        assert.is_false(s.loading.spinnerFrame:IsShown(), "Stop ends the spinner")
-        assert.equal(s.loading.spinnerFrame, s.status.points.LEFT.rel, "and the text keeps its place")
+        assert.equal("Start", s.startButton:GetText())
       end)
 
       it("doesn't look up the same item again until a cheaper auction shows up", function()
-        local env, w, ns, s = snipeSetup()
+        local env, _, _, s = snipeSetup()
         s.startButton:Click()
         env.runTimers()
         assert.equal(1, #env.searches)
@@ -2386,12 +2270,7 @@ describe("Window", function()
         env.runTimers(1)
         assert.equal(2, #env.browses)
         assert.equal(1, #env.searches, "nothing cheaper: the slot goes to other items")
-        assert.equal("Ridgeback Bracers", s.nearRows[1][1]:GetText())
-        assert.is_false(s.nearRows[1].bg:IsShown(), "passed: still under the max, but nothing to buy")
-        ns.disenchant.targets[7].profit = { kind = "gold", amount = 1000 }
-        w.disenchantView:render()
-        assert.equal("4s 20c", s.nearRows[1][4]:GetText(), "an edited target's max shows at once")
-        ns.disenchant.targets[7].profit = { kind = "percent", amount = 10 }
+        assert.equal("Nothing at or under your max yet", s.cardName:GetText(), "passed: nothing to buy")
         env.browseResults[1].minPrice = 800
         env.listings[5001][4] = { buyoutAmount = 800, auctionID = 80, itemLink = "[Ridgeback Bracers]" }
         env.runTimers(2)
@@ -2466,7 +2345,7 @@ describe("Window", function()
         s.startButton:Click()
         s.card.mouseOver = true
         s.card.scripts.OnUpdate(s.card)
-        assert.equal("Buy", s.buyButton:GetText(), "not sniping: nothing to buy")
+        assert.is_false(s.box:IsShown(), "not sniping: no card")
       end)
 
       it("says why a find over the spend cap can't be bought, even while a check is out (#277)", function()
@@ -2479,7 +2358,7 @@ describe("Window", function()
         w.disenchantView:render()
         assert.equal("Buy for 9s 0c", s.buyButton:GetText())
         s.buyButton:Click()
-        assert.equal("Can't buy [Ridgeback Bracers]: over your spend cap for this session.", s.status:GetText())
+        assert.matches("Can't buy %[Ridgeback Bracers%]: over your spend cap for this session%.", s.cardText:GetText())
         assert.equal(0, #env.bids)
       end)
 
@@ -2532,7 +2411,7 @@ describe("Window", function()
         s.startButton:Click()
         env.runTimers()
         env.runTimers(1)
-        assert.matches("2 at this price", s.cardLabel:GetText())
+        assert.matches("2 at this price", s.cardText:GetText())
         -- Someone else bought both at 9s: the next read lists only the dearer ones.
         table.remove(env.listings[5001], 1)
         table.remove(env.listings[5001], 1)
@@ -2543,7 +2422,7 @@ describe("Window", function()
         assert.equal(0, #env.bids)
         assert.equal(1, #s.session.finds, "only the dearer find, still listed, waits")
         assert.equal(78, s.session:next().auctionID)
-        assert.matches("1 at this price", s.cardLabel:GetText())
+        assert.matches("1 at this price", s.cardText:GetText())
       end)
 
       it("adds new listings a read of the next buy's item turns up at the same cheapest price (#362)", function()
@@ -2551,13 +2430,13 @@ describe("Window", function()
         s.startButton:Click()
         env.runTimers()
         env.runTimers(1)
-        assert.matches("1 at this price", s.cardLabel:GetText())
+        assert.matches("1 at this price", s.cardText:GetText())
         -- A seller lists another at 9s: the browse's cheapest stays 9s, so checks don't look the item up
         -- again, but the read made on the card does see it.
         table.insert(env.listings[5001], 2, { buyoutAmount = 900, auctionID = 80, itemLink = "[Ridgeback Bracers]" })
         s.card.mouseOver = true
         env.runTimers(1)
-        assert.matches("2 at this price", s.cardLabel:GetText())
+        assert.matches("2 at this price", s.cardText:GetText())
         assert.equal(3, #s.session.finds)
       end)
 
@@ -2600,22 +2479,7 @@ describe("Window", function()
         s.startButton:Click()
         env.runTimers()
         assert.equal("[Ridgeback Bracers]", s.cardName:GetText(), "the level comes from the item's details")
-        assert.equal("item level 28", s.cardLevel:GetText())
-        assert.equal("Ridgeback Bracers", s.nearRows[1][1]:GetText())
-      end)
-
-      it("says how many greens the last check saw when none are in the band", function()
-        local env, _, _, s = snipeSetup()
-        env.browseResults = { { itemKey = { itemID = 5003, itemLevel = 35 }, minPrice = 100 } }
-        s.startButton:Click()
-        env.runTimers()
-        assert.equal("Last checks: 1 green: 1 outside the band.", s.nearEmpty:GetText())
-        env.browseResults = { { itemKey = { itemID = 5003, itemLevel = 35 }, minPrice = 100 },
-          { itemKey = { itemID = 6000, itemLevel = 28 }, minPrice = 100 },
-          { itemKey = { itemID = 6001, itemLevel = 28 }, minPrice = 100 } }
-        env.uncached[6001] = true
-        env.runTimers(2)
-        assert.equal("Last checks: 3 greens: 2 not loaded yet, 1 outside the band.", s.nearEmpty:GetText())
+        assert.matches("Item level|r 28", s.cardText:GetText(), 1, true)
       end)
 
       it("judges items only once their details are loaded", function()
@@ -2642,27 +2506,7 @@ describe("Window", function()
         assert.equal(5001, env.searches[1].itemKey.itemID)
       end)
 
-      it("names closest rows once the item loads, with the suffix from its lookup (#147)", function()
-        local env, _, _, s = snipeSetup()
-        env.uncached[5002] = true
-        env.GetItemInfoInstant = function(id)
-          if id == 5002 then return id, "Armor", "Leather", "INVTYPE_FEET", 0, 4, 2 end
-          return nil
-        end
-        env.listings[5001][1].itemLink = "[Ridgeback Bracers of the Eagle]"
-        local asked = {}
-        env.C_Item.RequestLoadItemDataByID = function(id) asked[id] = true end -- the client is slow to answer
-        s.startButton:Click()
-        env.runTimers()
-        assert.equal("Ridgeback Bracers of the Eagle", s.nearRows[1][1]:GetText(), "the full name from the lookup")
-        assert.equal("item 5002", s.nearRows[2][1]:GetText(), "not loaded yet")
-        assert.is_true(asked[5002], "the client is asked to load it")
-        env.uncached[5002] = nil
-        s:refresh()
-        assert.equal("Ridgeback Boots", s.nearRows[2][1]:GetText(), "named once it loads, without a new check")
-      end)
-
-      it("shows the item tooltip over the next buy and the closest listings", function()
+      it("shows the item tooltip over the next buy", function()
         local env, _, _, s = snipeSetup()
         local shown = {}
         env.GameTooltip = {
@@ -2681,14 +2525,9 @@ describe("Window", function()
         assert.is_true(shown.visible)
         s.cardHover.scripts.OnLeave(s.cardHover)
         assert.is_false(shown.visible)
-        local row = s.nearRows[2]
-        row.hover.scripts.OnEnter(row.hover)
-        assert.same({ 5002, 28, 0 }, shown.key, "a browse result by its item key")
-        s.nearRows[5].hover.scripts.OnEnter(s.nearRows[5].hover)
-        assert.is_false(shown.visible, "an empty row shows nothing")
         s.cardHover.scripts.OnEnter(s.cardHover)
         shown.link = nil
-        s:passNext()
+        s.passButton:Click()
         assert.equal("[Ridgeback Bracers]", shown.link, "the tooltip follows the card to the next find")
         assert.is_true(shown.visible)
       end)
@@ -2699,8 +2538,8 @@ describe("Window", function()
         w:select("alts")
         env.runTimers()
         assert.is_true(s.running)
-        assert.are_not.equal("This session", w.detailTitle:GetText())
-        assert.is_false(s.settingsBox:IsShown())
+        assert.are_not.equal("Next buy", w.detailTitle:GetText())
+        assert.is_false(s.box:IsShown())
         assert.equal(1, #env.searches)
       end)
 
@@ -2708,10 +2547,9 @@ describe("Window", function()
         local env, w, _, s = snipeSetup()
         w.disenchantView.tabButtons.targets:Click()
         w.disenchantView.targetRows[7].check:Click()
-        w.disenchantView.tabButtons.snipe:Click()
         s.startButton:Click()
         assert.is_falsy(s.running)
-        assert.equal("Tick at least one target on Targets first.", s.status:GetText())
+        assert.equal("Tick a target, an item snipe or a buy order first.", s.status:GetText())
         env.CloseAuctionHouse()
         s.startButton:Click()
         assert.equal("Open the auction house to snipe.", s.status:GetText())
@@ -6438,7 +6276,7 @@ describe("Resizable detail panel (#236)", function()
       env.openAuctionHouse()
       env.runTimers()
       sidebarButton(w, "orders"):Click()
-      return env, w, ns, w.buyOrdersView
+      return env, w, ns, sessionView(w, w.buyOrdersView)
     end
     local function fill(v, values)
       for k, text in pairs(values) do v.inputs[k]:SetText(text) end
@@ -6453,7 +6291,7 @@ describe("Resizable detail panel (#236)", function()
     it("puts the headings just under the buttons and the empty-list text below the headings", function()
       local _, _, _, v = openView()
       local heading = -v.list.points.TOPLEFT.y - v.rows.header[1].points.TOPLEFT.y
-      local buttons = -v.startButton.points.TOPLEFT.y + v.startButton:GetHeight()
+      local buttons = -v.newButton.points.TOPRIGHT.y + v.newButton:GetHeight()
       assert.is_true(heading >= buttons + 8, "headings clear the buttons")
       assert.is_true(heading <= buttons + 16, "headings sit just under the buttons")
       assert.is_true(-v.empty.points.TOPLEFT.y >= heading + 14, "the empty text clears the headings")
@@ -6501,7 +6339,7 @@ describe("Resizable detail panel (#236)", function()
       assert.equal("Buy orders", w.detailTitle:GetText())
       v.startButton:Click()
       assert.is_falsy(v.running)
-      assert.matches("Tick an order", v.status:GetText())
+      assert.matches("Tick a target, an item snipe or a buy order first", w.snipeEngine.status:GetText())
     end)
 
     it("adds an order from the form, with the limit that stops it first", function()
@@ -6676,7 +6514,7 @@ describe("Resizable detail panel (#236)", function()
         assert.same({ { itemID = 2452, quantity = 40 } }, env.commodityBuys)
         assert.same({ 40, 20700 }, { o.bought, o.spent })
         assert.matches("Bought 40 Swiftthistle for 2g 7s 0c%.", v.logText:GetText())
-        assert.matches("Spent this session: |r2g 7s 0c", v.logText:GetText())
+        assert.equal("Spent this session: 2g 7s 0c", v.spentText:GetText())
         assert.same({ unit = 518, units = 40 }, ns.purchases:paid("i:2452", nil, 40))
       end)
 
@@ -6843,34 +6681,19 @@ describe("Resizable detail panel (#236)", function()
       end)
 
       it("stops once every ticked order is filled", function()
-        local env, _, _, v, o = running({ n = 40 })
+        local env, w, _, v, o = running({ n = 40 })
         v.buyButton:Click()
         env.runTimers(1)
         assert.is_true(o.bought == 40)
         assert.is_false(v.running)
-        assert.matches("No ticked order is left to buy", v.status:GetText())
-      end)
-
-      it("can't run with Disenchant snipe, either way round", function()
-        local env, w, _, v = running()
-        local snipe = w.disenchantView.snipe
-        snipe:start()
-        assert.is_false(snipe.running == true)
-        assert.matches("Stop buying on the Orders tab first", snipe.message)
-        v:stop()
-        snipe.running = true
-        v.startButton:Click()
-        assert.is_falsy(v.running)
-        assert.matches("Stop the disenchant sniper on the Snipe tab first", v.status:GetText())
-        snipe.running = false
-        env.runTimers()
+        assert.matches("Nothing ticked is left to check", w.snipeEngine.status:GetText())
       end)
 
       it("stops when the auction house closes", function()
-        local env, _, _, v = running()
+        local env, w, _, v = running()
         env.CloseAuctionHouse()
         assert.is_false(v.running)
-        assert.matches("auction house closed", v.status:GetText())
+        assert.matches("auction house closed", w.snipeEngine.status:GetText())
       end)
     end)
 
@@ -7721,7 +7544,7 @@ describe("Item snipe for items nobody lists (#448)", function()
       owners = { "Mirelle" } } }
     env.listings[40].level = 33
     w:select("itemsnipe")
-    local v = w.itemSnipeView
+    local v = sessionView(w, w.itemSnipeView)
     v.startButton:Click()
     env.runTimers(2)
     local find = v:card()
@@ -7753,7 +7576,7 @@ describe("Item snipe running (#444)", function()
       { auctionID = 9, buyoutAmount = 1700, minBid = 1200, timeLeft = 3, owners = { "Other" } },
     }
     w:select("itemsnipe")
-    local v = w.itemSnipeView
+    local v = sessionView(w, w.itemSnipeView)
     v.startButton:Click()
     env.runTimers()
     -- The card has been on screen long enough to be bought (#267).
@@ -7771,7 +7594,7 @@ describe("Item snipe running (#444)", function()
     assert.matches("Buyout: |r12s 50c", v.cardText:GetText())
     assert.matches("Your max: |r15s 0c %(fixed%)", v.cardText:GetText())
     assert.equal("Buy for 12s 50c", v.buyButton:GetText())
-    assert.matches("1 more find waiting", v.logText:GetText())
+    assert.matches("1 more", v.cardLabel:GetText())
     assert.matches("Found Battleforge Shoulderpads at 12s 50c", v.logText:GetText())
   end)
 
@@ -7782,18 +7605,18 @@ describe("Item snipe running (#444)", function()
     assert.same({ auctionID = 5, amount = 1250 }, env.bids[1])
     assert.same({ 1, 1250 }, { s.bought, s.spent })
     assert.matches("Bought Battleforge Shoulderpads for 12s 50c", v.logText:GetText())
-    assert.matches("Spent this session: |r12s 50c", v.logText:GetText())
+    assert.equal("Spent this session: 12s 50c", v.spentText:GetText())
     assert.is_truthy(ns.purchases:paid("i:10", nil, 1))
     assert.matches("Buy for 14s 50c", v.buyButton:GetText())
   end)
 
   it("buys with a mouse wheel notch, and is Done at Buy at most", function()
-    local env, _, _, v, s = running({ n = 1 })
+    local env, w, _, v, s = running({ n = 1 })
     v.panel.scripts.OnMouseWheel(v.panel, -1)
     env.runTimers()
     assert.equal(1, s.bought)
     assert.is_false(v.running, "no ticked snipe is left")
-    assert.matches("Every snipe is done", v.status:GetText())
+    assert.matches("Nothing ticked is left to check", w.snipeEngine.status:GetText())
     assert.matches("Done", v.rows[1][6]:GetText())
     assert.equal(1, #env.bids)
   end)
@@ -7819,7 +7642,7 @@ describe("Item snipe running (#444)", function()
     v.buyButton:Click()
     env.runTimers()
     assert.same({}, env.bids)
-    assert.matches("below your gold to keep", v.cardText:GetText())
+    assert.matches("under the gold you keep", v.cardText:GetText())
   end)
 
   it("drops a find that is gone and offers the next", function()
@@ -7846,25 +7669,43 @@ describe("Item snipe running (#444)", function()
     assert.is_true(#env.searches > searches)
   end)
 
-  it("can't start while Disenchant snipe or Buy orders run, and they can't while it runs", function()
+  it("checks item snipes and buy orders in one session, the most profit on the one card (#462)", function()
     local env, w, ns, v = running()
-    assert.is_true(v.running)
+    local e = w.snipeEngine
     ns.buyOrders = ns.BuyOrders.new({})
     ns.buyOrders:add({ name = "Swiftthistle", item = 2452, max = 550, n = 200, budget = 100000 })
-    assert.matches("Stop sniping on the Items tab first", w.buyOrdersView:cantStart())
-    v:stop()
-    w.buyOrdersView.running = true
-    v.startButton:Click()
-    assert.is_falsy(v.running)
-    assert.matches("Stop buying on the Orders tab first", v.status:GetText())
-    assert.is_truthy(env)
+    env.listings[2452] = { { unitPrice = 510, quantity = 30 } }
+    env.runTimers(3)
+    assert.is_true(w.buyOrdersView.running, "an order ticked while sniping runs joins the session")
+    assert.is_not_nil(w.buyOrdersView.plans[1], "and is checked")
+    assert.matches("^Sniping 1 item, 1 order", e.status:GetText())
+    assert.matches("Item snipe", v.cardLabel:GetText(), "7s 50c under market beats an order with no market value")
+    assert.matches("2 more", v.cardLabel:GetText())
+    v.buyButton:Click()
+    env.runTimers()
+    assert.equal("Spent this session: 12s 50c", v.spentText:GetText())
+    e:saveSetting("cap", "15s")
+    w.buyOrdersView:replanAll()
+    assert.is_nil(w.buyOrdersView.plans[1], "the cap leaves 2s 50c: not one unit at 5s 10c")
+    e:refresh()
+    assert.equal("Spent this session: 12s 50c of 15s 0c", v.spentText:GetText())
+    v.buyButton:Click()
+    assert.equal(1, #env.bids, "one cap for every kind")
+    assert.matches("over your spend cap for this session", v.cardText:GetText())
+    w.snipeHub.buttons.orders:Click()
+    assert.is_true(e.box:IsShown(), "the same card on the Orders tab")
+    assert.equal("Next buy", w.detailTitle:GetText())
+    w.snipeHub.buttons.results:Click()
+    assert.is_true(e.box:IsShown(), "and on Results")
+    w.snipeHub.buttons.targets:Click()
+    assert.is_true(e.box:IsShown(), "and on Targets")
   end)
 
   it("stops when the auction house closes", function()
-    local env, _, _, v = running()
+    local env, w, _, v = running()
     env.fire("AUCTION_HOUSE_CLOSED")
     assert.is_false(v.running)
-    assert.matches("auction house closed", v.status:GetText())
+    assert.matches("auction house closed", w.snipeEngine.status:GetText())
   end)
 
   it("won't buy a find that only just took the card", function()

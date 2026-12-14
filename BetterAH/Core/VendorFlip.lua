@@ -348,6 +348,18 @@ function VendorFlip.results(entries, from, heldOf)
       if (not r.name or r.name == "?") and e.name then r.name = e.name end
     end
   end
+  -- Flips resold on the auction house instead (#523): the Ledger marks such a sale with the flip's ID and units
+  -- (LedgerAPI:flipSold); what came in for them after the cut counts.
+  local byId2 = {}
+  for _, r in ipairs(rows) do byId2[r.id] = r end
+  for _, e in ipairs(entries or {}) do
+    local r = e.k == "sale" and not e.src and byId2[tonumber(e.flip)]
+    if r and (tonumber(e.t) or 0) >= (from or 0) then
+      local n, fn = math.max(1, tonumber(e.n) or 1), tonumber(e.fn) or 0
+      r.sold = r.sold + fn
+      r.sales = r.sales + math.floor(math.max(0, (tonumber(e.c) or 0) - (tonumber(e.cut) or 0)) * fn / n)
+    end
+  end
   local total = { name = "Vendor flips", n = 0, spent = 0, sold = 0, sales = 0, heldN = 0, held = 0, earned = 0 }
   local kept = {}
   for _, r in ipairs(rows) do

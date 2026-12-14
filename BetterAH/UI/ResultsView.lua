@@ -407,7 +407,7 @@ function ResultsView:renderVendor(row)
   w.detailTitle:SetText(ResultsView.flipName(row))
   local lines = {
     string.format("Bought: %d for %s", row.n, money(row.spent)),
-    string.format("Sold to merchants: %d for %s", row.sold, money(row.sales)),
+    string.format("Sold: %d for %s", row.sold, money(row.sales)),
     string.format("Held: %d, cost %s", row.heldN, money(row.held)),
     "Earned: " .. ResultsView.signed(row.earned),
     "",

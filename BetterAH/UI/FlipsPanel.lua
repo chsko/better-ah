@@ -156,7 +156,8 @@ end
 function Panel:render()
   local f = self:build()
   if not self.atMerchant then return f:Hide() end
-  local plan = self.selling and self.selling.plan or self:plan()
+  -- A sale by hand (#523) keeps no item list: the bags show what is left.
+  local plan = self.selling and not self.selling.manual and self.selling.plan or self:plan()
   self.shown = plan
   if plan.n == 0 and #self.lines == 0 then return f:Hide() end
   local shown = math.min(#plan.items, Panel.ROWS)
@@ -274,6 +275,12 @@ function Panel:sellNext()
   s.i = s.i + 1
   local slot = s.plan.slots[s.i]
   if not slot or s.closed then return self:finish() end
+  if s.manual then
+    -- Sold by hand: the click already went to the merchant; only its answer is watched.
+    slot.done = true
+    s.cur = { slot = slot, before = slot.before, tries = 0, each = self:priceOf(slot.id) or 0 }
+    return self:poll(s, s.cur)
+  end
   local id, count = self:slotInfo(slot.bag, slot.slot)
   if id ~= slot.id or count ~= slot.count then
     s.done[#s.done + 1] = { slot = slot, result = "moved" }
@@ -326,11 +333,13 @@ function Panel:finish()
   for _, d in ipairs(s.done) do
     local it, slot = item(d.slot.id), d.slot
     if d.result == "sold" then
-      local expected = (d.each or 0) * slot.count
+      -- A slot sold by hand (#523) may hold more units than vendor sniping bought: only the flips' share counts.
+      local units = slot.units or slot.count
+      local expected = (d.each or 0) * units
       -- More than the slot can bring is someone else's money too (another sale, a trade): capped, not learned.
-      local paid = d.gain or 0
+      local paid = math.floor((d.gain or 0) * units / slot.count)
       if paid > expected then it.learn = false end
-      it.n, it.paid = it.n + slot.count, it.paid + math.min(paid, expected)
+      it.n, it.paid = it.n + units, it.paid + math.min(paid, expected)
     elseif d.result == "unpaid" then
       -- Left the bags with no money (used or moved, not sold): still held, said below.
       it.unpaid = it.unpaid + slot.count
@@ -399,8 +408,41 @@ function Panel:onEvent(event, ...)
   end
 end
 
+-- A slot used at a merchant without Sell flips (a right-click sale goes through C_Container.UseContainerItem,
+-- docs/reference/forever-api.md): when it holds flips, its sale is watched and recorded as Sell flips does (#523).
+-- The hook runs after the call; the slot still holds the item then, since the merchant answers later.
+-- Clicks made while one is watched queue up behind it, each with the money seen at its click.
+function Panel:onUse(bag, slot)
+  local s = self.selling
+  if not self.atMerchant or (s and not s.manual) then return end
+  local flip = self:flip()
+  local id, count = self:slotInfo(bag, slot)
+  if not (flip and id and count) then return end
+  -- Units already queued for this item aren't held any more by the time this one sells.
+  local held = flip:held(id)
+  for _, q in ipairs(s and s.plan.slots or {}) do
+    if q.id == id and not q.done then held = held - q.units end
+  end
+  if held <= 0 then return end
+  local units = math.min(count, held)
+  local entry = { bag = bag, slot = slot, id = id, count = count, units = units, before = self:money() }
+  if s then
+    s.plan.slots[#s.plan.slots + 1] = entry
+    s.plan.n = s.plan.n + units
+    return
+  end
+  s = { plan = { slots = { entry }, n = units }, i = 0, done = {}, manual = true }
+  self.selling = s
+  self:sellNext()
+  self:render()
+end
+
 function Panel.install(env, addon)
   local p = Panel.new(env, addon)
+  local c = env.C_Container
+  if c and type(c.UseContainerItem) == "function" and type(env.hooksecurefunc) == "function" then
+    pcall(env.hooksecurefunc, c, "UseContainerItem", function(bag, slot) p:onUse(bag, slot) end)
+  end
   local events = env.CreateFrame("Frame")
   for _, e in ipairs(Panel.EVENTS) do pcall(events.RegisterEvent, events, e) end
   events:SetScript("OnEvent", function(_, event, ...) p:onEvent(event, ...) end)

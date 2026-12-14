@@ -126,4 +126,44 @@ describe("FlipsPanel (#494)", function()
     assert.equal(0, #env.used)
     assert.matches("Not sold: a spell", p.lines[1], 1, true)
   end)
+
+  it("records a flip sold by hand, without Sell flips (#523)", function()
+    local p, env, flip, ledger = setup()
+    p:onEvent("MERCHANT_SHOW")
+    -- A right-click: the hook runs while the gloves are still in the slot; the merchant answers after.
+    p:onUse(0, 2)
+    env.bags[0][2] = nil
+    env.gold = env.gold + 10200
+    env.runTimers(10)
+    assert.is_nil(p.selling)
+    assert.equal(0, flip:held(10))
+    assert.same({ { 10, "Guardian Gloves", 1, 10200 } }, ledger.sales)
+    p:onUse(0, 3) -- the Hearthstone isn't a flip
+    assert.is_nil(p.selling)
+  end)
+
+  it("counts only the flips' share of a stack sold by hand (#523)", function()
+    local p, env, flip, ledger = setup()
+    env.bags[0][1].n = 20 -- 14 flips and 6 of the player's own Runecloth
+    p:onEvent("MERCHANT_SHOW")
+    p:onUse(0, 1)
+    env.bags[0][1] = nil
+    env.gold = env.gold + 20 * 400
+    env.runTimers(10)
+    assert.equal(0, flip:held(14047))
+    assert.same({ { 14047, "Runecloth", 14, 5600 } }, ledger.sales)
+  end)
+
+  it("records flips sold by hand in a row, one click right after another (#523)", function()
+    local p, env, flip, ledger = setup()
+    p:onEvent("MERCHANT_SHOW")
+    p:onUse(0, 1)
+    p:onUse(0, 2) -- the next right-click, before the first answer
+    env.bags[0][1], env.bags[0][2] = nil, nil
+    env.gold = env.gold + 14 * 400 + 10200
+    env.runTimers(20)
+    assert.is_nil(p.selling)
+    assert.same({ 0, 0 }, { flip:held(14047), flip:held(10) })
+    assert.equal(2, #ledger.sales)
+  end)
 end)

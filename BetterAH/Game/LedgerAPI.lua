@@ -82,13 +82,33 @@ local function part(m, what)
   return nil
 end
 
+-- An auction sale of units vendor sniping bought (#523): those flips were resold on the auction house, so they
+-- stop being held (what the AH paid isn't a merchant's price, so nothing is learned). The mail names the item,
+-- not its ID: the ID is the Vendor flip buy's of the same name with flips still held. Returns the ID and the
+-- flips among the units sold, or nil.
+function LedgerAPI:flipSold(ledger, name, count, money)
+  local flip = self.addon.vendorFlip
+  if not (flip and name and ledger.store and ledger.store.entries) then return nil end
+  local entries = ledger.store.entries
+  for i = #entries, 1, -1 do
+    local e = entries[i]
+    if e.k == "buy" and e.src == "Vendor flip" and e.name == name and e.item and flip:held(e.item) > 0 then
+      local n = math.min(flip:held(e.item), math.max(1, math.floor(tonumber(count) or 1)))
+      flip:sold(e.item, n, math.floor((tonumber(money) or 0) * n / math.max(n, tonumber(count) or 1)), false)
+      return e.item, n
+    end
+  end
+  return nil
+end
+
 -- Records a take the game has carried out.
 function LedgerAPI:record(p)
   local ledger, m = self:ledger(), p.mail
   if not ledger then return end
   if m.invoice == "seller" then
+    local flip, flipN = self:flipSold(ledger, m.name, m.count, m.money)
     ledger:sale({ t = p.t, char = p.char, name = m.name, n = m.count, money = m.money, cut = m.cut,
-      deposit = m.deposit })
+      deposit = m.deposit, flip = flip, flipN = flipN })
   else
     ledger:buyerInvoice({ t = p.t, char = p.char, name = m.name, n = m.count,
       c = m.bid > 0 and m.bid or m.buyout })

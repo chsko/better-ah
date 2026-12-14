@@ -7,7 +7,7 @@ ns = ns or {}
 
 local TooltipPrices = {}
 
-TooltipPrices.AH_CUT = 0.05
+TooltipPrices.AH_CUT = ns.Outlook.AH_CUT
 TooltipPrices.TITLE = "Better AH"
 TooltipPrices.NO_PRICE = "No price yet. It wasn't on the auction house in your scans."
 
@@ -20,7 +20,8 @@ TooltipPrices.SETTINGS = {
   { key = "materials", label = "Disenchant materials", sub = true,
     tip = "What the item disenchants into: each material's chance and how many drop, per disenchant." },
   { key = "paid", label = "What you paid, and profit", sub = true,
-    tip = "Only for items bought through Better AH (Snipe or Browse). Profit is after the 5% auction house cut." },
+    tip = "Only for items bought through Better AH (Snipe or Browse). Profit now is posting 1c under the cheapest "
+      .. "listing (matching your own), after the 5% cut, less what you paid; est. when it uses market value." },
   { key = "shift", label = "Hold Shift for bag totals", sub = true,
     tip = "With Shift held, show the value of every one of the item in your bags." },
   { key = "lowest", label = "Min buyout", sub = true,
@@ -59,9 +60,9 @@ function TooltipPrices.materialText(mat)
   return TooltipPrices.percent(mat.chance) .. " · " .. count
 end
 
--- What selling brings after the auction house cut, in copper.
+-- What selling brings after the auction house cut, in copper (Outlook's rule, #468).
 function TooltipPrices.afterCut(copper)
-  return math.floor(copper * (1 - TooltipPrices.AH_CUT))
+  return ns.Outlook.afterCut(copper)
 end
 
 -- Money on a tooltip: from 1 gold up, rounded down to the silver, so lines don't end in copper noise.
@@ -78,8 +79,9 @@ end
 --   stackable  true when the item stacks (prices then say "each")
 --   bags       how many are in the player's bags (0 for an item that isn't theirs)
 --   shift      true while Shift is held
---   current    { lowest, listed, seen } from PriceDB:current, or nil (never in a scan)
+--   current    { lowest, listed, seen } from PriceDB:current, or nil (never in a scan); also prices Profit now
 --   now        the time, for how old the scan is
+--   own        the player's cheapest own buyout per unit while the auction house is open, or nil (#468)
 --   sales      { sold, posted } over the past 7 days from Ledger:soldAndPosted, or nil
 --   sellTime   SellTimes.hint(...) for the item, or nil
 --   materials  { mats = { { name, chance, min, max } }, salvager = true when the Arcane Salvager is counted
@@ -89,7 +91,8 @@ end
 -- opts: TooltipPrices.options(...).
 -- Returns nil when nothing should be added, else { title, note, message, rows, hint }: note is dim text
 -- after the title, message a dim line under it when the item has no market value, each row
--- { label, money (copper, rounded), sign = true for a profit (shown with + or -) } or
+-- { label, money (copper, rounded), sign = true for a profit (shown with + or -), est = true when Profit now
+-- fell back to market value (shown with "est.") } or
 -- { label, text, dim = true for "nothing there", rating = 0-3 to colour a sell time, indent = true under
 -- the line above } or { line, dim = true } (one text across the tooltip), and hint a dim line
 -- at the end. note, message and hint may be nil.
@@ -106,6 +109,13 @@ function TooltipPrices.lines(item, opts)
   local rows = out.rows
   local function money(label, copper, sign)
     rows[#rows + 1] = { label = label, money = TooltipPrices.round(copper), sign = sign }
+  end
+  -- Profit now on k of the paid units (#468): what posting them now brings, less what they cost.
+  local function profitNow(label, k)
+    local p, est = ns.Outlook.profitNow(item.current, value, item.now, paid.unit, k, item.own)
+    if not p then return end
+    money(label, p, true)
+    rows[#rows].est = est or nil
   end
 
   -- count: how many it prices (the bag count while Shift is held, #210), like the other lines.
@@ -151,7 +161,7 @@ function TooltipPrices.lines(item, opts)
       local part = k < bags and string.format(" (%d of %d)", k, bags) or ""
       money("You paid" .. part, paid.unit * k)
       local those = k < bags and string.format(" (those %d)", k) or ""
-      if value then money("Profit if sold" .. those, TooltipPrices.afterCut(value * k) - paid.unit * k, true) end
+      profitNow("Profit now" .. those, k)
       if de then
         money("Profit if disenchanted" .. those, TooltipPrices.afterCut(de * k) - paid.unit * k, true)
       end
@@ -165,7 +175,7 @@ function TooltipPrices.lines(item, opts)
     materials()
     if paid then
       money(paid.units > 1 and "You paid, average" or "You paid", paid.unit)
-      if value then money("Profit if sold", TooltipPrices.afterCut(value) - paid.unit, true) end
+      profitNow("Profit now", 1)
       if de then money("Profit if disenchanted", TooltipPrices.afterCut(de) - paid.unit, true) end
     end
     if opts.shift and bags > 1 then out.hint = "Hold Shift for all " .. bags .. " in your bags" end

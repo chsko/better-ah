@@ -77,6 +77,18 @@ end
 
 -- What the pure module needs about the item behind link, or nil when the link isn't an item or the
 -- item can never be on the auction house and has no price.
+-- The player's cheapest active buyout per unit of itemID while the auction house is open (#468), so Profit
+-- now matches their own auction instead of undercutting it; nil when unknown or none.
+function TooltipHook.ownLowest(env, addon, itemID)
+  local api = addon.myAuctionsAPI
+  if not (api and api.open and ns.MyAuctionsAPI) then return nil end
+  local lowest
+  for _, a in ipairs(ns.MyAuctionsAPI.readOwned(env) or {}) do
+    if a.itemID == itemID and not a.sold and a.unit and (not lowest or a.unit < lowest) then lowest = a.unit end
+  end
+  return lowest
+end
+
 function TooltipHook:gather(link, opts, main)
   local env, addon = self.env, self.addon
   local id, suffix = ns.Purchases.parseLink(link)
@@ -88,7 +100,10 @@ function TooltipHook:gather(link, opts, main)
     return key and prices and (prices:marketValue(key, "i:" .. itemID, now)) or nil
   end
   local item = { value = priceOf(id), bags = self:bagCount(id), now = now }
-  if opts.lowest and key and prices and prices.current then item.current = prices:current(key, "i:" .. id) end
+  -- The cheapest listing shows as Min buyout and prices Profit now (#468).
+  if (opts.lowest or opts.paid) and key and prices and prices.current then
+    item.current = prices:current(key, "i:" .. id)
+  end
   if opts.sellTime and key then item.sellTime = TooltipHook.sellTime(env, addon, id, key, now) end
   if opts.sales and addon.ledger and addon.ledger.soldAndPosted then
     local sold, posted = addon.ledger:soldAndPosted(id, link, now - TooltipHook.SALES_DAYS * 86400)
@@ -116,6 +131,7 @@ function TooltipHook:gather(link, opts, main)
   -- Paid and profit only for the player's own copies: not on another seller's listing or a chat link.
   if opts.paid and addon.purchases and item.bags > 0 then
     item.paid = addon.purchases:paid("i:" .. id, suffix, item.bags)
+    if item.paid then item.own = TooltipHook.ownLowest(env, addon, id) end
   end
   return item
 end
@@ -146,7 +162,7 @@ function TooltipHook:drawRow(tooltip, row)
   elseif row.rating then
     c = TooltipHook.RATING[row.rating] or c
   elseif row.sign then
-    text = (row.money < 0 and "-" or "+") .. text
+    text = (row.money < 0 and "-" or "+") .. text .. (row.est and " est." or "")
     c = row.money < 0 and TooltipHook.LOSS or TooltipHook.GAIN
   end
   tooltip:AddDoubleLine(TooltipHook.indented(row, row.label), text, l[1], l[2], l[3], c[1], c[2], c[3])

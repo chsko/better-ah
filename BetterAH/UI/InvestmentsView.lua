@@ -24,7 +24,8 @@ InvestmentsView.TICK = "|TInterface\\Buttons\\UI-CheckBox-Check:16:16:0:0|t"
 InvestmentsView.TOP_ROWS = 30
 InvestmentsView.ROWS = 19 -- one fewer than other lists, for the totals line
 InvestmentsView.REFRESH_WIDTH = 80 -- as Post's Refresh (#378)
-InvestmentsView.FOOTER = "Now is the cheapest listing the auction house last showed. Values are after the 5% AH cut."
+InvestmentsView.FOOTER = "Now is the cheapest listing. Worth is posting 1c under it, after the 5% AH cut; est. is "
+  .. "market value."
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
   low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933", buying = "ff8fd0ff" }
@@ -717,7 +718,9 @@ function InvestmentsView:data()
   local now, list = self:now(), {}
   for _, inv in ipairs(self:book():all()) do
     local price, seen, value = self:prices(inv)
-    local p = ns.Investments.position(inv, price, now)
+    -- What the units sell for now (#468): 1c under a cheapest listing under an hour old, else market value.
+    local current = price and { listed = true, lowest = price, seen = seen } or nil
+    local p = ns.Investments.position(inv, price, now, ns.Outlook.sellPrice(current, value, now))
     if (self.tab == "done") == not ns.Investments.isOpen(inv) then
       list[#list + 1] = { inv = inv, pos = p, price = price, seen = seen, value = value }
     end
@@ -795,9 +798,10 @@ function InvestmentsView:render()
     end
     parts[#parts + 1] = "Cost " .. money(t.cost)
     local priced = t.unpriced < #list
-    if priced then parts[#parts + 1] = "Worth now " .. money(t.worth) end
+    local est = t.est and " est." or ""
+    if priced then parts[#parts + 1] = "Worth now " .. money(t.worth) .. est end
     -- Unpriced rows add only what they sold; with no price at all, that is all the profit known.
-    if priced or t.realized ~= 0 then parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit) end
+    if priced or t.realized ~= 0 then parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit) .. est end
     self.totals:SetText(table.concat(parts, "   "))
   end
   local picking = self.editing ~= nil and self.editing.buysName ~= nil
@@ -890,12 +894,12 @@ function InvestmentsView:renderDetail(selected, now)
     kv("Cheapest now", selected.price and money(selected.price) or "not in your latest scan")
     if selected.value then kv("Market value", money(selected.value)) end
     if selected.seen then kv("Scanned", ns.Time.ago(selected.seen, now)) end
-    if p.worth then kv("Left is worth", money(p.worth)) end
+    if p.worth then kv("Left is worth", money(p.worth) .. (p.est and " est." or "")) end
   end
   add("")
   if p.sold > 0 then kv("Realized", InvestmentsView.signed(p.realized)) end
   if p.left > 0 and p.sold > 0 then kv("Unrealized", InvestmentsView.signed(p.unrealized)) end
-  kv("Profit", InvestmentsView.signed(p.profit))
+  kv("Profit", InvestmentsView.signed(p.profit) .. (p.est and " est." or ""))
   add("")
   if inv.sellBy then
     local days = p.daysLeft

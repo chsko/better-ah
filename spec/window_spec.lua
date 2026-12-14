@@ -1004,8 +1004,8 @@ describe("Window", function()
         for c = 1, 8 do out[c] = rows[r][c]:GetText() end
         return out
       end
-      -- Soul Dust held: 2 at 446c market value, 424c after the cut.
-      assert.same({ "Armor 26-30", "2", "50s 0c", "19s 0c", "8s 48c", "0", "1", "-22s 52c" }, cells(1))
+      -- Soul Dust held: 2 at 446c market value, 423c after the cut (rounded down, #468).
+      assert.same({ "Armor 26-30", "2", "50s 0c", "19s 0c", "8s 46c", "0", "1", "-22s 54c" }, cells(1))
       assert.same("Total", cells(2)[1])
       assert.equal("1 disenchant recorded. Last 1 min ago.", v.results.status:GetText())
       assert.is_false(v.results.detail:IsShown())
@@ -1040,13 +1040,13 @@ describe("Window", function()
       v.tabButtons.results:Click()
       local row = {}
       for c = 1, 8 do row[c] = v.results.rows[1][c]:GetText() end
-      -- 3 Soul Dust used and 1 held, each 424c after the cut.
-      assert.same({ "Armor 26-30", "1", "30s 0c", "0", "4s 24c", "12s 72c", "0", "-13s 4c" }, row)
+      -- 3 Soul Dust used and 1 held, each 423c after the cut.
+      assert.same({ "Armor 26-30", "1", "30s 0c", "0", "4s 23c", "12s 69c", "0", "-13s 8c" }, row)
       v.results.rows[1].button:Click()
       local mat = {}
       for c = 1, 6 do mat[c] = v.results.matRows[1][c]:GetText() end
       assert.same({ "Soul Dust", "4", "0", "3", "1", "0" }, mat)
-      assert.equal("Held mats: 4s 24c at market value. Used mats: 12s 72c at market value.",
+      assert.equal("Held mats: 4s 23c at market value. Used mats: 12s 69c at market value.",
         v.results.held:GetText())
     end)
 
@@ -1061,10 +1061,10 @@ describe("Window", function()
       env.fire("BAG_UPDATE_DELAYED")
       ns.snipeProfit:disenchanted(5001, nil, "A", env.now, { [11083] = 2 })
       v.results:render()
-      assert.equal("8s 48c", v.results.rows[1][6]:GetText(), "the loot isn't in the bags yet")
+      assert.equal("8s 46c", v.results.rows[1][6]:GetText(), "the loot isn't in the bags yet")
       env.containers[0][2] = { itemID = 11083, count = 2, name = "Soul Dust" }
       env.fire("BAG_UPDATE_DELAYED")
-      assert.same({ "8s 48c", "0" }, { v.results.rows[1][5]:GetText(), v.results.rows[1][6]:GetText() },
+      assert.same({ "8s 46c", "0" }, { v.results.rows[1][5]:GetText(), v.results.rows[1][6]:GetText() },
         "held, not used, once the dust is in the bags")
     end)
 
@@ -4639,7 +4639,7 @@ describe("My auctions view, in-game fixes (#123)", function()
     assert.matches("Greater Astral Essence", sale[1]:GetText())
     assert.equal("14s 44c", sale[3]:GetText(), "the price per unit, like the other rows")
     sale.button:Click()
-    assert.matches("You get 27s 44c after the 5%% cut", w.detailBody:GetText())
+    assert.matches("You get 27s 43c after the 5%% cut", w.detailBody:GetText())
   end)
 
   it("keeps the active part selected when a new sale of it is listed first", function()
@@ -5906,8 +5906,8 @@ describe("Resizable detail panel (#236)", function()
       assert.equal("Dec 21", row[6]:GetText())
       assert.matches("Waiting", row[7]:GetText())
       assert.matches("Cost 10g 40s", v.totals:GetText())
-      assert.matches("Worth now 14g 82s", v.totals:GetText())
-      assert.matches("Profit |c%x+%+4g 42s", v.totals:GetText())
+      assert.matches("Worth now 14g 80s", v.totals:GetText())
+      assert.matches("Profit |c%x+%+4g 40s", v.totals:GetText())
       assert.equal("Swiftthistle", w.detailTitle:GetText(), "the new investment is selected")
       assert.matches("Sell by: |r?Dec 21, 18 days", w.detailBody:GetText())
       assert.is_true(v.detailButtons:IsShown())
@@ -6091,9 +6091,9 @@ describe("Resizable detail panel (#236)", function()
       assert.equal("40", v.rows[1][2]:GetText())
       assert.matches("Sold: |r40 for 11g 78s", body)
       assert.matches("Realized: |r|c%x+%+2g 98s", body)
-      assert.matches("Unrealized: |r|c%x+%+2g 60s", body)
-      assert.matches("Profit: |r|c%x+%+5g 58s", body)
-      assert.matches("Profit |c%x+%+5g 58s", v.totals:GetText())
+      assert.matches("Unrealized: |r|c%x+%+2g 59s", body)
+      assert.matches("Profit: |r|c%x+%+5g 57s", body)
+      assert.matches("Profit |c%x+%+5g 57s", v.totals:GetText())
       ns.ledger:sale({ t = env.now - 30, char = "Me", name = "Kingsblood", n = 40, money = 124000 - 6200,
         cut = 6200 })
       v:render()

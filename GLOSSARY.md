@@ -129,7 +129,10 @@ _Avoid_: alt data, profile
 A recipe one of your characters has learned, read from that character's profession window.
 
 **Crafting profit**:
-The net profit of crafting a known recipe: the crafted item's sale value minus the market value of its reagents.
+The net profit of crafting a known recipe: the crafted item's sale value minus what its reagents cost. Reagents
+cost their vendor price or cheapest listing; the craft sells as **Profit now** prices it (1c under a listing under
+an hour old, else market value, est.), or at its disenchant value when that is more (#473). Crafting also shows
+**Profit at best times** per craft.
 
 ## Mail
 

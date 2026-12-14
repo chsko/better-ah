@@ -13,7 +13,12 @@ describe("VendorFlipView (#493)", function()
     local env = {
       GetServerTime = function() return 1000 end,
       GetTime = function() return 50 end,
-      C_Item = { GetItemNameByID = function(id) return names[id] end, GetItemInfo = function() return nil end },
+      -- The game's own sell price (field 11), which decides (#522): as the list here.
+      C_Item = { GetItemNameByID = function(id) return names[id] end, GetItemInfo = function(id)
+        local sell = ({ [14047] = 400, [10] = 10200, [11] = 22 })[id]
+        if not sell then return nil end
+        return names[id], nil, nil, nil, nil, nil, nil, nil, nil, nil, sell
+      end },
     }
     local data = { version = 1, chunks = { function(t) t[14047] = 400; t[10] = 10200; t[11] = 22 end } }
     local addon = { vendorFlip = VendorFlip.new(store or { on = true, v = 2, minPct = 20 }, data) }
@@ -184,5 +189,16 @@ describe("VendorFlipView (#493)", function()
     assert.same({ 11, 2300 }, { f.n, f.price })
     assert.equal(11, v:engineCard(f).qty.max)
     ns.SnipeView = old
+  end)
+
+  it("goes by the game's own sell price, and skips an item the game hasn't loaded (#522)", function()
+    local v = view()
+    local asked = {}
+    v.env.C_Item.RequestLoadItemDataByID = function(id) asked[#asked + 1] = id end
+    -- 777: on the list at 50s but not loaded; 10: the game pays 1g 2s whatever the list says.
+    v:flip().data = nil
+    assert.is_nil(v:valueOf(777))
+    assert.same({ 777 }, asked)
+    assert.equal(10200, (v:valueOf(10)))
   end)
 end)

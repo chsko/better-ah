@@ -1,10 +1,10 @@
 -- Vendor flipping (#492, spec #489): buy auctions priced under what a merchant pays, then sell them to a
 -- vendor. Pure: data in, data out, no WoW API. Specs in spec/vendor_flip_spec.lua.
 --
--- Vendor prices come from the list the companion app syncs (VendorSell.lua, ns.VendorSellData:
--- { version = 1, chunks = { function(t) t[id] = copper ... end } }); the client's own sell price is only a
--- fallback. What merchants really paid is recorded: once one paid less than the price Better AH went by, the
--- item is skipped (the Loom reagents list 2g 50s but trade at ~58s, 2026-12-14).
+-- Vendor prices come from the game's own sell price and the list the companion app syncs (VendorSell.lua,
+-- ns.VendorSellData: { version = 1, chunks = { function(t) t[id] = copper ... end } }); the list never goes
+-- above the game's price (#522). What merchants really paid is recorded: once one paid less than the price
+-- Better AH went by, the item is skipped (the Loom reagents list 2g 50s but trade at ~58s, 2026-12-14).
 --
 -- Stored in BetterAHDB.vendorFlip:
 --   on        whether the session sweeps the auction house (the Vendor tab's tick)
@@ -85,8 +85,6 @@ function VendorFlip:setMinPct(p)
   return true
 end
 
--- What a merchant pays for one, and where the number came from: "list" (the bundled list) or "client" (the
--- client's sell price, passed in as clientEach). nil for an item no merchant buys or one not known.
 -- The list's price: copper each, 0 for an item the list says no merchant buys, nil when it isn't listed.
 function VendorFlip:listPrice(id)
   local list = VendorFlip.list(self.data)

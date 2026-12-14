@@ -402,11 +402,20 @@ function Session:add(find)
   if self.seen[find.auctionID] then return false end
   self.seen[find.auctionID] = true
   find.profit = (find.worth or 0) - find.price
-  self.finds[#self.finds + 1] = find
-  table.sort(self.finds, function(a, b)
-    if a.profit ~= b.profit then return a.profit > b.profit end
-    return a.auctionID < b.auctionID
-  end)
+  -- Into its place (most profit first, then the older auction), not a sort of every find per add: a check that
+  -- turned up hundreds stuttered the game (#484).
+  local finds = self.finds
+  local lo, hi = 1, #finds + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    local m = finds[mid]
+    if m.profit > find.profit or (m.profit == find.profit and m.auctionID < find.auctionID) then
+      lo = mid + 1
+    else
+      hi = mid
+    end
+  end
+  table.insert(finds, lo, find)
   return true
 end
 

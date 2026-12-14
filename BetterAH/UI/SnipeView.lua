@@ -137,11 +137,13 @@ end
 
 -- The most to pay for a find under the targets as they are now, or nil when the target it came from no
 -- longer runs (deleted, unticked, its band or item types changed) or its item is no longer wanted (#206).
-function SnipeView:currentMax(find)
-  for _, e in ipairs(self:runnable()) do
+-- runnable: the targets, when the caller already has them. "keep" (from prune only): the item is still loading,
+-- so each find keeps its own max.
+function SnipeView:currentMax(find, runnable)
+  for _, e in ipairs(runnable or self:runnable()) do
     if e.target == find.source and e.row.band.min == find.band then
       local m, _, no = self:maxFor(e, find.itemID)
-      if no == "loading" then return find.max end
+      if no == "loading" then return runnable and "keep" or find.max end
       return m
     end
   end
@@ -149,9 +151,21 @@ function SnipeView:currentMax(find)
 end
 
 -- Drops the finds the targets no longer want (#206), but never the one a buy waits on.
+-- The targets and each item's max are worked out once per prune: hundreds of waiting finds made a prune per
+-- find of every target's worth, which stuttered the game (#484).
 function SnipeView:prune()
   if not self.session then return 0 end
-  return self.session:keep(function(f) return self:currentMax(f) end, self.buying)
+  local runnable, maxes = self:runnable(), {}
+  return self.session:keep(function(f)
+    local key = tostring(f.source) .. ":" .. tostring(f.band) .. ":" .. tostring(f.itemID)
+    local m = maxes[key]
+    if m == nil then
+      m = self:currentMax(f, runnable) or false
+      maxes[key] = m
+    end
+    if m == "keep" then return f.max end
+    return m or nil
+  end, self.buying)
 end
 
 -- Files the saved session in the history (once), unless nothing happened in it (busy: a buy is still
@@ -394,13 +408,28 @@ function SnipeView:engineFinds(quick)
   -- No prune inside a click (#206): nothing but the buy goes before PlaceBid (#130). Every redraw prunes, so
   -- the card shows what a click buys.
   if not quick then self:prune() end
-  for i, f in ipairs(self.session.finds) do
+  -- The session keeps its finds most profit first, so the best few are all the card can need; the rest only
+  -- count (#484: building hundreds on every redraw stuttered the game).
+  local finds = self.session.finds
+  for i = 1, math.min(#finds, SnipeView.FINDS_SHOWN) do
+    local f = finds[i]
     out[#out + 1] = { id = "de:" .. f.auctionID, name = f.name, price = f.price, at = i, ref = f,
       link = f.link, itemKey = f.itemKey,
       profit = ns.SnipeQueue.profitOf({ kind = "de", worth = f.worth, price = f.price }) }
   end
-  return out
+  return out, #finds
 end
+
+-- Whether a find is still waiting in the session, also past the best few handed over (#484).
+function SnipeView:engineHolds(find)
+  for _, f in ipairs(self.session and self.session.finds or {}) do
+    if f == find.ref then return true end
+  end
+  return false
+end
+
+-- Disenchant finds handed to the session at most at a time (#484).
+SnipeView.FINDS_SHOWN = 40
 
 function SnipeView:engineFresh(find)
   return self:freshFind(find.ref)

@@ -1301,7 +1301,12 @@ describe("Window", function()
       assert.is_nil(v.tabButtons.snipe, "sniping runs from the tab row's Start (#462)")
       assert.is_false(v.targetsEmpty:IsShown())
       assert.is_true(v.targetRows[1].button:IsShown())
-      assert.is_true(v.salvagerButton:IsShown(), "the Salvager counts on every tab")
+      assert.is_true(v.salvagerButton:IsVisible())
+      assert.equal(v.targetsPanel, v.salvagerButton:GetParent(),
+        "on the Scan materials row, clear of Start and the session status on the tab row (#483)")
+      assert.equal(v.salvagerButton, v.status.points.RIGHT.rel, "the scan status stops before it")
+      v.tabButtons.results:Click()
+      assert.is_false(v.salvagerButton:IsVisible(), "Results shows real sales, which the Salvager doesn't change")
     end)
 
     it("shows a target's max price from the band's worth", function()
@@ -1567,6 +1572,33 @@ describe("Window", function()
           env.GameTooltip = tip
           return tip
         end
+
+        it("hands the session only the best disenchant finds, but counts them all (#484)", function()
+          local env, w, _, s = snipeSetup()
+          instant(env)
+          local l = env.listings[5001]
+          for i = 1, 100 do
+            l[#l + 1] = { buyoutAmount = 900, auctionID = 1000 + i, itemLink = "[Ridgeback Bracers]" }
+          end
+          s.startButton:Click()
+          env.runTimers(3)
+          local e = w.snipeEngine
+          assert.equal(40, #e:finds(), "the best 40 only")
+          assert.matches("101 more", s.cardLabel:GetText(), "yet the card counts every find")
+          assert.equal(e:finds(), e:finds(), "built once and reused until something changes")
+          e:refresh()
+          assert.equal(40, #e:finds())
+          -- 45 better finds at once push the card's find past the best 40: Buy still waits a moment (#267).
+          local entry, before = s:runnable()[1], e:finds()[1].id
+          e.swappedAt = nil
+          for i = 1, 45 do
+            s.session:add({ auctionID = 5000 + i, itemID = 5001, name = "[Better]", price = 100, worth = 1420,
+              max = 1278, target = "Armor", source = entry.target, band = entry.row.band.min })
+          end
+          e:refresh()
+          assert.are_not.equal(before, e:finds()[1].id)
+          assert.is_not_nil(e.swappedAt, "the find before still waits, past the best 40")
+        end)
 
         it("shows the full scan's best listing, green when the sniper would buy it", function()
           local env, w, ns = snipeSetup()

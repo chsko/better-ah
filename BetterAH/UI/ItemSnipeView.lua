@@ -298,6 +298,8 @@ end
 
 function View:render()
   if not self.panel then return end
+  -- What this view shows may have changed the finds: the session builds its list again (#484).
+  if self.window.snipeEngine then self.window.snipeEngine:dirty() end
   local snipes = self:book():list()
   local engine = self.window.snipeEngine
   local every = engine and engine:everyByKey() or {}

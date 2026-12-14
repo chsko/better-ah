@@ -239,22 +239,6 @@ function DisenchantView:build(f, x, y, width, height)
 
   -- The tabs are Snipe's tab row (UI/SnipeHub.lua, #462), drawn over this view's top TAB_HEIGHT.
 
-  local salvager = env.CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-  salvager:SetSize(24, 24)
-  salvager:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -112, 2)
-  salvager:SetScript("OnClick", function(b) self:setSalvager(b:GetChecked() and true or false) end)
-  ns.Window.tooltip(env, salvager, "Arcane Salvager",
-    "Count the Arcane Salvager's 50% chance of one extra dust or essence per disenchant.")
-  -- The template's own label, so clicking the words toggles it too; a plain one if the template has none.
-  local label = salvager.Text
-  if not label then
-    label = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    label:SetPoint("LEFT", salvager, "RIGHT", 2, 0)
-  end
-  label:SetText("Arcane Salvager")
-  if salvager.SetHitRectInsets then salvager:SetHitRectInsets(0, -84, 0, 0) end
-  self.salvagerButton, self.salvagerLabel = salvager, label
-
   self:buildTargets(subPanel(env, panel, width, height), width)
   -- The disenchant source of the one snipe session (SnipeEngine, #462).
   self.snipe = ns.SnipeView.new(self)
@@ -287,6 +271,9 @@ function DisenchantView:setFilter(key, value)
   self:render()
 end
 
+-- Room for the Arcane Salvager label right of its checkbox ("Arcane Salvager" in GameFontNormalSmall).
+DisenchantView.SALVAGER_LABEL = 88
+
 function DisenchantView:buildTargets(p, width)
   local env = self.env
   self.targetsPanel = p
@@ -300,9 +287,27 @@ function DisenchantView:buildTargets(p, width)
       .. "prices between full scans, which the auction house allows once every 15 minutes.")
   self.materialsButton = mats
 
+  local salvager = env.CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
+  salvager:SetSize(24, 24)
+  -- Right-aligned on the Scan materials row, the label to its right (the tab row above holds Start and the
+  -- session status, #483).
+  salvager:SetPoint("RIGHT", p, "TOPRIGHT", -DisenchantView.SALVAGER_LABEL, -11)
+  salvager:SetScript("OnClick", function(b) self:setSalvager(b:GetChecked() and true or false) end)
+  ns.Window.tooltip(env, salvager, "Arcane Salvager",
+    "Count the Arcane Salvager's 50% chance of one extra dust or essence per disenchant.")
+  -- The template's own label, so clicking the words toggles it too; a plain one if the template has none.
+  local label = salvager.Text
+  if not label then
+    label = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("LEFT", salvager, "RIGHT", 2, 0)
+  end
+  label:SetText("Arcane Salvager")
+  if salvager.SetHitRectInsets then salvager:SetHitRectInsets(0, -DisenchantView.SALVAGER_LABEL + 4, 0, 0) end
+  self.salvagerButton, self.salvagerLabel = salvager, label
+
   local status = p:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   status:SetPoint("LEFT", mats, "RIGHT", 10, 0)
-  status:SetPoint("RIGHT", p, "RIGHT", 0, 0)
+  status:SetPoint("RIGHT", salvager, "LEFT", -6, 0)
   status:SetJustifyH("LEFT")
   if status.SetMaxLines then status:SetMaxLines(2) end -- two lines still clear the filters below
   self.status = status
@@ -923,6 +928,8 @@ function DisenchantView:render()
     base and ns.ValueHistory.priceLookup(base))
   -- A target deleted or edited while sniping takes its finds with it at once (#206).
   if self.snipe and self.snipe.running then self.snipe:prune() end
+  -- What this view shows may have changed the finds: the session builds its list again (#484).
+  if self.window.snipeEngine then self.window.snipeEngine:dirty() end
   self.base = base
   self.newest = DisenchantView.latest(addon, key)
   self.now = now

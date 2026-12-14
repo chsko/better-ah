@@ -11,7 +11,6 @@ ns = ns or {}
 local DisenchantView = {}
 DisenchantView.__index = DisenchantView
 
-DisenchantView.TABS = { { "targets", "Targets" }, { "snipe", "Snipe" }, { "results", "Results" } }
 -- Laid out to fit beside the scroll bar (518 px): the names keep their room, the money columns give it up.
 -- The target name already says its item types ("Armor, ilvl 26-30"), so the list has no column for them.
 -- Cheapest and Profit now are the target's best listing right now (#246). Target profit, the profit the
@@ -25,7 +24,8 @@ DisenchantView.TARGET_COLUMNS = {
 DisenchantView.NOW_COLORS = { buy = { 0.12, 1, 0 }, short = { 1, 0.8, 0.2 }, loss = { 1, 0.29, 0.23 } }
 DisenchantView.NOW_TINT = 0.12
 DisenchantView.INFO_RETRIES = 10 -- re-draws, a second apart, while item details for Profit now load
-local TAB_HEIGHT = 28 -- the tab row above each tab's own panel
+local TAB_HEIGHT = 28 -- the tab row above each tab's own panel (Snipe's, UI/SnipeHub.lua)
+DisenchantView.TAB_HEIGHT = TAB_HEIGHT
 
 -- The filters above the target list (#386), saved in BetterAHDB.disenchant.filter.
 DisenchantView.CLASS_FILTERS = { { "all", "Armor and weapons" }, { "armor", "Armor" }, { "weapon", "Weapons" } }
@@ -236,14 +236,7 @@ function DisenchantView:build(f, x, y, width, height)
   panel:SetSize(width, height)
   self.panel = panel
 
-  self.tabButtons = {}
-  for i, tab in ipairs(DisenchantView.TABS) do
-    local b = ns.Window.entryButton(env, panel, 90)
-    b:SetPoint("TOPLEFT", panel, "TOPLEFT", (i - 1) * 94, 0)
-    b:SetText(tab[2])
-    b:SetScript("OnClick", function() self:selectTab(tab[1]) end)
-    self.tabButtons[tab[1]] = b
-  end
+  -- The tabs are Snipe's tab row (UI/SnipeHub.lua, #462), drawn over this view's top TAB_HEIGHT.
 
   local salvager = env.CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
   salvager:SetSize(24, 24)
@@ -937,7 +930,7 @@ function DisenchantView:render()
   self.now = now
   self.today = ns.MarketValue.day(now)
   self.salvagerButton:SetChecked(opts.salvager)
-  for id, b in pairs(self.tabButtons) do ns.Window.markSelected(b, id == self.tab) end
+  if self.window.snipeHub then self.window.snipeHub:render() end
   self.targetsPanel:SetShown(self.tab == "targets")
   self.snipePanel:SetShown(self.tab == "snipe")
   if self.tab ~= "snipe" then self.snipe:hide() end

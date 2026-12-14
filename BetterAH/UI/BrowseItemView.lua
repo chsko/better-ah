@@ -89,7 +89,7 @@ function ItemView:build(parent, width, height)
   local snipe = button(env, panel, "Snipe", 70)
   snipe:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, ItemView.TABS_TOP)
   snipe:SetScript("OnClick", function() self:snipe() end)
-  ns.Window.tooltip(env, snipe, "Snipe", "Watch this item in Item snipe and get offered every listing at or "
+  ns.Window.tooltip(env, snipe, "Snipe", "Watch this item on Snipe's Items tab and get offered every listing at or "
     .. "under your max. On herbs, mats and other stackables it makes a Buy order instead.")
   self.snipeButton = snipe
   if ns.ItemSnipeForm then
@@ -675,7 +675,7 @@ end
 
 function ItemView:snipeClosed(saved)
   if saved then
-    self.message = "Sniping " .. saved.name .. ". Start it in Item snipe."
+    self.message = "Sniping " .. saved.name .. ". Start it on Snipe's Items tab."
   end
   self:render()
 end

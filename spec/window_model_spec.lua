@@ -15,7 +15,7 @@ describe("WindowModel", function()
     end
     assert.same({
       "Sell: post,auctions",
-      "Buy: browse,bids,disenchant,itemsnipe,deals,orders",
+      "Buy: browse,bids,snipe",
       "Make: crafting",
       "Data: ledger,investments,prices,alts",
       "Addon: settings",
@@ -36,6 +36,25 @@ describe("WindowModel", function()
     assert.equal("post", m.view)
     assert.is_true(m:select("disenchant"))
     assert.equal("disenchant", m.view)
+  end)
+
+  it("opens Snipe on the snipe view used last, the targets at first", function()
+    local m = model()
+    assert.is_true(m:select("snipe"))
+    assert.equal("disenchant", m.view)
+    assert.equal("snipe", m:entry())
+    m:select("orders")
+    m:select("post")
+    assert.equal("post", m:entry())
+    m:select("snipe")
+    assert.equal("orders", m.view)
+    assert.equal("Snipe", m:label("itemsnipe"))
+    assert.is_true(m.isSnipe("itemsnipe"))
+    assert.is_false(m.isSnipe("browse"))
+  end)
+
+  it("has no Deals below market any more", function()
+    assert.is_false(model():select("deals"))
   end)
 
   it("ignores an unknown view", function()

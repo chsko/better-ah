@@ -255,9 +255,8 @@ function DisenchantView:build(f, x, y, width, height)
   self.salvagerButton, self.salvagerLabel = salvager, label
 
   self:buildTargets(subPanel(env, panel, width, height), width)
+  -- The disenchant source of the one snipe session (SnipeEngine, #462).
   self.snipe = ns.SnipeView.new(self)
-  self.snipePanel = subPanel(env, panel, width, height)
-  self.snipe:build(self.snipePanel, width)
   self:buildEditors()
   -- What each target really earned (#258), built after the editors so its detail box sits with theirs.
   self.results = ns.ResultsView.new(self)
@@ -271,7 +270,7 @@ end
 DisenchantView.TARGETS_LIVE_HINT = "|cffffd100Sniping:|r ticks and changes act at once."
 
 DisenchantView.LIST_TOP = 20 -- how far the target list moves down for the filter line (#386)
-DisenchantView.TARGET_ROWS = 18 -- rows that fit between the filter line and Start sniping
+DisenchantView.TARGET_ROWS = 18 -- rows that fit under the filter line (Start sniping was below them until #462)
 
 -- The filters ({ class, ticked }), saved with the view's settings.
 function DisenchantView:filter()
@@ -351,14 +350,6 @@ function DisenchantView:buildTargets(p, width)
     cells.button:SetScript("OnEnter", function(b) self:showNowTip(b, self:rowIndex(r)) end)
     cells.button:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
   end
-  local start = env.CreateFrame("Button", nil, p, "UIPanelButtonTemplate")
-  start:SetSize(width, 26)
-  start:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 0, 0)
-  start:SetScript("OnClick", function()
-    self:selectTab("snipe")
-    if not self.snipe.running then self.snipe:start() end
-  end)
-  self.startButton = start
   self.targetsEmpty = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   self.targetsEmpty:SetPoint("TOPLEFT", p, "TOPLEFT", 4, -56 - DisenchantView.LIST_TOP)
   self.targetsEmpty:SetWidth(width - 8)
@@ -802,7 +793,7 @@ end
 
 function DisenchantView:hideEditors()
   self:dropFocus()
-  if self.snipe then self.snipe:hide() end
+  if self.window.snipeEngine then self.window.snipeEngine:hideCard() end
   if self.editor then self.editor:Hide() end
   if self.paneButtons then for _, b in pairs(self.paneButtons) do b:Hide() end end
   if self.bandDetail then self.bandDetail:Hide(); self.salvagerNote:Hide() end
@@ -828,6 +819,12 @@ function DisenchantView:selectTarget(index)
   self:dropFocus()
   local t = index and self:targets():list()[index]
   if not t then return end
+  -- While sniping runs, clicking the selected target again shows the Next buy card (#462).
+  local engine = self.window.snipeEngine
+  if engine and engine.running and index == self.target then
+    self.target, self.message = nil, nil
+    return self:render()
+  end
   self.target, self.message, self.detailClass = index, nil, t.class
   self:render()
 end
@@ -931,9 +928,9 @@ function DisenchantView:render()
   self.today = ns.MarketValue.day(now)
   self.salvagerButton:SetChecked(opts.salvager)
   if self.window.snipeHub then self.window.snipeHub:render() end
+  -- The Snipe tab went into the one session's card (#462): its old name opens Targets.
+  if self.tab ~= "targets" and self.tab ~= "results" then self.tab = "targets" end
   self.targetsPanel:SetShown(self.tab == "targets")
-  self.snipePanel:SetShown(self.tab == "snipe")
-  if self.tab ~= "snipe" then self.snipe:hide() end
   self.resultsPanel:SetShown(self.tab == "results")
   if self.tab ~= "results" then self.results:hide() end
   -- Only hidden when it goes away: hiding the editor would take focus from the profit box.
@@ -945,8 +942,6 @@ function DisenchantView:render()
   end
   if self.tab == "targets" then
     self:renderTargets(key, opts)
-  elseif self.tab == "snipe" then
-    self.snipe:render()
   elseif self.tab == "results" then
     self.results:render()
   end
@@ -1244,7 +1239,6 @@ function DisenchantView:renderTargets(key, opts)
     cells.button.selectedTexture:SetShown(t ~= nil and index == self.target)
   end
   self.targetsEmpty:SetShown(#shown == 0)
-  local ticked = #self.snipe:runnable()
   if self.snipe.running then
     self.targetsCount:SetText(DisenchantView.TARGETS_LIVE_HINT)
   else
@@ -1254,13 +1248,6 @@ function DisenchantView:renderTargets(key, opts)
       or string.format("%d of %d rows", #shown, #list)
     self.targetsCount:SetText(text)
   end
-  if self.snipe.running then
-    self.startButton:SetText("Sniping: show it")
-  else
-    self.startButton:SetText(ticked > 0 and string.format("Start sniping %d target%s", ticked,
-      ticked == 1 and "" or "s") or "Tick a target to snipe it")
-  end
-  if ticked > 0 or self.snipe.running then self.startButton:Enable() else self.startButton:Disable() end
 
   local t = self:current()
   if not t then
@@ -1269,10 +1256,15 @@ function DisenchantView:renderTargets(key, opts)
     self.bandDetail:Hide()
     self.salvagerNote:Hide()
     for _, b in pairs(self.paneButtons) do b:Hide() end
+    -- While sniping runs, the detail panel is the Next buy card (#462) until a target is selected.
+    local engine = w.snipeEngine
+    if engine and engine.running then return engine:showCard() end
+    if engine then engine:hideCard() end
     w.detailTitle:SetText("")
     w.detailBody:SetText("Select a target to change it or see its materials.")
     return
   end
+  if w.snipeEngine then w.snipeEngine:hideCard() end
   local row = self:rowFor(t.band)
   w.detailTitle:SetText(DisenchantView.targetName(t, row))
   w.detailBody:SetText("")

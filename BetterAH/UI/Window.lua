@@ -196,7 +196,7 @@ function Window:build()
   self:buildAlts(f)
   self.postView = ns.PostView.new(self, self.addon)
   self.postPanel = self.postView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
-  -- Snipe's tab row (#462) sits above its tabs' views: Targets, Snipe and Results draw under it in the
+  -- Snipe's tab row (#462) sits above its tabs' views: Targets and Results draw under it in the
   -- Disenchant view's own room for tabs; Items and Orders start a tab row lower.
   local hub = ns.SnipeHub and ns.SnipeHub.HEIGHT or 0
   self.disenchantView = ns.DisenchantView.new(self, self.addon)
@@ -243,8 +243,14 @@ function Window:build()
   end
   if ns.SnipeHub then
     -- Built after the views, so its tabs sit over the Disenchant view's top.
+    -- The session (#462): built first, so the tab row can hold its Start and status, and its card sits on the
+    -- detail panel of every Snipe tab.
+    if ns.SnipeEngine then
+      self.snipeEngine = ns.SnipeEngine.new(self, self.addon)
+      self.snipeEngine:buildCard()
+    end
     self.snipeHub = ns.SnipeHub.new(self)
-    self.snipeHub:build(f, SIDEBAR + 16, TOP - 42)
+    self.snipeHub:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH)
   end
   self:buildPaneDivider(f)
   self:attachResize(f)
@@ -952,10 +958,9 @@ function Window:autoScan()
   end
   -- Not in the middle of something: a running scan, a post or sniping waits for it. A full scan shares
   -- the auction house's query pipe with the snipe checks and buys, so it waits until sniping stops (#96).
-  local snipe = self.disenchantView and self.disenchantView.snipe
-  local orders, items = self.buyOrdersView, self.itemSnipeView
-  if api.pending or self.materialScan or (self.postView and self.postView.busy) or (snipe and (snipe.buying
-    or snipe.running)) or (orders and orders.running) or (items and items.running) then
+  local engine = self.snipeEngine
+  if api.pending or self.materialScan or (self.postView and self.postView.busy)
+    or (engine and (engine.running or engine:busy())) then
     return self:scheduleAutoScan(ns.AutoScan.BUSY_DELAY)
   end
   self:startScan()
@@ -1015,9 +1020,7 @@ function Window:scanState()
     askedAt = askedAt, askedBy = askedBy, answeredAt = answeredAt,
     lastScan = key and addon.prices and addon.prices:lastScan(key), failures = self.scanFailures,
     failedAt = self.scanFailedAt, why = self.scanWhy,
-    held = (self.disenchantView and self.disenchantView.snipe and self.disenchantView.snipe.running)
-      or (self.buyOrdersView and self.buyOrdersView.running)
-      or (self.itemSnipeView and self.itemSnipeView.running) or nil }
+    held = (self.snipeEngine and self.snipeEngine.running) or nil }
 end
 
 function Window:renderScanState()
@@ -1384,9 +1387,7 @@ function Window:onEvent(event)
     if self.myBidsView then self.myBidsView:reset() end
     if self.investmentsView then self.investmentsView:reset() end
     if self.craftingView then self.craftingView:reset() end
-    if self.disenchantView then self.disenchantView.snipe:stop("The auction house closed, so sniping stopped.") end
-    if self.buyOrdersView then self.buyOrdersView:stop("The auction house closed, so buying stopped.") end
-    if self.itemSnipeView then self.itemSnipeView:stop("The auction house closed, so sniping stopped.") end
+    if self.snipeEngine then self.snipeEngine:stop("The auction house closed, so sniping stopped.") end
     self:render()
   end
 end

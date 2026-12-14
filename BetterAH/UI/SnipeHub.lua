@@ -1,7 +1,8 @@
 -- The Snipe view's tab row (#460, #462): one sidebar entry, Snipe, in place of Disenchant snipe, Item snipe,
 -- Buy orders and Deals below market. Each tab shows a view that was an entry of its own: Targets and Results
--- are the Disenchant view's tabs, Items the Item snipe view, Orders the Buy orders view. Snipe is the
--- disenchant sniper's run tab until one Start runs every kind (#462). Layout follows the mockup linked
+-- are the Disenchant view's tabs, Items the Item snipe view, Orders the Buy orders view.
+-- The row also holds the one Start/Stop and status line of the
+-- snipe session (SnipeEngine), which runs every kind at once. Layout follows the mockup linked
 -- from #460.
 local _, ns = ...
 ns = ns or {}
@@ -12,12 +13,11 @@ SnipeHub.__index = SnipeHub
 -- { tab id, label, window view, Disenchant view tab (for its views) }
 SnipeHub.TABS = {
   { "targets", "Targets", "disenchant", "targets" },
-  { "run", "Snipe", "disenchant", "snipe" },
   { "items", "Items", "itemsnipe" },
   { "orders", "Orders", "orders" },
   { "results", "Results", "disenchant", "results" },
 }
-SnipeHub.TAB_WIDTH, SnipeHub.TAB_STEP = 74, 78
+SnipeHub.TAB_WIDTH, SnipeHub.TAB_STEP = 64, 68
 -- The tab row's height: the tabs' views start this far below its top. The Disenchant view leaves the same room.
 SnipeHub.HEIGHT = ns.DisenchantView and ns.DisenchantView.TAB_HEIGHT or 28
 
@@ -25,11 +25,13 @@ function SnipeHub.new(window)
   return setmetatable({ window = window, env = window.env, buttons = {} }, SnipeHub)
 end
 
-function SnipeHub:build(f, x, y)
+function SnipeHub:build(f, x, y, width)
   local env = self.env
   local row = env.CreateFrame("Frame", nil, f)
   row:SetPoint("TOPLEFT", f, "TOPLEFT", x, y)
-  row:SetSize(#SnipeHub.TABS * SnipeHub.TAB_STEP, SnipeHub.HEIGHT)
+  local header = #SnipeHub.TABS * SnipeHub.TAB_STEP + 8
+  width = width or (header + 78 + 200)
+  row:SetSize(width, SnipeHub.HEIGHT)
   row:Hide()
   self.row = row
   for i, tab in ipairs(SnipeHub.TABS) do
@@ -42,8 +44,10 @@ function SnipeHub:build(f, x, y)
   -- The Disenchant view's tabs, by its own names, are these buttons.
   local dview = self.window.disenchantView
   if dview then
-    dview.tabButtons = { targets = self.buttons.targets, snipe = self.buttons.run, results = self.buttons.results }
+    dview.tabButtons = { targets = self.buttons.targets, results = self.buttons.results }
   end
+  local engine = self.window.snipeEngine
+  if engine then engine:buildHeader(row, header, width - header - 78) end
   return row
 end
 
@@ -58,7 +62,7 @@ function SnipeHub:current()
   return nil
 end
 
--- Shows a tab: its view, and the Disenchant view's tab for Targets, Snipe and Results.
+-- Shows a tab: its view, and the Disenchant view's tab for Targets and Results.
 function SnipeHub:select(id)
   local w = self.window
   for _, tab in ipairs(SnipeHub.TABS) do
@@ -77,6 +81,8 @@ function SnipeHub:render()
   local current = self:current()
   self.row:SetShown(current ~= nil)
   for id, b in pairs(self.buttons) do ns.Window.markSelected(b, id == current) end
+  local engine = self.window.snipeEngine
+  if engine and current then engine:renderHeader() end
 end
 
 ns.SnipeHub = SnipeHub

@@ -1,7 +1,7 @@
 -- Disenchant sniping (issue #12): the rules, without the game. Which auction house browse query finds a
 -- target's greens, which browse results are worth a closer look, which auctions are buys, the queue of
--- finds, and the sniping session's spend. Game/SnipeAPI.lua runs the queries; UI/DisenchantView.lua
--- draws the Snipe tab.
+-- finds, and the sniping session's spend. Game/SnipeAPI.lua runs the queries; UI/SnipeView.lua is the
+-- disenchant source of the one snipe session (UI/SnipeEngine.lua, #462).
 local _, ns = ...
 ns = ns or {}
 
@@ -250,7 +250,7 @@ function Sniper.why(band, results, reasonOf, levelFallback)
   return out
 end
 
-Sniper.CLOSEST = 20 -- the Snipe tab shows 5 at a time and scrolls through the rest (#201)
+Sniper.CLOSEST = 20 -- the closest-to-max list's length (#201); unused since the Snipe tab went (#462)
 
 -- The listings to show from each target's last check (lists: a list of Sniper.near lists): what can be
 -- bought first, most under the max first, then what is over it, closest first. At most n (CLOSEST).

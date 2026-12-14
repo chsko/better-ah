@@ -265,6 +265,13 @@ function ResultsView:renderDetail()
   for _, x in ipairs(self.shown or {}) do
     if ResultsView.key(x) == self.selected then row = x end
   end
+  -- While sniping runs, the detail panel is the session's Next buy card (#462) until a row is selected.
+  local engine = w.snipeEngine
+  if not row and engine and engine.running then
+    self.detail:Hide()
+    return engine:showCard()
+  end
+  if engine then engine:hideCard() end
   if not row then
     self.detail:Hide()
     w.detailTitle:SetText("")

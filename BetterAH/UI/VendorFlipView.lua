@@ -100,9 +100,8 @@ end
 
 -- Vendor price each and status, the shape VendorFlip.finds takes.
 function View:valueOf(id)
-  local flip = self:flip()
-  if flip:listPrice(id) == nil then return flip:valueOf(id, self:clientPrice(id)) end
-  return flip:valueOf(id)
+  -- The game's price always counts: the list never goes above it (#522).
+  return self:flip():valueOf(id, self:clientPrice(id))
 end
 
 -- The item's name and quality, from the auction house's key info or the item name list.

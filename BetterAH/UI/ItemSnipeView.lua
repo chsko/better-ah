@@ -13,10 +13,11 @@ View.__index = View
 View.kind = "item"
 
 -- Item takes the change as the pane is dragged (flex 2); the rest fit beside the narrowest list (420), 4 apart.
--- Max each holds "70% of 999g 99s" (a % snipe shows its share and today's max).
+-- Max each holds "70% of 999g 99s" (a % snipe shows its share and today's max); Status "No market value".
+-- Every is about how often the snipe session checks the snipe (#463).
 View.COLUMNS = {
-  { "", 4, 18, "LEFT" }, { "Item", 26, 172, "LEFT" }, { "Max each", 202, 104 }, { "Bought", 310, 44 },
-  { "Cheapest", 358, 60 }, { "Status", 422, 96 },
+  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 88 }, { "Bought", 282, 44 },
+  { "Cheapest", 330, 60 }, { "Status", 394, 86 }, { "Every", 484, 32 },
 }
 View.TOP_ROWS = 4
 View.FORM_WIDTH = 216
@@ -298,6 +299,8 @@ end
 function View:render()
   if not self.panel then return end
   local snipes = self:book():list()
+  local engine = self.window.snipeEngine
+  local every = engine and engine:everyByKey() or {}
   self.shown = snipes
   local visible = #self.rows
   self.offset = math.max(0, math.min(self.offset, math.max(0, #snipes - visible)))
@@ -314,6 +317,8 @@ function View:render()
       cells[4]:SetText(s.n and string.format("%d/%d", s.bought, s.n) or tostring(s.bought))
       cells[5]:SetText(cheapest and ns.Money.short(cheapest) or color(View.COLORS.dim, "-"))
       cells[6]:SetText(View.statusText(s, self.finds[s.id] and #self.finds[s.id] or 0, value))
+      cells[7]:SetText(ns.SnipeEngine and ns.SnipeEngine.everyText(every["item:" .. s.id], s.on,
+        ns.ItemSnipes.done(s) and "Done" or nil) or "")
       cells.check:SetChecked(s.on)
       cells.check:Show()
       cells.button:Show()
@@ -342,6 +347,8 @@ function View:render()
   end
   self.empty:SetShown(#snipes == 0)
   if self.window.model.view == "itemsnipe" then self:renderDetail(selected) end
+  -- Ticking, deleting or saving changes the tab's count, also while no session runs (#463).
+  if self.window.snipeHub then self.window.snipeHub:render() end
 end
 
 function View:renderDetail(s)

@@ -268,6 +268,39 @@ function Engine:clock(run)
   end)
 end
 
+-- Seconds a check takes, for the Every column before the session has timed any (#279: about 3 with pages).
+Engine.CHECK_GUESS = 3
+
+-- About how many seconds go between two checks of each ticked rule (by key), from SnipeQueue.every: what the
+-- Every column shows (#463). Uses the session's measured check time once it has one.
+function Engine:everyByKey()
+  return ns.SnipeQueue.every(self:rules(), self.checkSeconds or Engine.CHECK_GUESS)
+end
+
+-- An Every cell: "Off" for an unticked rule, done (like "Done" or "Filled") for one that is, else the time
+-- between its checks, like "8s" or "2m".
+function Engine.everyText(seconds, on, done)
+  if not on then return "|cff9d9d9dOff|r" end
+  if done then return "|cff9d9d9d" .. done .. "|r" end
+  if not seconds then return "-" end
+  if seconds < 60 then return string.format("%ds", math.max(1, math.floor(seconds + 0.5))) end
+  return string.format("%dm", math.floor(seconds / 60 + 0.5))
+end
+
+-- Per kind ("de", "item", "order"): how many rules are ticked, and whether finds of the kind wait (#463).
+function Engine:kindCounts()
+  local counts, waiting = {}, {}
+  for _, src in ipairs(self:sources()) do
+    local n = 0
+    for _, r in ipairs(src:engineRules()) do
+      if not r.watch then n = n + 1 end
+    end
+    counts[src.kind] = n
+  end
+  for _, f in ipairs(self:finds(true)) do waiting[f.kind] = true end
+  return counts, waiting
+end
+
 -- Checks a rule next (by key), ahead of the schedule.
 function Engine:checkSoon(key)
   self.soon = key

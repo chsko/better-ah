@@ -15,9 +15,11 @@ BuyOrdersView.kind = "order"
 -- each wide enough for its heading on one line. Spent holds two gold amounts on one line ("999g 99s / 999g 99s";
 -- at 84 "15g 20s / 15g 20s" wrapped, #437). The room comes from Max each and Cheapest, which show gold and silver
 -- only once there is gold ("45g 12s", Money.short), and from Bought ("200/200").
+-- Every (how often the snipe session checks the order, #463) is optional: past about 380 px of pane it gives way,
+-- since the six columns before it already fill the narrowest list.
 BuyOrdersView.COLUMNS = {
-  { "", 4, 18, "LEFT" }, { "Item", 26, 160, "LEFT" }, { "Max each", 190, 56 }, { "Bought", 250, 44 },
-  { "Spent", 298, 102 }, { "Cheapest", 404, 56 }, { "Status", 464, 54 },
+  { "", 4, 18, "LEFT" }, { "Item", 26, 124, "LEFT" }, { "Max each", 154, 56 }, { "Bought", 214, 44 },
+  { "Spent", 262, 98 }, { "Cheapest", 364, 56 }, { "Status", 424, 54 }, { "Every", 482, 36, nil, "optional" },
 }
 -- The button row above the list; the column headings sit 32 below this, just under the buttons, with no status
 -- line between (the status sits beside Start).
@@ -551,6 +553,8 @@ end
 function BuyOrdersView:render()
   if not self.panel then return end
   local orders = self:book():list()
+  local engine = self.window.snipeEngine
+  local every = engine and engine:everyByKey() or {}
   self.shown = orders
   local visible = #self.rows
   self.offset = math.max(0, math.min(self.offset, math.max(0, #orders - visible)))
@@ -568,6 +572,8 @@ function BuyOrdersView:render()
       cells[5]:SetText(string.format("%s / %s", ns.Money.short(o.spent), ns.Money.short(o.budget)))
       cells[6]:SetText(price and ns.Money.short(price) or color(BuyOrdersView.COLORS.dim, "-"))
       cells[7]:SetText(BuyOrdersView.statusText(o, self.ready[o.id]))
+      cells[8]:SetText(ns.SnipeEngine and ns.SnipeEngine.everyText(every["order:" .. o.id], o.on,
+        filled and "Filled" or nil) or "")
       cells.check:SetChecked(o.on)
       cells.check:Show()
       cells.button:Show()
@@ -597,6 +603,8 @@ function BuyOrdersView:render()
   self.empty:SetShown(#orders == 0)
   self.newButton:SetEnabled(self.editing == nil)
   if self.window.model.view == "orders" then self:renderDetail(selected) end
+  -- Ticking, deleting or saving changes the tab's count, also while no session runs (#463).
+  if self.window.snipeHub then self.window.snipeHub:render() end
 end
 
 -- Under the form: the item's prices, which limit stops the order first, and what is wrong.

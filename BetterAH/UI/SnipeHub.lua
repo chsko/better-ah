@@ -12,9 +12,9 @@ SnipeHub.__index = SnipeHub
 
 -- { tab id, label, window view, Disenchant view tab (for its views) }
 SnipeHub.TABS = {
-  { "targets", "Targets", "disenchant", "targets" },
-  { "items", "Items", "itemsnipe" },
-  { "orders", "Orders", "orders" },
+  { "targets", "Targets", "disenchant", "targets", "de" },
+  { "items", "Items", "itemsnipe", nil, "item" },
+  { "orders", "Orders", "orders", nil, "order" },
   { "results", "Results", "disenchant", "results" },
 }
 SnipeHub.TAB_WIDTH, SnipeHub.TAB_STEP = 64, 68
@@ -39,6 +39,13 @@ function SnipeHub:build(f, x, y, width)
     b:SetPoint("TOPLEFT", row, "TOPLEFT", (i - 1) * SnipeHub.TAB_STEP, 0)
     b:SetText(tab[2])
     b:SetScript("OnClick", function() self:select(tab[1]) end)
+    -- A gold dot when the tab's kind has finds waiting on the Next buy card (#463).
+    local dot = b:CreateTexture(nil, "OVERLAY")
+    dot:SetSize(5, 5)
+    dot:SetPoint("TOPRIGHT", b, "TOPRIGHT", -4, -4)
+    dot:SetColorTexture(1, 0.82, 0, 1)
+    dot:Hide()
+    b.dot = dot
     self.buttons[tab[1]] = b
   end
   -- The Disenchant view's tabs, by its own names, are these buttons.
@@ -82,7 +89,15 @@ function SnipeHub:render()
   self.row:SetShown(current ~= nil)
   for id, b in pairs(self.buttons) do ns.Window.markSelected(b, id == current) end
   local engine = self.window.snipeEngine
-  if engine and current then engine:renderHeader() end
+  if not (engine and current) then return end
+  engine:renderHeader()
+  -- Labels with the ticked count, like "Targets 4", and the dot when finds of the kind wait (#463).
+  local counts, waiting = engine:kindCounts()
+  for _, tab in ipairs(SnipeHub.TABS) do
+    local b, n = self.buttons[tab[1]], tab[5] and counts[tab[5]] or 0
+    b:SetText(tab[2] .. (n > 0 and (" " .. n) or ""))
+    b.dot:SetShown(tab[5] ~= nil and waiting[tab[5]] == true)
+  end
 end
 
 ns.SnipeHub = SnipeHub

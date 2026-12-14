@@ -1,7 +1,8 @@
 //! The item name list (#453, spec #452): every Forever item's name, so Better AH can find an
 //! item by name even when it has never been listed. `collect` crawls Blizzard's item search a
 //! few pages per run, ordered by item ID; this module keeps the crawl's progress, reads its
-//! pages and writes the addon's `ItemNames.lua`.
+//! pages and writes the addon's `ItemNames.lua`. The same pages carry each item's vendor sell
+//! price, written as `VendorSell.lua` for vendor flipping (#491, spec #489).
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -14,8 +15,11 @@ use crate::export::lua_string;
 /// Format version of `ItemNames.lua`.
 pub const VERSION: u32 = 1;
 /// Version of the crawl state in the cache. Raised to 2 when crawls ended after their first
-/// full page: a different version starts the crawl over.
-pub const STATE_VERSION: u32 = 2;
+/// full page, and to 3 when the crawl began keeping sell prices (#491): a different version
+/// starts the crawl over.
+pub const STATE_VERSION: u32 = 3;
+/// Format version of `VendorSell.lua`.
+pub const SELL_VERSION: u32 = 1;
 /// Items per search page: the most Blizzard's search serves.
 pub const PAGE_SIZE: usize = 1000;
 /// A finished crawl starts again after this long, to pick up items added since.
@@ -29,6 +33,9 @@ pub const CHUNK: usize = 40_000;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Page {
     pub names: Vec<(u32, String)>,
+    /// Vendor sell prices in copper; 0 for an item a vendor won't buy (kept so it beats an
+    /// older namespace's price, and dropped only when the file is written).
+    pub prices: Vec<(u32, u32)>,
     /// The highest item ID among all results, named or not.
     pub max_id: Option<u32>,
     /// Whether results go on past this page.
@@ -39,6 +46,9 @@ pub struct Page {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crawl {
     pub names: BTreeMap<u32, String>,
+    /// Vendor sell prices in copper (#491).
+    #[serde(default)]
+    pub prices: BTreeMap<u32, u32>,
     /// The lowest item ID the next page asks for.
     pub next: u32,
     /// When the last page came back short: the crawl is done until `RECRAWL_SECS` later.
@@ -58,6 +68,24 @@ impl Catalog {
             version: STATE_VERSION,
             crawls: BTreeMap::new(),
         }
+    }
+
+    /// A cache from an older crawl, brought up to `STATE_VERSION`: one from version 2 keeps
+    /// its names but crawls again from the start to pick up sell prices (#491); any other
+    /// version starts empty.
+    pub fn upgraded(mut self) -> Catalog {
+        if self.version == STATE_VERSION {
+            return self;
+        }
+        if self.version != 2 {
+            return Catalog::new();
+        }
+        for c in self.crawls.values_mut() {
+            c.next = 0;
+            c.done_at = None;
+        }
+        self.version = STATE_VERSION;
+        self
     }
 
     /// The lowest item ID the namespace's next page should ask for, or `None` while its last
@@ -81,6 +109,9 @@ impl Catalog {
         let c = self.crawls.entry(ns.to_string()).or_default();
         for (id, name) in &page.names {
             c.names.insert(*id, name.clone());
+        }
+        for (id, price) in &page.prices {
+            c.prices.insert(*id, *price);
         }
         match page.max_id {
             Some(h) if page.more && h >= c.next && h < u32::MAX => c.next = h + 1,
@@ -114,6 +145,18 @@ impl Catalog {
         }
         if let Some(c) = best.and_then(|b| self.crawls.get(b)) {
             out.extend(c.names.iter().map(|(k, v)| (*k, v.clone())));
+        }
+        out
+    }
+
+    /// Every known vendor sell price, the namespaces of `order` best first (Forever's price
+    /// wins over Classic Era's for the same item).
+    pub fn merged_prices(&self, order: &[&str]) -> BTreeMap<u32, u32> {
+        let mut out = BTreeMap::new();
+        for ns in order.iter().rev() {
+            if let Some(c) = self.crawls.get(*ns) {
+                out.extend(c.prices.iter().map(|(k, v)| (*k, *v)));
+            }
         }
         out
     }
@@ -161,8 +204,18 @@ pub fn parse_page(v: &Value) -> Page {
             (!name.is_empty()).then_some((id, name))
         })
         .collect();
+    let prices = results
+        .iter()
+        .filter_map(|r| {
+            let data = r.get("data")?;
+            let id = u32::try_from(data.get("id")?.as_u64()?).ok()?;
+            let price = u32::try_from(data.get("sell_price")?.as_u64()?).ok()?;
+            Some((id, price))
+        })
+        .collect();
     Page {
         names,
+        prices,
         max_id,
         more,
     }
@@ -200,6 +253,44 @@ pub fn lua_data(names: &BTreeMap<u32, String>, now: i64) -> String {
     out
 }
 
+/// The addon's `VendorSell.lua` (#491): `ns.VendorSellData = { version, generated, count,
+/// chunks = { function(t) t[id] = copper ... end, ... } }`, every item's vendor sell price in
+/// copper, chunked like `ItemNames.lua` (each entry takes two constants or fewer). Items a
+/// vendor won't buy (0) are left out.
+pub fn sell_lua(prices: &BTreeMap<u32, u32>, now: i64) -> String {
+    let prices: BTreeMap<u32, u32> = prices
+        .iter()
+        .filter(|(_, p)| **p > 0)
+        .map(|(k, v)| (*k, *v))
+        .collect();
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "-- Generated by better-ah-companion (spec #489). Do not edit."
+    );
+    let _ = writeln!(
+        out,
+        "-- Every Forever item's vendor sell price in copper by item ID, for vendor flipping."
+    );
+    let _ = writeln!(out, "local _, ns = ...");
+    let _ = writeln!(out, "ns.VendorSellData = {{");
+    let _ = writeln!(out, "  version = {SELL_VERSION},");
+    let _ = writeln!(out, "  generated = {now},");
+    let _ = writeln!(out, "  count = {},", prices.len());
+    let _ = writeln!(out, "  chunks = {{");
+    let all: Vec<_> = prices.iter().collect();
+    for chunk in all.chunks(CHUNK) {
+        let _ = writeln!(out, "    function(t)");
+        for (id, price) in chunk {
+            let _ = writeln!(out, "      t[{id}] = {price}");
+        }
+        let _ = writeln!(out, "    end,");
+    }
+    let _ = writeln!(out, "  }},");
+    let _ = writeln!(out, "}}");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +299,7 @@ mod tests {
     fn page(ids: std::ops::RangeInclusive<u32>, more: bool) -> Page {
         Page {
             names: ids.clone().map(|i| (i, format!("Item {i}"))).collect(),
+            prices: Vec::new(),
             max_id: Some(*ids.end()),
             more,
         }
@@ -289,6 +381,7 @@ mod tests {
         let mut c = Catalog::new();
         let one = |id: u32, n: &str| Page {
             names: vec![(id, n.to_string())],
+            prices: Vec::new(),
             max_id: Some(id),
             more: false,
         };
@@ -297,6 +390,7 @@ mod tests {
             "classic",
             &Page {
                 names: vec![(1, "C1".into()), (2, "C2".into()), (3, "C3".into())],
+                prices: Vec::new(),
                 max_id: Some(3),
                 more: false,
             },
@@ -334,5 +428,71 @@ mod tests {
             search_path(42),
             "/data/wow/search/item?orderby=id&id=%5B42,%5D&_pageSize=1000&_page=1"
         );
+    }
+
+    #[test]
+    fn reads_sell_prices_and_skips_missing_ones() {
+        let v = json!({ "results": [
+            { "data": { "id": 14047, "name": "Runecloth", "sell_price": 400 } },
+            { "data": { "id": 2, "name": "Free", "sell_price": 0 } },
+            { "data": { "id": 3, "name": "No price" } },
+            { "data": { "id": 4, "name": "Odd", "sell_price": "12" } },
+        ]});
+        assert_eq!(parse_page(&v).prices, vec![(14047, 400), (2, 0)]);
+    }
+
+    #[test]
+    fn forever_prices_beat_classic_and_survive_the_cache() {
+        let mut c = Catalog::new();
+        let priced = |list: Vec<(u32, u32)>| Page {
+            names: Vec::new(),
+            prices: list,
+            max_id: Some(9),
+            more: false,
+        };
+        c.apply("forever", &priced(vec![(1, 25000), (3, 0)]), 0);
+        c.apply("classic", &priced(vec![(1, 100), (2, 7), (3, 50)]), 0);
+        let m = c.merged_prices(&["forever", "classic"]);
+        assert_eq!(
+            m.clone().into_iter().collect::<Vec<_>>(),
+            vec![(1, 25000), (2, 7), (3, 0)]
+        );
+        // Forever's 0 (no vendor buys it) beats Classic's price and leaves it out of the file.
+        let lua = sell_lua(&m, 1);
+        assert!(lua.contains("t[2] = 7\n") && !lua.contains("t[3]"));
+        assert!(lua.contains("  count = 2,\n"));
+        // A cache written before prices were kept still reads.
+        let old: Crawl =
+            serde_json::from_value(json!({ "names": {}, "next": 0, "done_at": null })).unwrap();
+        assert!(old.prices.is_empty());
+    }
+
+    #[test]
+    fn writes_the_vendor_sell_file_in_chunks() {
+        let mut prices = BTreeMap::new();
+        for i in 1..=(CHUNK as u32 + 1) {
+            prices.insert(i, i * 10);
+        }
+        let lua = sell_lua(&prices, 5);
+        assert!(lua.contains("\nlocal _, ns = ...\nns.VendorSellData = {\n"));
+        assert!(lua.contains("      t[3] = 30\n"));
+        assert_eq!(lua.matches("    function(t)\n").count(), 2);
+        assert!(lua.ends_with("\n  },\n}\n"));
+    }
+
+    #[test]
+    fn a_version_2_cache_keeps_its_names_and_crawls_again() {
+        let mut c = Catalog::new();
+        c.version = 2;
+        c.apply("forever", &page(1..=3, false), 10);
+        let c = c.upgraded();
+        assert_eq!(c.version, STATE_VERSION);
+        assert_eq!(c.crawls["forever"].names.len(), 3);
+        let mut c = c;
+        assert_eq!(c.next_page("forever", 11), Some(0));
+        let mut old = Catalog::new();
+        old.version = 1;
+        old.apply("forever", &page(1..=3, false), 10);
+        assert!(old.upgraded().crawls.is_empty());
     }
 }

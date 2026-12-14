@@ -206,8 +206,8 @@ impl Collect {
         }
         let catalog_path = self.cache.join("catalog.json.gz");
         let mut catalog = match read_gz_json::<bah_core::catalog::Catalog>(&catalog_path) {
-            Ok(Some(c)) if c.version == bah_core::catalog::STATE_VERSION => c,
-            Ok(_) => bah_core::catalog::Catalog::new(),
+            Ok(Some(c)) => c.upgraded(),
+            Ok(None) => bah_core::catalog::Catalog::new(),
             // A bad cache file only costs a fresh crawl.
             Err(e) => {
                 println!("item names: starting over ({e})");
@@ -266,6 +266,12 @@ impl Collect {
         fs::write(self.out.join("ItemNames.lua"), &item_names)
             .map_err(|e| format!("ItemNames.lua: {e}"))?;
         println!("item names={} bytes={}", all_names.len(), item_names.len());
+        // Vendor sell prices for vendor flipping (#491).
+        let sell = catalog.merged_prices(&NAME_NAMESPACES);
+        let sell_lua = bah_core::catalog::sell_lua(&sell, now);
+        fs::write(self.out.join("VendorSell.lua"), &sell_lua)
+            .map_err(|e| format!("VendorSell.lua: {e}"))?;
+        println!("vendor prices={} bytes={}", sell.len(), sell_lua.len());
         fs::write(self.out.join("index.html"), INDEX_HTML).map_err(|e| format!("index: {e}"))?;
         fs::write(self.out.join(".nojekyll"), "").map_err(|e| format!(".nojekyll: {e}"))?;
         println!(

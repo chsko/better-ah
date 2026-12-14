@@ -82,6 +82,7 @@ Game/MailCollector.lua
 Game/MailSender.lua
 UI/Loading.lua
 UI/Dropdown.lua
+UI/SellChart.lua
 UI/PostView.lua
 UI/SnipeView.lua
 UI/ResultsView.lua

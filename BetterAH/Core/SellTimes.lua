@@ -271,6 +271,61 @@ function SellTimes.hint(data, id, market, now, offset)
   return out
 end
 
+-- The Best time to sell chart (#503): how good each local hour of the day and each local weekday is to sell,
+-- with the same score as Best this week (1 in the best window, 100 / (100 + betterBy) elsewhere, 0 with no
+-- sales expected), averaged over the week's hours that fall on it. Arguments as for hint. Returns nil without
+-- a usable hint, else { hours = 24 and days = 7 bars (index 1 = 00:00 and Monday, local time) of { score,
+-- price (the usual lowest listing then, about: the best window's low over the hour's price split, nil without
+-- either), sales (percent against the best hours, nil without a split) }, best (the best window's local start
+-- hour), bestDay (1 = Monday, or nil), window, day }.
+function SellTimes.chart(data, id, market, now, offset)
+  local h = SellTimes.hint(data, id, market, now, offset)
+  if not h or h.none then return nil end
+  local entry = data.items[id]
+  local codes = SellTimes.codes(entry.hints)
+  local split = SellTimes.codes(entry.split)
+  local off = type(offset) == "function" and offset(now) or offset
+  off = tonumber(off) or 0
+  local function bars(n)
+    local out = {}
+    for i = 1, n do out[i] = { score = 0, n = 0, price = 0, pn = 0, sales = 0, sn = 0 } end
+    return out
+  end
+  local hours, days = bars(24), bars(7)
+  local low = type(entry.low) == "number" and entry.low > 0 and entry.low or nil
+  for w = 0, SellTimes.WEEK - 1 do
+    local _, _, betterBy = SellTimes.decode(codes[w + 1])
+    local score = betterBy and 100 / (100 + betterBy) or 0
+    local price, sales = SellTimes.decodeSplit(split and split[w + 1])
+    local lw = math.floor((w * 3600 + off) / 3600) % SellTimes.WEEK
+    for _, b in ipairs({ hours[lw % 24 + 1], days[math.floor(lw / 24) + 1] }) do
+      b.score, b.n = b.score + score, b.n + 1
+      if price and low then b.price, b.pn = b.price + low * 100 / price, b.pn + 1 end
+      if sales then b.sales, b.sn = b.sales + 100 * 100 / sales, b.sn + 1 end
+    end
+  end
+  local function finish(list)
+    for i, b in ipairs(list) do
+      list[i] = { score = b.n > 0 and b.score / b.n or 0,
+        price = b.pn > 0 and math.floor(b.price / b.pn + 0.5) or nil,
+        sales = b.sn > 0 and (math.floor(b.sales / b.sn + 0.5) - 100) or nil }
+    end
+    return list
+  end
+  hours, days = finish(hours), finish(days)
+  -- The gold hours start where the line's window does (its offset is the one at the window's start, across a
+  -- daylight saving change); the gold day is the tallest local day bar, ties to the earliest, so it always
+  -- matches the bars (the companion's sellDay is an Oslo day), and none when no day stands out there.
+  local best = tonumber(h.window:match("(%d%d):")) or math.floor((entry.best * 3600 + off) / 3600) % 24
+  local bestDay
+  if type(entry.sellDay) == "number" then
+    bestDay = 1
+    for d = 2, 7 do if days[d].score > days[bestDay].score then bestDay = d end end
+  end
+  return { hours = hours, days = days, best = best, bestDay = bestDay, window = h.window,
+    day = bestDay and SellTimes.FULL_DAYS[bestDay] or nil }
+end
+
 -- The hover text under the Post screen's line: what the hint is based on. money formats copper.
 function SellTimes.details(h, money)
   if h.none then

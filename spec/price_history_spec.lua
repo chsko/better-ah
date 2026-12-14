@@ -343,13 +343,44 @@ describe("PriceHistory (#333)", function()
       local title, lines = PriceHistory.detail(companion, PriceHistory.summary(companion), when)
       assert.equal("Last 30 days", title)
       assert.same({
-        "Lowest price now: 1g 20s 0c",
+        "Lowest price at last update: 1g 20s 0c",
         "Cheapest: 80s 0c (day 2)",
         "Dearest: 1g 20s 0c (day 3)",
         "Change: +20%",
         "Sold a day: about 10 (estimate)",
-        "Listed now: 8 (usually 6)",
+        "Listed at last update: 8 (usually 6)",
       }, lines)
+    end)
+
+    -- #525: the companion's latest point is up to an hour old; the auctions the page just loaded are now.
+    it("takes now from the live auctions when the page has them", function()
+      local live = { low = 13800, units = 30 }
+      local _, lines = PriceHistory.detail(companion, PriceHistory.summary(companion), when, live)
+      assert.equal("Lowest price now: 1g 38s 0c", lines[1])
+      assert.equal("Listed now: 30 (usually 6)", lines[#lines])
+      local _, none = PriceHistory.detail(companion, PriceHistory.summary(companion), when, { units = 0 })
+      assert.equal("Lowest price now: none listed", none[1])
+      assert.equal("Listed now: 0 (usually 6)", none[#none])
+      local _, bids = PriceHistory.detail(companion, PriceHistory.summary(companion), when, { units = 2 })
+      assert.equal("Lowest price now: no buyout", bids[1])
+    end)
+
+    it("adds the live lowest price under own scans' market value", function()
+      local scans = { source = "scans", range = 7, start = 1, slots = 7, generated = 0, points = {
+        { slot = 7, low = 500 } } }
+      local _, lines = PriceHistory.detail(scans, PriceHistory.summary(scans), when, { low = 450, units = 3 })
+      assert.same({ "Market value now: 5s 0c", "Lowest price now: 4s 50c", "Lowest: 5s 0c (day 7)",
+        "Highest: 5s 0c (day 7)", "Listed now: 3" }, lines)
+    end)
+
+    it("reads the lowest buyout and units listed from a look at an item's auctions", function()
+      assert.same({ low = 13800, units = 4 }, PriceHistory.live({
+        { buyoutAmount = 19800, quantity = 1 }, { bidAmount = 500, quantity = 1 },
+        { buyoutAmount = 13800, quantity = 2 } }))
+      assert.same({ low = 120, units = 25 }, PriceHistory.live({ commodity = true,
+        { unit = 120, count = 20 }, { unit = 150, count = 5 } }))
+      assert.same({ units = 0 }, PriceHistory.live({}))
+      assert.is_nil(PriceHistory.live(nil))
     end)
 
     it("words own scans as market values", function()

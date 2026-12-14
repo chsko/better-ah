@@ -2642,7 +2642,7 @@ describe("Window", function()
       assert.equal("Disenchant materials", checks[3].label:GetText())
       assert.equal("Min buyout", checks[6].label:GetText())
       assert.is_true(checks[8].points.TOPLEFT.y >= -308 + 24 + 6, "every part fits above the Mail group")
-      assert.equal("Best time to sell", checks[8].label:GetText())
+      assert.equal("Best times to buy and sell", checks[8].label:GetText())
       assert.equal("Show Better AH prices on item tooltips", checks[1].label:GetText())
       for _, b in ipairs(checks) do assert.is_true(b:GetChecked()) end
       checks[4]:Click()

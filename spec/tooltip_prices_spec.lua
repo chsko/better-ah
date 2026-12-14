@@ -129,41 +129,50 @@ describe("TooltipPrices, min buyout (#194)", function()
   end)
 end)
 
-describe("TooltipPrices, best time to sell (#221)", function()
-  local TooltipPrices = helper.load("BetterAH/Core/TooltipPrices.lua").TooltipPrices
-  local hint = { rating = 2, word = "Average", window = "Sun 20:00-23:00", compareLabel = "Sun vs now",
-    compare = "+40% price and sales", todo = "Post 8h now" }
+describe("TooltipPrices, best times to buy and sell (#470)", function()
+  local ns = helper.load("BetterAH/Core/SellTimes.lua")
+  helper.load("BetterAH/Core/TooltipPrices.lua", ns)
+  local TooltipPrices = ns.TooltipPrices
+  local sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", day = "Thursday",
+    compareLabel = "Thu vs now",
+    compare = "Price +9%, sales +34%", todo = "Wait until Thu 17:00", low = 798, today = "19:00-22:00" }
+  local buy = { window = "Tue 03:00-06:00", day = "Tuesday", compareLabel = "Tue vs now", low = 510 }
+  local current = { listed = true, lowest = 544, seen = 1000 - 240 }
 
-  it("adds how good now is, the best window and the advice (mockup A)", function()
-    local out = TooltipPrices.lines({ value = 10500, bags = 1, sellTime = hint }, TooltipPrices.options({}))
-    local r = out.rows
-    assert.same({ label = "Sell now", text = "Average", rating = 2 }, r[2])
-    assert.same({ label = "Best time", text = "Sun 20:00-23:00" }, r[3])
-    assert.same({ label = "Sun vs now", text = "+40% price and sales" }, r[4])
-    assert.same({ label = "Advice", text = "Post 8h now" }, r[5])
+  local function labels(rows)
+    local out = {}
+    for _, r in ipairs(rows) do out[#out + 1] = r.line or r.label end
+    return out
+  end
+
+  it("shows the full outlook under the prices, without Shift (mockup B)", function()
+    local out = TooltipPrices.lines({ value = 797, bags = 174, stackable = true, paid = { unit = 574, units = 174 },
+      current = current, now = 1000, sellTime = sell, buyTime = buy }, TooltipPrices.options({}))
+    assert.same({ "Market value", "Min buyout", "You paid, average", "Profit now", "Sell", "Best this week",
+      "Best day", "Thu vs now", "Buy", "Best this week", "Best day", "Tue vs now", "Profit at best times", "Advice" },
+      labels(out.rows))
+    assert.equal(TooltipPrices.afterCut(797) - 510, out.rows[13].money)
+    assert.equal("Wait until Thu 17:00", out.rows[14].text)
+    for _, row in ipairs(out.rows) do assert.truthy(row.line or row.label ~= "", "every row has a label (#374)") end
   end)
 
-  it("gives every row a label, so none is drawn over the one above (#374)", function()
-    local best = { rating = 0, word = "Best", window = "Sun 20:00-23:00", todo = "Post 2h now" }
-    local r = TooltipPrices.lines({ value = 10500, bags = 1, sellTime = best }, TooltipPrices.options({})).rows
-    assert.equal(4, #r, "no comparison in the best window")
-    for _, row in ipairs(r) do assert.truthy(row.label ~= "", "row " .. tostring(row.text)) end
-    assert.same({ label = "Advice", text = "Post 2h now" }, r[4])
+  it("totals profit at best times for the bags while Shift is held", function()
+    local out = TooltipPrices.lines({ value = 797, bags = 174, stackable = true, shift = true, now = 1000,
+      sellTime = sell, buyTime = buy }, TooltipPrices.options({}))
+    local profit
+    for _, r in ipairs(out.rows) do if r.label == "Profit at best times" then profit = r.money end end
+    assert.equal(TooltipPrices.round(TooltipPrices.afterCut(797 * 174) - 510 * 174), profit)
   end)
 
-  it("adds today's best hours above the week's when there are some (#263)", function()
-    local today = { rating = 2, word = "Average", window = "Sun 20:00-23:00", today = "19:00-22:00",
-      compareLabel = "Sun vs now", compare = "+40% price and sales", todo = "Post 8h now" }
-    local r = TooltipPrices.lines({ value = 10500, bags = 1, sellTime = today }, TooltipPrices.options({})).rows
-    assert.same({ label = "Best today", text = "19:00-22:00" }, r[3])
-    assert.same({ label = "Best this week", text = "Sun 20:00-23:00" }, r[4])
-    assert.same({ label = "Sun vs now", text = "+40% price and sales" }, r[5])
-    assert.same({ label = "Advice", text = "Post 8h now" }, r[6])
+  it("gives buy advice for an item not in the bags", function()
+    local out = TooltipPrices.lines({ value = 797, bags = 0, now = 1000, sellTime = sell, buyTime = buy },
+      TooltipPrices.options({}))
+    assert.equal("Buy Tue 03:00-06:00", out.rows[#out.rows].text)
   end)
 
   it("adds nothing with too little data or with the setting off", function()
     assert.equal(1, #TooltipPrices.lines({ value = 1, bags = 1, sellTime = { none = true } }).rows)
-    assert.equal(1, #TooltipPrices.lines({ value = 1, bags = 1, sellTime = hint },
+    assert.equal(1, #TooltipPrices.lines({ value = 1, bags = 1, sellTime = sell, buyTime = buy },
       TooltipPrices.options({ sellTime = false })).rows)
   end)
 end)

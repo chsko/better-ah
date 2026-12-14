@@ -73,6 +73,21 @@ describe("TooltipHook", function()
     assert.equal("Profit now | +75s 0c", lines[#lines], "the 3g auction is the player's own: matched, not undercut")
   end)
 
+  it("adds when the item is cheapest to buy from the companion's data, with buy advice when not in the bags (#470)",
+    function()
+    helper.load("BetterAH/Core/SellTimes.lua", ns)
+    env.count = 0
+    ns.tooltipSettings = { disenchant = false, materials = false }
+    ns.prices:importPrices("/Normal/Horde", env.now, { ["i:4251"] = { value = 42000 } })
+    ns.SellTimesData = { version = 1, generated = env.now, market = "/Normal/Horde", days = 26,
+      items = { [4251] = { buy = 27, buyDay = 2, buyLow = 30000 } } }
+    ns.TooltipHook.new(env, ns):onItem(tip)
+    local text = table.concat(lines, "\n")
+    assert.matches("\nBuy\n", text)
+    assert.matches("Best day | Tuesday", text, 1, true)
+    assert.matches("Advice | Buy Tue 03:00%-06:00", text)
+  end)
+
   it("lists the disenchant materials with the shared Arcane Salvager setting, and without a price (#301)", function()
     ns.disenchant = { salvager = false }
     ns.TooltipHook.new(env, ns):onItem(tip)

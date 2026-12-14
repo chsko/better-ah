@@ -55,5 +55,81 @@ function Outlook.profitNow(current, value, now, cost, units, own)
   return Outlook.afterCut(each * units) - math.floor(cost * units + 0.5), est
 end
 
+-- "Price -6%": a buy window's usual price against the cheapest listing now, as SellTimes words a change.
+local function priceChange(thenPrice, nowPrice)
+  local pct = math.floor(thenPrice * 100 / nowPrice + 0.5)
+  if pct == 100 then return "Price same" end
+  if ns.SellTimes then return "Price " .. ns.SellTimes.change(math.max(1, pct)) end
+  return string.format("Price %+d%%", pct - 100)
+end
+
+-- The timing rows every screen shows (spec #467, mockup https://claude.ai/artifact/Wb2A9opwtoXRjuMFGaMPQL),
+-- in this order: a "Sell" heading with Best this week, Best day and "<Thu> vs now"; a "Buy" heading with the
+-- same for buying; Profit at best times; Advice. a = {
+--   sell     SellTimes.hint(...) (nil or { none = true } leaves the sell rows out)
+--   buy      SellTimes.buy(...) or nil (leaves the buy rows out)
+--   current  PriceDB:current for the buy side's "vs now" (only a scan under FRESH seconds old counts), or nil
+--   now      the time
+--   units    how many the money rows price (1, or the bag count while Shift is held)
+--   held     true when the player has the item: the advice is when to sell (when to buy without sell data),
+--            else when to buy, and Profit at best times goes first }
+-- Returns rows: { line, heading = true } headings, { label, text } rows and { label, money, sign = true } for
+-- Profit at best times (copper for units, rounded as the caller likes).
+function Outlook.timingRows(a)
+  local rows = {}
+  local st = a.sell
+  if st and st.none then st = nil end
+  local buy = a.buy
+  local units = math.max(1, math.floor(tonumber(a.units) or 1))
+  local c = type(a.current) == "table" and a.current or nil
+  local lowest = c and c.listed and positive(c.lowest)
+  local fresh = lowest and tonumber(c.seen) and tonumber(a.now) and a.now - c.seen < Outlook.FRESH and lowest or nil
+  -- Buy at the buy window's usual lowest price, sell 1c under the sell window's, after the cut.
+  local profit
+  if st and st.low and buy and buy.low then
+    local sellEach = math.max(1, math.floor(st.low) - 1)
+    profit = { label = "Profit at best times", sign = true,
+      money = Outlook.afterCut(sellEach * units) - math.floor(buy.low * units + 0.5) }
+  end
+  -- Not held: what buying and reselling makes comes first (mockup C).
+  if profit and not a.held then rows[#rows + 1] = profit end
+  if st then
+    rows[#rows + 1] = { line = "Sell", heading = true }
+    rows[#rows + 1] = { label = "Best this week", text = st.window }
+    if st.day then rows[#rows + 1] = { label = "Best day", text = st.day } end
+    if st.compare then
+      rows[#rows + 1] = { label = st.compareLabel, text = st.compare }
+    elseif st.rating == 0 then
+      rows[#rows + 1] = { label = "Now", text = "In the best hours" }
+    end
+  end
+  local buyNow
+  if buy then
+    rows[#rows + 1] = { line = "Buy", heading = true }
+    rows[#rows + 1] = { label = "Best this week", text = buy.window }
+    if buy.day then rows[#rows + 1] = { label = "Best day", text = buy.day } end
+    if buy.inWindow then
+      rows[#rows + 1] = { label = "Now", text = "In the cheapest hours" }
+    elseif fresh and buy.low then
+      rows[#rows + 1] = { label = buy.compareLabel, text = priceChange(buy.low, fresh) }
+    end
+    -- Buy now when the cheapest listing is already at the usual price of the best hours, or in those hours
+    -- unless a fresh listing says now is dearer than usual; otherwise wait for them.
+    if fresh and buy.low then
+      buyNow = fresh <= buy.low or (buy.inWindow and fresh <= buy.low * 1.03)
+    else
+      buyNow = buy.inWindow
+    end
+  end
+  if profit and a.held then rows[#rows + 1] = profit end
+  if a.held and st and st.todo then
+    rows[#rows + 1] = { label = "Advice", text = st.todo }
+  elseif buy and not (a.held and st) then
+    local wait = buy.inWindow and "Wait for a cheaper listing" or ("Buy " .. buy.window)
+    rows[#rows + 1] = { label = "Advice", text = buyNow and "Buy now" or wait }
+  end
+  return rows
+end
+
 ns.Outlook = Outlook
 return Outlook

@@ -22,6 +22,8 @@ end
 TooltipHook.DIM = "|cff9d9d9d"
 TooltipHook.GAIN = { 0.24, 0.88, 0.29 }
 TooltipHook.LOSS = { 1, 0.35, 0.29 }
+-- The Sell and Buy headings of the outlook rows (#470), in the gold of the mockup.
+TooltipHook.HEADING_COLOR = { 1, 0.82, 0 }
 -- Sell time ratings (#221): best and good green, average yellow, slow orange, as in the mockup.
 TooltipHook.RATING = { [0] = { 0.24, 0.88, 0.29 }, { 0.24, 0.88, 0.29 }, { 1, 0.82, 0 }, { 1, 0.54, 0.23 } }
 -- C_Item.GetItemInfo's bindType: 1 binds on pickup, 4 is a quest item. Neither can be on the auction house.
@@ -104,7 +106,15 @@ function TooltipHook:gather(link, opts, main)
   if (opts.lowest or opts.paid) and key and prices and prices.current then
     item.current = prices:current(key, "i:" .. id)
   end
-  if opts.sellTime and key then item.sellTime = TooltipHook.sellTime(env, addon, id, key, now) end
+  if opts.sellTime and key then
+    item.sellTime = TooltipHook.sellTime(env, addon, id, key, now)
+    item.buyTime = ns.SellTimes and ns.SellTimes.buy(addon.SellTimesData or ns.SellTimesData, id, key, now,
+      function(t) return TooltipHook.localOffset(env, t) end)
+  end
+  -- The cheapest listing also tells the buy side how now compares (#470).
+  if opts.sellTime and not item.current and key and prices and prices.current then
+    item.current = prices:current(key, "i:" .. id)
+  end
   if opts.sales and addon.ledger and addon.ledger.soldAndPosted then
     local sold, posted = addon.ledger:soldAndPosted(id, link, now - TooltipHook.SALES_DAYS * 86400)
     item.sales = { sold = sold, posted = posted }
@@ -143,7 +153,7 @@ function TooltipHook:draw(tooltip, out)
   if out.message then tooltip:AddLine(out.message, d[1], d[2], d[3], true) end
   for _, row in ipairs(out.rows) do
     if row.line then
-      local c = row.dim and d or l
+      local c = row.dim and d or (row.heading and TooltipHook.HEADING_COLOR) or l
       tooltip:AddLine(TooltipHook.indented(row, row.line), c[1], c[2], c[3])
     else
       self:drawRow(tooltip, row)

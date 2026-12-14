@@ -28,9 +28,9 @@ TooltipPrices.SETTINGS = {
     tip = "The cheapest buyout in your latest scan, and how old that scan is. With Shift held, for all in your bags." },
   { key = "sales", label = "Sold, past 7 days", sub = true,
     tip = "How many you sold, of how many you posted, on all your characters in the last 7 days (from the Ledger)." },
-  { key = "sellTime", label = "Best time to sell", sub = true,
-    tip = "How good now is for selling the item, and its best 3 hours of the week, on the tooltip and the Post "
-      .. "screen. Needs the companion app's data file (see docs/setup/companion.md)." },
+  { key = "sellTime", label = "Best times to buy and sell", sub = true,
+    tip = "The item's best 3 hours and day of the week to sell and to buy, how now compares, and the profit of "
+      .. "buying and selling then. Needs the companion app's data file (see docs/setup/companion.md)." },
 }
 
 function TooltipPrices.options(saved)
@@ -84,6 +84,7 @@ end
 --   own        the player's cheapest own buyout per unit while the auction house is open, or nil (#468)
 --   sales      { sold, posted } over the past 7 days from Ledger:soldAndPosted, or nil
 --   sellTime   SellTimes.hint(...) for the item, or nil
+--   buyTime    SellTimes.buy(...) for the item, or nil (#470)
 --   materials  { mats = { { name, chance, min, max } }, salvager = true when the Arcane Salvager is counted
 --              and adds to these } from Disenchant.yields, or nil when the item doesn't disenchant (#301)
 --   unsellable true for bound gear without a price: no "no price yet" message
@@ -93,8 +94,9 @@ end
 -- after the title, message a dim line under it when the item has no market value, each row
 -- { label, money (copper, rounded), sign = true for a profit (shown with + or -), est = true when Profit now
 -- fell back to market value (shown with "est.") } or
--- { label, text, dim = true for "nothing there", rating = 0-3 to colour a sell time, indent = true under
--- the line above } or { line, dim = true } (one text across the tooltip), and hint a dim line
+-- { label, text, dim = true for "nothing there", indent = true under
+-- the line above } or { line, dim = true, heading = true for the outlook's Sell and Buy } (one text across the
+-- tooltip), and hint a dim line
 -- at the end. note, message and hint may be nil.
 function TooltipPrices.lines(item, opts)
   opts = opts or TooltipPrices.options()
@@ -180,16 +182,14 @@ function TooltipPrices.lines(item, opts)
     end
     if opts.shift and bags > 1 then out.hint = "Hold Shift for all " .. bags .. " in your bags" end
   end
-  -- Best time to sell (#221, #263, #374): how good now is, today's and the week's best 3 hours, how the
-  -- week's best compares with now, and the advice. Every row has a label: a double line with an empty one
-  -- gets no height in the game and is drawn over the row above (#374).
-  local st = opts.sellTime and item.sellTime
-  if st and not st.none then
-    rows[#rows + 1] = { label = "Sell now", text = st.word, rating = st.rating }
-    if st.today then rows[#rows + 1] = { label = "Best today", text = st.today } end
-    rows[#rows + 1] = { label = st.today and "Best this week" or "Best time", text = st.window }
-    if st.compare then rows[#rows + 1] = { label = st.compareLabel, text = st.compare } end
-    if st.todo then rows[#rows + 1] = { label = "Advice", text = st.todo } end
+  -- Best times to buy and sell (#470, spec #467): the same rows as every screen, from Outlook. Every row has
+  -- a label: a double line with an empty one gets no height in the game and is drawn over the row above (#374).
+  if opts.sellTime and (item.sellTime or item.buyTime) then
+    for _, r in ipairs(ns.Outlook.timingRows({ sell = item.sellTime, buy = item.buyTime, current = item.current,
+      now = item.now, units = total and bags or 1, held = bags > 0 })) do
+      if r.money then r.money = TooltipPrices.round(r.money) end
+      rows[#rows + 1] = r
+    end
   end
   if not value and not item.unsellable then
     out.message = TooltipPrices.NO_PRICE

@@ -683,7 +683,8 @@ local function profitText(copper)
 end
 
 -- The Post screen's sell time text (#471) for an Outlook.postLine: the rating word coloured, the best window,
--- day and advice, then Profit now and at best times on a second line; grey with too little data.
+-- day and advice, then Profit now and if sold in the best hours on a second line (#506); grey with too
+-- little data.
 function PostView.sellTimeText(line)
   if not line then return nil end
   local parts = {}
@@ -696,9 +697,9 @@ function PostView.sellTimeText(line)
   if line.profitNow then
     profits[#profits + 1] = "Profit now " .. profitText(line.profitNow) .. " each" .. (line.est and " est." or "")
   end
-  if line.atBest then
-    profits[#profits + 1] = (line.profitNow and "at best times " or "Profit at best times ") .. profitText(line.atBest)
-      .. (line.profitNow and "" or " each")
+  if line.ifSold then
+    profits[#profits + 1] = (line.profitNow and "if sold " or "Profit if sold ") .. line.ifSoldAt .. " "
+      .. profitText(line.ifSold) .. " each"
   end
   if #profits > 0 then parts[#parts + 1] = table.concat(profits, " \194\183 ") end
   if #parts == 0 then return nil end
@@ -707,26 +708,31 @@ end
 
 PostView.SELL_TIME_HEIGHT = 80 -- the sell time text's most height: the sentence and profit line, wrapped
 
--- What Post feeds Outlook.postLine for row's item: its hint and buy window, cheapest listing, market value,
--- what the player paid for one (through Better AH) and their own cheapest auction.
+-- What Post feeds Outlook.postLine for row's item: its hint, cheapest listing, market value, what the player
+-- paid for one (through Better AH, else the snipe cost of the sniped mats the post sells, #506; applied to
+-- every unit, as the snipe target sum does) and their own cheapest auction.
 function PostView:outlookLine(row)
   local opts = ns.TooltipPrices and ns.TooltipPrices.options(self.addon.tooltipSettings) or {}
   local id = row and row.entry and row.entry.itemID
   if not (opts.show and id and ns.Outlook) then return nil, nil end
   local env, addon, key, now = self.env, self.addon, self.key or self:market(), self:now()
-  local hint, buy
+  local hint
   -- Follows the tooltip block's switches too, like the Settings check boxes it sits under.
-  if opts.sellTime and ns.TooltipHook then
-    hint, buy = ns.TooltipHook.timing(env, addon, id, key, now)
-  end
+  if opts.sellTime and ns.TooltipHook then hint = ns.TooltipHook.timing(env, addon, id, key, now) end
   local item, prices = "i:" .. id, addon.prices
   -- Averaged over the units Post holds, as the tooltip averages over the bags.
   local paid = opts.paid and addon.purchases and addon.purchases:paid(item, nil, math.max(1, row.have or 1))
+  local cost = paid and paid.unit
+  -- Else the snipe cost of the sniped mats this post sells (#506), as the snipe target sum shows it.
+  if opts.paid and not cost then
+    local o = self:outlook(row)
+    if o and o.units > 0 then cost = math.floor(o.paid / o.units + 0.5) end
+  end
   local own
   for _, a in ipairs(self:ownAuctions(row.entry) or {}) do
     if a.unit and (not own or a.unit < own) then own = a.unit end
   end
-  local line = ns.Outlook.postLine({ sell = hint, buy = buy, now = now, cost = paid and paid.unit, own = own,
+  local line = ns.Outlook.postLine({ sell = hint, now = now, cost = cost, own = own,
     current = key and prices and prices.current and prices:current(key, item) or nil,
     value = key and prices and prices:marketValue(key, item, now) or nil })
   return line, hint

@@ -3047,9 +3047,10 @@ describe("Window", function()
         "= Short of your target | |cffff9a2e-19c|r (rule)",
         "Hits your target at 18s 0c each." }, sum())
       -- The explanation scrolls in its own area above the posting profile, so it never runs into the fields,
-      -- and reaches down to the sell time line's text (none here: no sales data).
+      -- and reaches down to the sell time line's text: here only Profit now on what the snipes cost (#506).
       assert.is_true(pv.detailFrame:IsShown())
-      assert.equal(14, pv.detailFrame.points.BOTTOMLEFT.y)
+      assert.matches("^Profit now |c%x+%+", pv.sellTimeLine.text:GetText())
+      assert.equal(44, pv.detailFrame.points.BOTTOMLEFT.y)
       assert.equal("", w.detailBody:GetText())
       pv.detailFrame:SetHeight(60)
       pv:scrollDetail(1000)

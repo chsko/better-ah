@@ -416,16 +416,17 @@ describe("Sell time in game (#221)", function()
 
   it("colours the Post line's rating word and profit, and greys out too little data (#471)", function()
     local PostView = ns.PostView
-    assert.equal("|cffffd100Average now.|r Best Sun 20:00-23:00 (Sunday), post 8h now.",
+    assert.equal("|cffffd100Average now.|r Best this week: Sun 20:00-23:00. A 8h auction posted now is still up then.",
       PostView.sellTimeText({ rating = 2, lead = "Average now.",
-        rest = " Best Sun 20:00-23:00 (Sunday), post 8h now." }))
-    assert.equal("|cff3ce04aGood now.|r Best Thu 17:00-20:00.\n"
-      .. "Profit now |cffff5a4a-59c|r each \194\183 at best times |cff3ce04a+2s 10c|r",
-      PostView.sellTimeText({ rating = 1, lead = "Good now.", rest = " Best Thu 17:00-20:00.",
-        profitNow = -59, est = false, atBest = 210 }))
+        rest = " Best this week: Sun 20:00-23:00. A 8h auction posted now is still up then." }))
+    assert.equal("|cff3ce04aGood now:|r these are today's best hours.\n"
+      .. "Profit now |cff3ce04a+3s 21c|r each \194\183 if sold Tue 21:00 |cff3ce04a+4s 40c|r each",
+      PostView.sellTimeText({ rating = 1, lead = "Good now:", rest = " these are today's best hours.",
+        profitNow = 321, est = false, ifSold = 440, ifSoldAt = "Tue 21:00" }), "#506")
     assert.equal("|cff9d9d9dNot enough sales yet for a sell time.|r\nProfit now |cff3ce04a+12c|r each est.",
       PostView.sellTimeText({ none = true, profitNow = 12, est = true }))
-    assert.equal("Profit at best times |cff3ce04a+0c|r each", PostView.sellTimeText({ atBest = 0 }))
+    assert.equal("Profit if sold Thu 17:00 |cffff5a4a-5c|r each",
+      PostView.sellTimeText({ ifSold = -5, ifSoldAt = "Thu 17:00" }))
     assert.is_nil(PostView.sellTimeText(nil), "no data file and no cost: no line")
   end)
 
@@ -451,7 +452,15 @@ describe("Sell time in game (#221)", function()
     assert.equal("Average now.", line.lead)
     assert.equal(ns.Outlook.afterCut(640) - 500, line.profitNow, "matches the player's own cheaper auction")
     assert.is_false(line.est)
+    assert.equal(ns.Outlook.afterCut(699) - 500, line.ifSold, "if sold in the best hours, on what was paid")
     assert.is_nil(v:outlookLine({ entry = {} }), "no item: no line")
+    -- Nothing bought through Better AH: the snipe cost of the sniped mats the post sells (#506).
+    addon.purchases.paid = function() return nil end
+    v.outlook = function() return { units = 18, paid = 18 * 1635 } end
+    line = v:outlookLine({ entry = { itemID = 16204 }, have = 18 })
+    assert.equal(ns.Outlook.afterCut(640) - 1635, line.profitNow)
+    v.outlook = function() return nil end
+    assert.is_nil(v:outlookLine({ entry = { itemID = 16204 }, have = 18 }).profitNow, "no cost: no profit")
   end)
 
   it("reads the local offset from the client's date(), or uses UTC without it", function()

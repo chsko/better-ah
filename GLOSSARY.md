@@ -30,7 +30,12 @@ _Avoid_: Profit if sold, profit (on its own), expected profit
 
 **Profit at best times**:
 What buying an item in its cheapest 3 hours of the week and selling it 1 copper under the usual cheapest listing in its best 3 hours to sell makes, after the 5% cut (#467). Uses the companion's usual lowest prices in those hours.
+Shown on the tooltip, Investments and Crafting; not on Post, where the stack is already bought (#506).
 _Avoid_: expected profit, flip profit
+
+**If sold** (Post):
+What one of your units makes if it sells 1 copper under the usual cheapest listing in its best 3 hours, after the
+5% cut, less what you paid (a purchase through Better AH, or the snipe cost) (#506).
 
 **Outlook**:
 One item's profit and timing, worked out once for every screen: Profit now, its best sell and buy windows and days, how now compares, and the profit of buying and selling at those times (#467).

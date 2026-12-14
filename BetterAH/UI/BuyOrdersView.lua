@@ -803,6 +803,9 @@ function BuyOrdersView:freshPlan(o, listings)
   local cash = api and api:money() or 0
   local capLeft = self.engine and self.engine:capLeft()
   if capLeft then cash = math.min(cash, keep + capLeft) end
+  -- One buy at most Max per buy (#511): the rest of the order comes in later buys.
+  local maxBuy = self:settings().maxBuy or 0
+  if maxBuy > 0 then cash = math.min(cash, keep + maxBuy) end
   return ns.BuyOrders.plan(o, listings, cash, keep)
 end
 

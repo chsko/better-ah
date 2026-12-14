@@ -21,11 +21,15 @@ SnipeView.WATCH = "de:watch" -- the rule key of the watch rounds over unticked t
 
 -- The sniping settings, saved in BetterAHDB.disenchant.snipe: spend cap and gold to keep (copper, 0 for
 -- none) and the sound on a find. One set for every kind of snipe (#462).
+SnipeView.MAX_BUY = 100000 -- 10g
+
 function SnipeView.settings(addon)
   addon.disenchant = addon.disenchant or {}
   local s = addon.disenchant.snipe or {}
   addon.disenchant.snipe = s
   s.cap, s.keep = tonumber(s.cap) or 0, tonumber(s.keep) or 0
+  -- The most one buy may cost (#511): 10g unless changed; 0 for no limit.
+  s.maxBuy = tonumber(s.maxBuy) or SnipeView.MAX_BUY
   if s.sound == nil then s.sound = true end
   return s
 end

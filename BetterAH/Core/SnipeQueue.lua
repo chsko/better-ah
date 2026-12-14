@@ -205,9 +205,11 @@ end
 -- Whether a buy at price keeps the session's limits: at least keep copper left on the character (money nil:
 -- not known, so not checked) and, with a cap (0: none), no more than cap spent this session counting it.
 -- Returns true, or false and why. A missing price is refused.
-function SnipeQueue.canBuy(price, money, keep, cap, spent)
+function SnipeQueue.canBuy(price, money, keep, cap, spent, maxBuy)
   price = num(price)
   if not price or price < 0 then return false, "no price" end
+  maxBuy = num(maxBuy) or 0
+  if maxBuy > 0 and price > maxBuy then return false, "over your max per buy" end
   keep, cap, spent = num(keep) or 0, num(cap) or 0, num(spent) or 0
   if cap > 0 and spent + price > cap then return false, "over your spend cap for this session" end
   money = num(money)

@@ -67,7 +67,7 @@ end
 
 function View.new(window, addon)
   return setmetatable({ window = window, env = window.env, addon = addon, offset = 0, candidates = {},
-    looked = {}, qty = {}, dropped = {}, passed = {}, capped = {}, sweeps = {} }, View)
+    looked = {}, qty = {}, dropped = {}, passed = {}, capped = {}, sweeps = {}, tested = {} }, View)
 end
 
 function View:flip()
@@ -438,10 +438,30 @@ function View:quantityOf(id, pays)
   return math.max(1, math.min(pays, n))
 end
 
--- The units of a read stackable one buy may take: those that pay, within Max per buy (#511).
-function View:limitOf(look)
+-- Test buy (#519): until a merchant has paid for an item, one unit (or one auction) of it is bought, so a
+-- wrong vendor price costs one unit and not a stack.
+function View:testing(id)
+  local _, status = self:valueOf(id)
+  return status ~= "proven"
+end
+
+-- A test unit is still waiting to be sold (or a test buy got no answer and may have gone through): nothing
+-- more of the item until a merchant has paid for it.
+function View:waitingTest(id)
+  return self:testing(id) and (self:flip():held(id) > 0 or self.tested[id] == true)
+end
+
+-- An item a merchant paid less for: not bought at all.
+function View:skipped(id)
+  local _, status = self:valueOf(id)
+  return status == "skipped"
+end
+
+-- The units of a read stackable one buy may take: those that pay, within Max per buy (#511), 1 while testing.
+function View:limitOf(look, id)
   local maxBuy = ns.SnipeView and ns.SnipeView.settings(self.addon).maxBuy or 0
   local n = look.pays
+  if id and self:testing(id) then n = math.min(n, 1) end
   if maxBuy > 0 then
     while n > 0 and (ns.VendorFlip.costOf(look.listings, n) or 0) > maxBuy do n = n - 1 end
   end
@@ -457,11 +477,12 @@ function View:engineFinds()
   local minPct = flip:minPct()
   for k, c in pairs(self.candidates) do
     local look = self.looked[k]
-    if not self.dropped[k] then
+    if not self.dropped[k] and not self:skipped(c.id) and not self:waitingTest(c.id) then
+      local testing = self:testing(c.id)
       if look and look.commodity then
         -- Units that pay at today's min % (the min may have been raised since the read).
         look.pays = ns.VendorFlip.unitsThatPay(look.listings, c.vendor, minPct)
-        look.limit = self:limitOf(look)
+        look.limit = self:limitOf(look, c.id)
         if look.limit > 0 then
           local n = self:quantityOf(c.id, look.limit)
           local cost = ns.VendorFlip.costOf(look.listings, n)
@@ -474,11 +495,19 @@ function View:engineFinds()
           end
         end
       elseif look then
-        for _, a in ipairs(look.auctions) do
+        local auctions = look.auctions
+        if testing then
+          -- The test buy takes the cheapest auction.
+          auctions = {}
+          for i, a in ipairs(look.auctions) do auctions[i] = a end
+          table.sort(auctions, function(x, y) return x.unit < y.unit end)
+        end
+        for _, a in ipairs(auctions) do
           if a.unit < c.vendor and (c.vendor - a.unit) * 100 >= minPct * a.unit then
             out[#out + 1] = { id = "vendor:a:" .. a.auctionID, name = c.name, price = a.unit, at = c.at, ref = c,
               auction = a, itemKey = look.itemKey or c.itemKey, link = a.link,
               profit = ns.SnipeQueue.profitOf({ kind = "vendor", vendor = c.vendor, price = a.unit }) }
+            if testing then break end
           end
         end
       else
@@ -577,8 +606,16 @@ function View:enginePass(find)
   self:say(string.format("Passed %s.", find.name))
 end
 
--- The card: buyout, vendor pays, profit %; a stackable adds the quantity box (qty).
+-- The card: buyout, vendor pays, profit %; a stackable adds the quantity box (qty). A test buy says so (#519).
 function View:engineCard(find)
+  local card = self:cardOf(find)
+  if card and card.what == "new" then
+    card.lines[#card.lines + 1] = color(View.COLORS.hint, "Test buy: just 1 until a merchant pays for it.")
+  end
+  return card
+end
+
+function View:cardOf(find)
   local c, col = find.ref, View.COLORS
   local _, status = self:valueOf(c.id)
   local what = status == "proven" and "proven" or "new"
@@ -651,6 +688,7 @@ function View:buyItem(find, how)
       self:dropAuction(k, find.auction.auctionID)
     elseif kind == "unknown" then
       self:say("No answer from the auction house. It may have gone through: check your mail.")
+      if self:testing(find.ref.id) then self.tested[find.ref.id] = true end
       self:dropAuction(k, find.auction.auctionID)
     elseif kind == "unsent" then
       if engine then engine:note("Not sent: " .. tostring(why) .. ".") end
@@ -733,13 +771,14 @@ function View:buyCommodity(find)
         self:booked(c, n, token.total or total)
       elseif reason == "no answer from the auction house" then
         self:say("No answer from the auction house. It may have gone through: check your mail.")
+        if self:testing(c.id) then self.tested[c.id] = true end
       else
         if self.engine then self.engine:missed() end
         self:say("Not bought: " .. tostring(reason) .. ".")
       end
       -- Read again before the next buy of this item: what is left changed.
       self.looked[k] = nil
-      if self.running and self.run == run then self:freshen(c) end
+      if self.running and self.run == run and not self:waitingTest(c.id) then self:freshen(c) end
       self:refreshEngine()
     end, 0)
   end, "Vendor flip")

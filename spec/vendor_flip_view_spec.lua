@@ -17,6 +17,11 @@ describe("VendorFlipView (#493)", function()
     }
     local data = { version = 1, chunks = { function(t) t[14047] = 400; t[10] = 10200; t[11] = 22 end } }
     local addon = { vendorFlip = VendorFlip.new(store or { on = true, v = 2, minPct = 20 }, data) }
+    -- Proven: a merchant paid for these, so no test buy (#519) limits the specs below unless they say so.
+    if not store then
+      addon.vendorFlip:record(14047, 400)
+      addon.vendorFlip:record(10, 10200)
+    end
     local v = View.new({ env = env, model = {} }, addon)
     v.running, v.run = true, {}
     return v
@@ -184,5 +189,46 @@ describe("VendorFlipView (#493)", function()
     assert.same({ 11, 2300 }, { f.n, f.price })
     assert.equal(11, v:engineCard(f).qty.max)
     ns.SnipeView = old
+  end)
+
+  it("test-buys 1 of an item no merchant has paid for yet, then waits for its sale (#519)", function()
+    local v = view({ on = true, v = 2, minPct = 20 })
+    v:swept(1, { rows[1], rows[2] }, 1)
+    v:read("14047:0:0", v.candidates["14047:0:0"], { { unit = 200, count = 10, ownCount = 0 } })
+    local k = "10:40:0"
+    v:read(k, v.candidates[k], { { unit = 4500, count = 1, ownCount = 0, auctionID = 7 },
+      { unit = 4600, count = 1, ownCount = 0, auctionID = 8 } })
+    local finds = v:engineFinds()
+    local byKind = {}
+    for _, f in ipairs(finds) do
+      local kind = f.n and "stack" or "single"
+      byKind[kind] = (byKind[kind] or 0) + 1
+    end
+    assert.same({ stack = 1, single = 1 }, byKind, "one auction of the single item")
+    local stack
+    for _, f in ipairs(finds) do if f.n then stack = f end end
+    assert.equal(1, stack.n, "one unit of the stackable")
+    assert.matches("Test buy", v:engineCard(stack).lines[#v:engineCard(stack).lines])
+    v:flip():bought(14047, 1, 200)
+    for _, f in ipairs(v:engineFinds()) do assert.is_nil(f.n, "nothing more while the test unit waits") end
+    v:flip():sold(14047, 1, 400, true)
+    local after
+    for _, f in ipairs(v:engineFinds()) do if f.n then after = f end end
+    assert.equal(10, after.n, "proven once a merchant paid")
+  end)
+
+  it("buys no more after a test buy got no answer, and none of a skipped item (#519)", function()
+    local v = view({ on = true, v = 2, minPct = 20 })
+    v:swept(1, { rows[2] }, 1)
+    local k = "10:40:0"
+    v:read(k, v.candidates[k], { { unit = 4600, count = 1, ownCount = 0, auctionID = 8 },
+      { unit = 4500, count = 1, ownCount = 0, auctionID = 7 } })
+    local finds = v:engineFinds()
+    assert.same({ 1, "vendor:a:7" }, { #finds, finds[1].id }, "the cheapest auction is the test")
+    v.tested[10] = true
+    assert.equal(0, #v:engineFinds())
+    v.tested[10] = nil
+    v:flip():record(10, 100) -- a merchant paid 1s, not 1g 2s
+    assert.equal(0, #v:engineFinds(), "skipped")
   end)
 end)

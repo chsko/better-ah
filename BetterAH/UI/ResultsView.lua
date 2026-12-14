@@ -11,8 +11,8 @@ ResultsView.__index = ResultsView
 ResultsView.PERIODS = { { "today", "Today" }, { "7d", "7 days" }, { "30d", "30 days" }, { "all", "All time" } }
 -- Laid out to fit beside the scroll bar (518 px), as Targets.
 ResultsView.COLUMNS = {
-  { "Target", 4, 100, "LEFT" }, { "Greens", 106, 40 }, { "Spent", 148, 60 }, { "Earned", 210, 60 },
-  { "Not sold", 272, 60 }, { "Used", 334, 56 }, { "Waiting", 392, 44 }, { "Profit", 438, 76 },
+  { "Target", 4, 100, "LEFT" }, { "Greens", 106, 40 }, { "Spent", 148, 60 }, { "Sales", 210, 60 },
+  { "Not sold", 272, 60 }, { "Used", 334, 56 }, { "Waiting", 392, 44 }, { "Earned", 438, 76 },
 }
 ResultsView.MAT_ROWS = 8
 ResultsView.UP, ResultsView.DOWN = { 0.31, 0.82, 0.42 }, { 1, 0.35, 0.31 }
@@ -43,7 +43,8 @@ function ResultsView.rowName(row)
   return row.name .. " " .. ns.DisenchantView.range(row.min, max)
 end
 
--- The cells of one list row, as text: name, greens, spent, earned, not sold, used, waiting, profit.
+-- The cells of one list row, as text: name, greens, spent, Sales (row.earned), not sold, used, waiting,
+-- Earned (row.profit, #474).
 function ResultsView.cells(row)
   return { ResultsView.rowName(row), tostring(row.greens), money(row.spent), money(row.earned),
     money(row.unsold), money(row.used), tostring(row.waiting.n), ResultsView.signed(row.profit) }
@@ -70,15 +71,17 @@ function ResultsView:build(p, width)
   p:SetScript("OnHide", function() self:closeMenu() end)
   local tips = {
     [2] = { "Greens", "Greens bought in the period, disenchanted or not." },
-    [4] = { "Earned", "What the mats from these greens sold for, after the 5% cut. A sale counts once its gold "
+    [4] = { "Sales", "What the mats from these greens sold for, after the 5% cut. A sale counts once its gold "
       .. "is taken from the mail. Essences count whether you sold them lesser or greater." },
     [5] = { "Not sold", "Mats from these greens you still hold, at market value after the cut." },
     [6] = { "Used", "Mats from these greens your characters no longer own and didn't sell (used for "
       .. "enchanting or crafting), oldest first, valued like Not sold. Mats in the mail, sold mats whose gold "
       .. "you haven't taken yet, and characters you haven't logged in to lately can count here for a while." },
     [7] = { "Waiting", "Greens not disenchanted yet. Their price is in Spent; their expected worth is not in "
-      .. "Profit." },
-    [8] = { "Profit", "Earned + Not sold + Used - Spent." },
+      .. "Earned." },
+    -- Past results are "Earned" (#474), so they never read as a forecast like Profit now.
+    [8] = { "Earned", "Sales + Not sold + Used - Spent: what these greens made so far, counting mats "
+      .. "you still hold or used at market value." },
   }
   for c, tip in pairs(tips) do
     local cell = self.rows.header[c]
@@ -113,7 +116,7 @@ function ResultsView:buildDetail()
   end
   self.sub = text(box, "GameFontDisableSmall", 0, 0, W)
   self.facts = {}
-  local labels = { "Bought", "Disenchanted", "Waiting", "Profit" }
+  local labels = { "Bought", "Disenchanted", "Waiting", "Earned" }
   for i, l in ipairs(labels) do
     local y = -18 - (i - 1) * 15
     text(box, "GameFontNormalSmall", 0, y, 90):SetText(l)
@@ -121,7 +124,7 @@ function ResultsView:buildDetail()
   end
   local top = -88
   local cols = { { "Mat", 0, 108, "LEFT" }, { "Got", 110, 28 }, { "Sold", 140, 28 }, { "Used", 170, 28 },
-    { "Held", 200, 28 }, { "Earned", 230, W - 230 } }
+    { "Held", 200, 28 }, { "Sales", 230, W - 230 } }
   for _, c in ipairs(cols) do
     text(box, "GameFontNormalSmall", c[2], top, c[3], c[4] or "RIGHT"):SetText(c[1])
   end

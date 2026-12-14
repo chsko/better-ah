@@ -395,6 +395,7 @@ function PostView:layoutPanes(listWidth, detailWidth)
     self.detailChild:SetWidth(width)
     self.detailText:SetWidth(width)
     if self.sumBox then self.sumBox:SetWidth(width) end
+    if self.sellChart then self.sellChart:setWidth(width) end
     if self.detailFrame:IsShown() then self:scrollDetail(self.detailScroll) end
   end
 end
@@ -425,6 +426,7 @@ function PostView:buildDetail()
   text:SetJustifyH("LEFT")
   text:SetSpacing(3)
   self:buildSum(child, text, width)
+  if ns.SellChart then self.sellChart = ns.SellChart.new(env, child, width) end
   local bar = env.CreateFrame("EventFrame", nil, layer, "MinimalScrollBar")
   bar:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, 0)
   bar:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 6, 0)
@@ -532,6 +534,7 @@ function PostView:setDetail(text, item, sum)
   if text == nil then
     self.sumHeight = 0
     self:renderSum(nil)
+    if self.sellChart then self.sellChart:render(nil) end
     self.detailFrame:Hide()
     self.detailBar:Hide()
     self.detailItem = nil
@@ -540,10 +543,32 @@ function PostView:setDetail(text, item, sum)
   self.window.detailBody:SetText("")
   self.detailText:SetText(text)
   self.sumHeight = self:renderSum(sum)
+  -- The Best time to sell chart (#503) under the text and the sum, scrolling with them.
+  if self.sellChart then
+    local chart, days = self:chartFor(item)
+    local frame = self.sellChart:frame()
+    frame:ClearAllPoints()
+    frame:SetPoint("TOPLEFT", self.detailText, "BOTTOMLEFT", 0, -(self.sumHeight + 12))
+    local height = self.sellChart:render(chart, days)
+    if height > 0 then self.sumHeight = self.sumHeight + 12 + height end
+  end
   self.detailFrame:Show()
   local top = item ~= self.detailItem
   self.detailItem = item
   self:scrollDetail(top and 0 or self.detailScroll)
+end
+
+-- The Best time to sell chart's data for item ("i:<id>", SellTimes.chart) and the data file's days, or nil
+-- when the "Best times to buy and sell" setting is off or the companion's data has too little on the item.
+function PostView:chartFor(item)
+  local opts = ns.TooltipPrices and ns.TooltipPrices.options(self.addon.tooltipSettings) or {}
+  local id = type(item) == "string" and tonumber(item:match("^i:(%d+)$"))
+  if not (opts.show and opts.sellTime and id and ns.SellTimes and ns.TooltipHook) then return nil end
+  local data = self.addon.SellTimesData or ns.SellTimesData
+  local env = self.env
+  local chart = ns.SellTimes.chart(data, id, self.key or self:market(), self:now(),
+    function(t) return ns.TooltipHook.localOffset(env, t) end)
+  return chart, chart and data.days
 end
 
 -- Posting profile and floor price fields, under the detail text.

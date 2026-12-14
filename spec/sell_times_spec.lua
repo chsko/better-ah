@@ -24,6 +24,67 @@ describe("SellTimes (#221)", function()
   end
   local WED_10 = MONDAY + 2 * 86400 + 10 * H -- weekday-hour 58
 
+  describe("chart (#503)", function()
+    -- Best window Sunday 19:00 UTC; the best hour's split is 100/100, every other hour's says the best window
+    -- sells at 125% of its price and 150% of its sales.
+    local function chartData(extra)
+      local d = data(hints(163, code(0, 1, 0)))
+      d.items[16204].split = { 163, 125 * 10000 + 150, 1, 100 * 10000 + 100, 4, 125 * 10000 + 150 }
+      d.items[16204].sellDay = 7
+      for k, v in pairs(extra or {}) do d.items[16204][k] = v end
+      return d
+    end
+
+    it("scores every local hour and weekday like Best this week, with the best hours and day", function()
+      local c = SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, 3600)
+      assert.equal(20, c.best, "Sunday 19:00 UTC is 20:00 local")
+      assert.equal(7, c.bestDay)
+      assert.equal("Sun 20:00-23:00", c.window)
+      assert.equal("Sunday", c.day)
+      local other = 100 / 150
+      assert.near((6 * other + 1) / 7, c.hours[21].score, 1e-9, "20:00 local: six weekdays at betterBy 50")
+      assert.near(other, c.hours[5].score, 1e-9)
+      assert.near((23 * other + 1) / 24, c.days[7].score, 1e-9)
+      assert.near(other, c.days[3].score, 1e-9)
+    end)
+
+    it("golds the tallest local day, so it matches the bars far from Oslo time, and the line's hours", function()
+      local c = SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, -10 * 3600)
+      assert.equal("Sun 09:00-12:00", c.window)
+      assert.equal(9, c.best)
+      assert.equal(7, c.bestDay)
+      assert.equal("Sunday", c.day)
+      for d = 1, 6 do assert.is_true(c.days[d].score <= c.days[7].score) end
+    end)
+
+    it("estimates each bar's usual lowest listing and sales against the best hours from the split", function()
+      local c = SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, 3600)
+      assert.equal(math.floor((6 * 5760 + 7200) / 7 + 0.5), c.hours[21].price)
+      assert.equal(5760, c.hours[5].price)
+      assert.equal(-33, c.hours[5].sales, "two thirds of the best hours' sales")
+      assert.equal(-29, SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, 0).hours[20].sales,
+        "19:00 UTC: six weekdays at two thirds, Sunday's best hour at the same")
+    end)
+
+    it("leaves prices out without a lowest listing or a split, and gives nil with too few sales", function()
+      local c = SellTimes.chart(chartData({ low = false }), 16204, "/Normal/Horde", WED_10, 0)
+      assert.is_nil(c.hours[5].price)
+      assert.equal(-33, c.hours[5].sales)
+      c = SellTimes.chart(chartData({ split = false, sellDay = false }), 16204, "/Normal/Horde", WED_10, 0)
+      assert.is_nil(c.hours[5].price)
+      assert.is_nil(c.hours[5].sales)
+      assert.is_nil(c.bestDay)
+      assert.is_nil(SellTimes.chart(chartData({ hints = false }), 16204, "/Normal/Horde", WED_10, 0))
+      assert.is_nil(SellTimes.chart(chartData(), 16204, "/Normal/Alliance", WED_10, 0))
+    end)
+
+    it("scores an hour with no sales expected as 0", function()
+      local c = SellTimes.chart(data(hints(163, code(0, 1, 0), code(nil, 0, 3))), 16204, "/Normal/Horde", WED_10, 0)
+      assert.equal(0, c.hours[5].score)
+      assert.near(1 / 7, c.hours[20].score, 1e-9)
+    end)
+  end)
+
   describe("buy (#469)", function()
     -- Cheapest Tuesday 03:00 UTC (weekday-hour 27), lowest prices on Tuesdays, usually 5s 10c then.
     local function buyData(entry)

@@ -22,6 +22,7 @@ local function setup(opts)
   helper.load("BetterAH/Game/SnipeAPI.lua", ns)
   helper.load("BetterAH/UI/Loading.lua", ns)
   helper.load("BetterAH/UI/Dropdown.lua", ns)
+  helper.load("BetterAH/UI/SellChart.lua", ns)
   helper.load("BetterAH/UI/PostView.lua", ns)
   helper.load("BetterAH/UI/SnipeView.lua", ns)
   helper.load("BetterAH/UI/ResultsView.lua", ns)
@@ -2802,6 +2803,34 @@ describe("Window", function()
       w.postView.rows[1].button:Click()
       assert.matches("Your own auction is the cheapest listing, at 9s 50c each, so this posts at 9s 50c",
         postDetail(w), 1, true)
+    end)
+
+    it("shows the Best time to sell chart under the detail text, with prices on hover (#503)", function()
+      local env, w, ns = postSetup()
+      local code = function(betterBy, rating) return betterBy * 16 + 4 + rating end
+      ns.SellTimesData = { version = 1, generated = env.now, market = "/1/Horde", days = 26, items = {
+        [2589] = { sold = 40, price = 1000, low = 1000, best = 163, sellDay = 7,
+          hints = { 163, code(50, 2), 1, code(0, 0), 4, code(50, 2) },
+          split = { 163, 125 * 10000 + 150, 1, 100 * 10000 + 100, 4, 125 * 10000 + 150 } } } }
+      env.openAuctionHouse()
+      env.runTimers()
+      w.postView.rows[1].button:Click()
+      local chart = w.postView.sellChart
+      assert.is_true(chart:frame():IsShown())
+      assert.matches("Best |c%x+Sun", chart.line:GetText())
+      assert.matches("best day |c%x+Sunday", chart.line:GetText())
+      assert.matches("last 26 days", chart.caption:GetText())
+      assert.is_true(w.postView.sumHeight >= ns.SellChart.HEIGHT, "the scroll area makes room for it")
+      local tip = {}
+      env.GameTooltip = { SetOwner = function() end, Show = function() end, Hide = function() end,
+        SetText = function(_, t) tip[#tip + 1] = t end, AddLine = function(_, t) tip[#tip + 1] = t end }
+      chart.hourBars[6].hit.scripts.OnEnter(chart.hourBars[6].hit)
+      assert.equal("05:00-06:00", tip[1])
+      assert.equal("Lowest listing usually about 8s 0c each.", tip[2])
+      assert.equal("Sales -33% against the best hours.", tip[3])
+      ns.SellTimesData = nil
+      w.postView.rows[2].button:Click()
+      assert.is_false(chart:frame():IsShown(), "no data: no chart")
     end)
 
     it("counts other sellers' listings toward market value, once per day, and not as a full scan", function()

@@ -147,6 +147,8 @@ function SnipeQueue.weight(r)
   if r.kind == "de" then
     return math.max(1, num(r.profit) or 0)
   end
+  -- Vendor flipping (#493): the best profit the sweep's last pass of the group found, at least 1.
+  if r.kind == "vendor" then return math.max(1, num(r.profit) or 0) end
   local value = num(r.value)
   if not value or value <= 0 then return 0 end
   if r.kind == "item" then
@@ -174,6 +176,11 @@ function SnipeQueue.profitOf(f)
   if f.kind == "de" then
     local worth = num(f.worth)
     return worth and (worth - price) or 0
+  end
+  if f.kind == "vendor" then
+    -- What a merchant pays for them (vendor each, count units) minus their price; no auction house cut.
+    local vendor = num(f.vendor)
+    return vendor and (vendor * math.max(1, num(f.count) or 1) - price) or 0
   end
   local value = num(f.value)
   if not value then return 0 end

@@ -114,14 +114,15 @@ end
 -- Sends a browse query (from Sniper.browseQuery). done(results) with the client's browse results, or
 -- done(nil, why). One browse at a time. enough(results), optional: true once the results read so far hold
 -- all the caller needs, so no more pages are asked for (#279).
-function SnipeAPI:browse(query, done, enough)
+-- maxPages: the most pages to read (MAX_PAGES when nil).
+function SnipeAPI:browse(query, done, enough, maxPages)
   local ah = self.env.C_AuctionHouse
   if not self:open() then return done(nil, "the auction house is closed") end
   if self.browsing then return done(nil, "a browse is already running") end
   if not (ah and ah.SendBrowseQuery and ah.GetBrowseResults) then
     return done(nil, "C_AuctionHouse.SendBrowseQuery is missing")
   end
-  local job = { query = query, done = done, pages = 0, enough = enough }
+  local job = { query = query, done = done, pages = 0, enough = enough, maxPages = maxPages }
   self.browsing = job
   self:waitFor(job, SnipeAPI.WAIT_TIMEOUT)
   if self:pipeFree() then self:sendBrowse(job) end
@@ -149,7 +150,8 @@ function SnipeAPI:more(job)
   local ah = self.env.C_AuctionHouse
   local full = try(ah.HasFullBrowseResults)
   local enough = job.enough and try(job.enough, job.results)
-  if full ~= false or type(ah.RequestMoreBrowseResults) ~= "function" or job.pages >= SnipeAPI.MAX_PAGES
+  if full ~= false or type(ah.RequestMoreBrowseResults) ~= "function"
+    or job.pages >= (job.maxPages or SnipeAPI.MAX_PAGES)
     or enough or (job.enough and self.posting.urgent and self.posting:urgent())
     or (self.posting.active and self.posting.active.deferred) then
     return self:finishBrowse(job, job.results)
@@ -193,10 +195,12 @@ end
 
 -- One item's auctions, as PostingAPI.readListings gives them (with auctionID and link). first: ahead of the
 -- searches waiting in the queue. The browse count is taken when the search is asked for: a browse sent
--- while it is out leaves the item stale (#273).
-function SnipeAPI:auctions(itemKey, done, first)
+-- while it is out leaves the item stale (#273). unsure: the item may be a stackable (a commodity); the search
+-- takes either kind of answer (vendor flipping, #493), and a commodity's listings come without auction IDs.
+function SnipeAPI:auctions(itemKey, done, first, unsure)
   local at = self.browses
-  self.posting:search({ item = "i:" .. itemKey.itemID, itemID = itemKey.itemID, itemKey = itemKey },
+  self.posting:search({ item = "i:" .. itemKey.itemID, itemID = itemKey.itemID, itemKey = itemKey,
+    commodity = unsure and true or nil, unsure = unsure and true or nil },
     function(listings, why)
       if listings then self.searched[keyText(itemKey)] = at end
       return done(listings, why)

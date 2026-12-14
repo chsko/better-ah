@@ -1,6 +1,7 @@
 -- The Snipe view's tab row (#460, #462): one sidebar entry, Snipe, in place of Disenchant snipe, Item snipe,
 -- Buy orders and Deals below market. Each tab shows a view that was an entry of its own: Targets and Results
--- are the Disenchant view's tabs, Items the Item snipe view, Orders the Buy orders view.
+-- are the Disenchant view's tabs, Items the Item snipe view, Orders the Buy orders view, Vendor the vendor
+-- flipping view (#493).
 -- The row also holds the one Start/Stop and status line of the
 -- snipe session (SnipeEngine), which runs every kind at once. Layout follows the mockup linked
 -- from #460.
@@ -15,9 +16,11 @@ SnipeHub.TABS = {
   { "targets", "Targets", "disenchant", "targets", "de" },
   { "items", "Items", "itemsnipe", nil, "item" },
   { "orders", "Orders", "orders", nil, "order" },
+  { "vendor", "Vendor", "vendorflip", nil, "vendor" },
   { "results", "Results", "disenchant", "results" },
 }
-SnipeHub.TAB_WIDTH, SnipeHub.TAB_STEP = 64, 68
+-- Five tabs, Start and the badge share the 540 list (#493: narrowed from 64/68 to fit Vendor).
+SnipeHub.TAB_WIDTH, SnipeHub.TAB_STEP = 58, 61
 -- The tab row's height: the tabs' views start this far below its top. The Disenchant view leaves the same room.
 SnipeHub.HEIGHT = ns.DisenchantView and ns.DisenchantView.TAB_HEIGHT or 28
 

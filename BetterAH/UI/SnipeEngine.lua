@@ -37,7 +37,9 @@ Engine.WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 Engine.POINTER = "your pointer is on the next buy"
 Engine.READY = "the next buy is ready"
 Engine.BUYING = "you're buying"
-Engine.KINDS = { de = "Disenchant", item = "Item snipe", order = "Buy order" }
+Engine.KINDS = { de = "Disenchant", item = "Item snipe", order = "Buy order", vendor = "Vendor flip" }
+-- The card's height, and with a quantity box (a stackable vendor flip, #493).
+Engine.CARD_HEIGHT, Engine.CARD_QTY_HEIGHT = 150, 178
 Engine.COLORS = { dim = "ff9d9d9d", good = "ff1eff00", bad = "ffff4040", hint = "ffffcc33", kind = "ffffd100",
   warn = "ffff9933" }
 
@@ -56,6 +58,7 @@ function Engine:sources()
   if de then out[#out + 1] = de end
   if w.itemSnipeView then out[#out + 1] = w.itemSnipeView end
   if w.buyOrdersView then out[#out + 1] = w.buyOrdersView end
+  if w.vendorFlipView then out[#out + 1] = w.vendorFlipView end
   return out
 end
 
@@ -197,7 +200,7 @@ end
 function Engine:cantStart()
   local api = self:api()
   if not (api and api:open()) then return "Open the auction house to snipe." end
-  if #self:rules() == 0 then return "Tick a target, an item snipe or a buy order first." end
+  if #self:rules() == 0 then return "Tick a target, an item snipe, a buy order or the vendor sweep first." end
   return nil
 end
 
@@ -458,7 +461,8 @@ function Engine:refresh()
   local view = w.model and w.model.view
   if view == "disenchant" and w.disenchantView then w.disenchantView:render()
   elseif view == "itemsnipe" and w.itemSnipeView then w.itemSnipeView:render()
-  elseif view == "orders" and w.buyOrdersView then w.buyOrdersView:render() end
+  elseif view == "orders" and w.buyOrdersView then w.buyOrdersView:render()
+  elseif view == "vendorflip" and w.vendorFlipView then w.vendorFlipView:render() end
   if w.snipeHub then w.snipeHub:render() end
   -- The badge, the sidebar dot and the title also change while another view shows (a stop from AH close, #486).
   self:renderHeader()
@@ -582,7 +586,7 @@ function Engine:buildCard()
   self.box = box
   local card = env.CreateFrame("Frame", nil, box)
   card:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
-  card:SetSize(width, 150)
+  card:SetSize(width, Engine.CARD_HEIGHT)
   card:EnableMouse(true)
   self.card = card
   -- The pointer coming onto the card or leaving it redraws at once: Buy shows "Wait..." only on the card, and
@@ -630,6 +634,7 @@ function Engine:buildCard()
   pass:SetScript("OnClick", function() self:pass() end)
   ns.Window.tooltip(env, pass, "Pass", "Skips this find for the rest of the session.")
   self.passButton = pass
+  self:buildQuantity(card, width)
   -- The session block (#486): "This session · 4 min" (or "Last session · 20:24 to 20:28" after Stop), what
   -- the session does now, then what it bought, spent and missed.
   local head = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -671,6 +676,53 @@ function Engine:buildCard()
   log:SetSpacing(2)
   self.logText = log
   self:buildSettings(box, width)
+end
+
+-- The quantity box of a stackable vendor flip (#493): "Buy how many (N pay)", then - [n] +, above Buy. The
+-- source keeps the number (engineSetQty) and the card shows what it costs.
+function Engine:buildQuantity(card, width)
+  local env = self.env
+  local row = env.CreateFrame("Frame", nil, card)
+  row:SetSize(width, 22)
+  row:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", 0, 28)
+  row:Hide()
+  local label = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  label:SetPoint("LEFT", row, "LEFT", 0, 0)
+  label:SetJustifyH("LEFT")
+  local function step(text, by, tip)
+    local b = env.CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    b:SetSize(22, 20)
+    b:SetText(text)
+    b:SetScript("OnClick", function() self:setQuantity((self.qtyShown or 1) + by) end)
+    ns.Window.tooltip(env, b, tip, "Changes how many to buy. Buy and the mouse wheel buy that many.")
+    return b
+  end
+  local plus = step("+", 1, "One more")
+  plus:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+  local box = env.CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+  box:SetSize(36, 20)
+  box:SetPoint("RIGHT", plus, "LEFT", -4, 0)
+  box:SetAutoFocus(false)
+  box:SetNumeric(true)
+  box:SetScript("OnEscapePressed", function(b) b.cancel = true; b:ClearFocus() end)
+  box:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)
+  box:SetScript("OnEditFocusLost", function(b)
+    local cancel = b.cancel
+    b.cancel = nil
+    if not cancel then self:setQuantity(tonumber(b:GetText())) else self:refresh() end
+  end)
+  local minus = step("-", -1, "One fewer")
+  minus:SetPoint("RIGHT", box, "LEFT", -6, 0)
+  self.qtyRow, self.qtyLabel, self.qtyBox = row, label, box
+end
+
+-- Sets the card's quantity (a stackable vendor flip) and shows what it costs now.
+function Engine:setQuantity(n)
+  local top = self.running and self:top()
+  n = tonumber(n)
+  if top and n and top.src.engineSetQty then top.src:engineSetQty(top, n) end
+  self:dirty()
+  self:refresh()
 end
 
 -- An invisible frame over a region that shows the item tooltip of what item() returns: a find with a link (an
@@ -760,6 +812,17 @@ function Engine:saveSetting(key, text)
   if orders and orders.running and orders.replanAll then orders:replanAll() end
 end
 
+-- Shows or hides the quantity box: qty = { n, max, label } from the source's card.
+function Engine:showQuantity(qty)
+  if not self.qtyRow then return end
+  self.card:SetHeight(qty and Engine.CARD_QTY_HEIGHT or Engine.CARD_HEIGHT)
+  self.qtyRow:SetShown(qty ~= nil)
+  self.qtyShown = qty and qty.n or nil
+  if not qty then return end
+  self.qtyLabel:SetText(qty.label or "Buy how many")
+  if not (self.qtyBox.HasFocus and self.qtyBox:HasFocus()) then self.qtyBox:SetText(tostring(qty.n)) end
+end
+
 function Engine:hideCard()
   if self.box then self.box:Hide() end
 end
@@ -794,7 +857,9 @@ function Engine:showCard()
     self.buyButton:SetText(busy and "Buying..." or not ready and "Wait..." or shown.buy)
     self.buyButton:SetEnabled(not busy and ready)
     self.passButton:SetEnabled(not busy)
+    self:showQuantity(shown.qty)
   else
+    self:showQuantity(nil)
     -- The pane's heading already says Next buy (#496).
     self.cardLabel:SetText("")
     self.cardName:SetText(self.running and "Nothing at or under your max yet" or "Press Start to snipe")

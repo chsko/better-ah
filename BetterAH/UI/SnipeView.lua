@@ -607,12 +607,12 @@ function SnipeView:start()
   end
   local orders = self.window.buyOrdersView
   if orders and orders.running then
-    self.message = "Stop Buy orders first: both use the same searches."
+    self.message = "Stop buying on the Orders tab first: both use the same searches."
     return self:refresh()
   end
   local items = self.window.itemSnipeView
   if items and items.running then
-    self.message = "Stop Item snipe first: both use the same searches."
+    self.message = "Stop sniping on the Items tab first: both use the same searches."
     return self:refresh()
   end
   if #self:runnable() == 0 then

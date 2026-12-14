@@ -131,7 +131,7 @@ function View:build(f, x, y, width, height)
     box:SetSize(18, 18)
     box:SetPoint("LEFT", cells.button, "LEFT", 2, 0)
     box:SetScript("OnClick", function(b) self:setOn(r + self.offset, b:GetChecked()) end)
-    ns.Window.tooltip(env, box, "Snipe this item", "Tick to snipe this item while Item snipe runs, untick to "
+    ns.Window.tooltip(env, box, "Snipe this item", "Tick to snipe this item while sniping runs, untick to "
       .. "keep it without sniping.")
     cells.check = box
   end
@@ -462,8 +462,8 @@ function View:buildRun()
   keep:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)
   keep:SetScript("OnEscapePressed", function(b) b:ClearFocus() end)
   keep:SetScript("OnEditFocusLost", function(b) self:setKeep(b:GetText()) end)
-  ns.Window.tooltip(env, keep, "Gold to keep", "Buying never takes you below this. The same setting as "
-    .. "Disenchant snipe's and Buy orders'.")
+  ns.Window.tooltip(env, keep, "Gold to keep", "Buying never takes you below this. The same setting on "
+    .. "every Snipe tab.")
   self.keepInput = keep
 end
 
@@ -479,9 +479,10 @@ function View:cantStart()
   local api = self:api()
   if not (api and api:open()) then return "Open the auction house to snipe." end
   local snipe = self.window.disenchantView and self.window.disenchantView.snipe
-  if snipe and snipe.running then return "Stop Disenchant snipe first: both use the same searches." end
+  if snipe and snipe.running then return "Stop the disenchant sniper on the Snipe tab first: both use "
+    .. "the same searches." end
   local orders = self.window.buyOrdersView
-  if orders and orders.running then return "Stop Buy orders first: both use the same searches." end
+  if orders and orders.running then return "Stop buying on the Orders tab first: both use the same searches." end
   if not ns.ItemSnipes.nextToCheck(self:book():list()) then return "Tick a snipe that isn't done first." end
   return nil
 end

@@ -45,6 +45,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/BuyOrdersView.lua", ns)
   helper.load("BetterAH/UI/CraftingView.lua", ns)
   helper.load("BetterAH/UI/ItemSnipeView.lua", ns)
+  helper.load("BetterAH/UI/SnipeHub.lua", ns)
   helper.load("BetterAH/Core/DetailPane.lua", ns)
   helper.load("BetterAH/UI/Divider.lua", ns)
   helper.load("BetterAH/UI/Window.lua", ns)
@@ -83,7 +84,12 @@ local function setup(opts)
   return env, w, ns
 end
 
-local function sidebarButton(w, id) return w.buttons[id] end
+-- The sidebar button of a view; the views that are Snipe's tabs now (#462) give their tab's button.
+local HUB_TABS = { disenchant = "targets", itemsnipe = "items", orders = "orders" }
+local function sidebarButton(w, id)
+  if HUB_TABS[id] and w.snipeHub then return w.snipeHub.buttons[HUB_TABS[id]] end
+  return w.buttons[id]
+end
 
 describe("Window", function()
   it("shows Better AH and conceals Blizzard's window when the auction house opens", function()
@@ -152,17 +158,43 @@ describe("Window", function()
   it("switches the main view from the sidebar", function()
     local env, w = setup()
     env.openAuctionHouse()
-    sidebarButton(w, "disenchant"):Click()
-    assert.equal("Disenchant snipe", w.heading:GetText())
-    local selected, other = sidebarButton(w, "disenchant"), sidebarButton(w, "post")
+    sidebarButton(w, "snipe"):Click()
+    assert.equal("Snipe", w.heading:GetText())
+    local selected, other = sidebarButton(w, "snipe"), sidebarButton(w, "post")
     assert.is_true(selected.selectedTexture:IsShown())
     assert.equal("auctionhouse-nav-button-select", selected.selectedTexture.atlas)
     assert.equal("GameFontHighlightSmall", selected:GetFontString().font)
     assert.is_false(other.selectedTexture:IsShown())
     assert.equal("GameFontNormalSmall", other:GetFontString().font)
-    sidebarButton(w, "deals"):Click()
-    assert.equal("Listings below 70% of market value will be listed here.",
-      w.placeholder:GetText())
+    assert.is_nil(w.buttons.deals, "Deals below market is gone (#460)")
+    assert.is_nil(w.buttons.orders, "Buy orders is a Snipe tab")
+  end)
+
+  it("shows Snipe's tabs over the targets, item snipes, orders and results (#462)", function()
+    local env, w = setup()
+    env.openAuctionHouse()
+    sidebarButton(w, "snipe"):Click()
+    local hub = w.snipeHub
+    assert.is_true(hub.row:IsShown())
+    assert.equal("targets", hub:current())
+    assert.is_true(hub.buttons.targets.selectedTexture:IsShown())
+    hub.buttons.orders:Click()
+    assert.equal("orders", w.model.view)
+    assert.is_true(w.buyOrdersPanel:IsShown())
+    assert.is_false(w.disenchantPanel:IsShown())
+    assert.is_true(sidebarButton(w, "snipe").selectedTexture:IsShown(), "Snipe stays selected")
+    hub.buttons.results:Click()
+    assert.equal("disenchant", w.model.view)
+    assert.equal("results", w.disenchantView.tab)
+    assert.equal("results", hub:current())
+    hub.buttons.items:Click()
+    assert.equal("itemsnipe", w.model.view)
+    sidebarButton(w, "post"):Click()
+    assert.is_false(hub.row:IsShown())
+    sidebarButton(w, "snipe"):Click()
+    assert.equal("items", hub:current(), "back on the tab used last")
+    hub.buttons.run:Click()
+    assert.equal("snipe", w.disenchantView.tab)
   end)
 
   it("draws sidebar entries with Blizzard's category list art, not action buttons", function()
@@ -295,7 +327,7 @@ describe("Window", function()
     local last = results[#results]
     assert.equal("Better AH window", last.name)
     assert.equal("pass", last.status)
-    assert.equal("window created with 14 sidebar entries; close button CloseButton; auction house art found",
+    assert.equal("window created with 11 sidebar entries; close button CloseButton; auction house art found",
       last.detail)
   end)
 
@@ -304,7 +336,7 @@ describe("Window", function()
     local last = ns.Probes.suite():run(env, { db = {} })
     last = last[#last]
     assert.equal("pass", last.status)
-    assert.equal("window created with 14 sidebar entries; close button BetterAHFrameCloseButton; "
+    assert.equal("window created with 11 sidebar entries; close button BetterAHFrameCloseButton; "
       .. "auction house art found", last.detail)
   end)
 
@@ -322,7 +354,7 @@ describe("Window", function()
     local last = ns.Probes.suite():run(env, { db = {} })
     last = last[#last]
     assert.equal("pass", last.status)
-    assert.equal("window created with 14 sidebar entries; close button CloseButton; "
+    assert.equal("window created with 11 sidebar entries; close button CloseButton; "
       .. "art not checked (no C_Texture.GetAtlasInfo)", last.detail)
   end)
 
@@ -3679,7 +3711,7 @@ describe("Browse view", function()
     view.minLevel:SetText("")
     ns.snipeAPI.browsing = {}
     view.searchButton:Click()
-    assert.truthy(view.status:GetText():find("Disenchant sniping is checking"))
+    assert.truthy(view.status:GetText():find("Sniping is checking"))
     ns.snipeAPI.browsing = nil
     view.searchButton:Click()
     env.fire("AUCTION_HOUSE_BROWSE_FAILURE")
@@ -3741,7 +3773,7 @@ describe("Browse view, after review", function()
     local env, _, ns, view = browse()
     ns.snipeAPI.browsing = {}
     view:search()
-    assert.truthy(view.status:GetText():find("Disenchant sniping"))
+    assert.truthy(view.status:GetText():find("Sniping is checking"))
     ns.snipeAPI.browsing = nil
     view:search()
     env.runTimers()
@@ -5631,8 +5663,6 @@ describe("Resizable detail panel (#236)", function()
     sidebarButton(w, "settings"):Click()
     assert.is_false(w.paneDivider:IsShown())
     assert.equal(300, w.detailPanel:GetWidth())
-    sidebarButton(w, "deals"):Click()
-    assert.is_false(w.paneDivider:IsShown())
   end)
 
   it("hides the divider on a view not laid out for other widths yet", function()
@@ -6414,9 +6444,9 @@ describe("Resizable detail panel (#236)", function()
       for k, text in pairs(values) do v.inputs[k]:SetText(text) end
     end
 
-    it("is in the sidebar under Buy, where Shopping lists was", function()
+    it("is Snipe's Orders tab, where Shopping lists was (#462)", function()
       local _, w = setup()
-      assert.equal("Buy orders", w.model:label("orders"))
+      assert.equal("Snipe", w.model:label("orders"))
       assert.is_nil(w.buttons.shopping)
     end)
 
@@ -6826,12 +6856,12 @@ describe("Resizable detail panel (#236)", function()
         local snipe = w.disenchantView.snipe
         snipe:start()
         assert.is_false(snipe.running == true)
-        assert.matches("Stop Buy orders first", snipe.message)
+        assert.matches("Stop buying on the Orders tab first", snipe.message)
         v:stop()
         snipe.running = true
         v.startButton:Click()
         assert.is_falsy(v.running)
-        assert.matches("Stop Disenchant snipe first", v.status:GetText())
+        assert.matches("Stop the disenchant sniper on the Snipe tab first", v.status:GetText())
         snipe.running = false
         env.runTimers()
       end)
@@ -7291,12 +7321,12 @@ describe("Item snipe (#443)", function()
     return view.item
   end
 
-  it("is in the sidebar under Buy, right after Disenchant snipe", function()
+  it("is Snipe's Items tab (#462)", function()
     local _, w = setup()
-    assert.equal("Item snipe", w.model:label("itemsnipe"))
+    assert.equal("Snipe", w.model:label("itemsnipe"))
     local ids = {}
     for _, e in ipairs(w.model.SECTIONS[2].entries) do ids[#ids + 1] = e.id end
-    assert.same({ "browse", "bids", "disenchant", "itemsnipe", "deals", "orders" }, ids)
+    assert.same({ "browse", "bids", "snipe" }, ids)
   end)
 
   it("starts empty and says how to add a snipe", function()
@@ -7821,12 +7851,12 @@ describe("Item snipe running (#444)", function()
     assert.is_true(v.running)
     ns.buyOrders = ns.BuyOrders.new({})
     ns.buyOrders:add({ name = "Swiftthistle", item = 2452, max = 550, n = 200, budget = 100000 })
-    assert.matches("Stop Item snipe first", w.buyOrdersView:cantStart())
+    assert.matches("Stop sniping on the Items tab first", w.buyOrdersView:cantStart())
     v:stop()
     w.buyOrdersView.running = true
     v.startButton:Click()
     assert.is_falsy(v.running)
-    assert.matches("Stop Buy orders first", v.status:GetText())
+    assert.matches("Stop buying on the Orders tab first", v.status:GetText())
     assert.is_truthy(env)
   end)
 

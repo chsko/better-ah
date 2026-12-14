@@ -148,7 +148,7 @@ function BrowseView:build(f, x, y, width, height)
   unlisted:SetSize(260, 22)
   unlisted:SetPoint("CENTER", list, "CENTER", 0, -20)
   unlisted:SetScript("OnClick", function() self:snipeUnlisted() end)
-  ns.Window.tooltip(env, unlisted, "Snipe", "Watch this item in Item snipe, so you are offered it when someone "
+  ns.Window.tooltip(env, unlisted, "Snipe", "Watch this item on Snipe's Items tab, so you are offered it when someone "
     .. "lists it. Herbs, mats and other stackables get a Buy order instead.")
   unlisted:Hide()
   self.unlistedButton = unlisted
@@ -424,7 +424,7 @@ function BrowseView:search(keepMenu)
     return self:render()
   end
   if api:busy() then
-    self.message = "Disenchant sniping is checking the auction house. Try again in a moment."
+    self.message = "Sniping is checking the auction house. Try again in a moment."
     return self:render()
   end
   -- An item ID typed or pasted (as a link holding item=<id>) searches by the item's name (#450), so an

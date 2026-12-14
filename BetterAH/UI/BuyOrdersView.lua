@@ -754,8 +754,8 @@ function BuyOrdersView:buildRun()
   keep:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)
   keep:SetScript("OnEscapePressed", function(b) b:ClearFocus() end)
   keep:SetScript("OnEditFocusLost", function(b) self:setKeep(b:GetText()) end)
-  ns.Window.tooltip(env, keep, "Gold to keep", "Buying never takes you below this. The same setting as "
-    .. "Disenchant snipe's.")
+  ns.Window.tooltip(env, keep, "Gold to keep", "Buying never takes you below this. The same setting on "
+    .. "every Snipe tab.")
   self.keepInput = keep
 end
 
@@ -778,9 +778,10 @@ function BuyOrdersView:cantStart()
   local posting = self:postingAPI()
   if not (posting and posting.open and self:browseAPI()) then return "Open the auction house to buy." end
   local snipe = self.window.disenchantView and self.window.disenchantView.snipe
-  if snipe and snipe.running then return "Stop Disenchant snipe first: both use the same searches." end
+  if snipe and snipe.running then return "Stop the disenchant sniper on the Snipe tab first: both use "
+    .. "the same searches." end
   local items = self.window.itemSnipeView
-  if items and items.running then return "Stop Item snipe first: both use the same searches." end
+  if items and items.running then return "Stop sniping on the Items tab first: both use the same searches." end
   if not ns.BuyOrders.nextToCheck(self:book():list()) then return "Tick an order that isn't filled first." end
   return nil
 end

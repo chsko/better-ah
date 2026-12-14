@@ -43,7 +43,6 @@ Window.ART = {
 
 -- What each placeholder view will show, until it is built.
 Window.EMPTY = {
-  deals = "Listings below 70% of market value will be listed here.",
   crafting = "Recipes your characters know, with what each one costs to make and sells for.",
   alts = "Everything your characters own, with counts per character.",
 }
@@ -197,6 +196,9 @@ function Window:build()
   self:buildAlts(f)
   self.postView = ns.PostView.new(self, self.addon)
   self.postPanel = self.postView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
+  -- Snipe's tab row (#462) sits above its tabs' views: Targets, Snipe and Results draw under it in the
+  -- Disenchant view's own room for tabs; Items and Orders start a tab row lower.
+  local hub = ns.SnipeHub and ns.SnipeHub.HEIGHT or 0
   self.disenchantView = ns.DisenchantView.new(self, self.addon)
   self.disenchantPanel = self.disenchantView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
   if ns.BrowseView then
@@ -214,11 +216,13 @@ function Window:build()
   end
   if ns.BuyOrdersView then
     self.buyOrdersView = ns.BuyOrdersView.new(self, self.addon)
-    self.buyOrdersPanel = self.buyOrdersView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
+    self.buyOrdersPanel = self.buyOrdersView:build(f, SIDEBAR + 16, TOP - 42 - hub, LIST_WIDTH,
+      HEIGHT + TOP - 42 - 8 - hub)
   end
   if ns.ItemSnipeView then
     self.itemSnipeView = ns.ItemSnipeView.new(self, self.addon)
-    self.itemSnipePanel = self.itemSnipeView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
+    self.itemSnipePanel = self.itemSnipeView:build(f, SIDEBAR + 16, TOP - 42 - hub, LIST_WIDTH,
+      HEIGHT + TOP - 42 - 8 - hub)
   end
   if ns.LedgerView then
     self.ledgerView = ns.LedgerView.new(self, self.addon)
@@ -236,6 +240,11 @@ function Window:build()
   if ns.SettingsView then
     self.settingsView = ns.SettingsView.new(self, self.addon)
     self.settingsPanel = self.settingsView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
+  end
+  if ns.SnipeHub then
+    -- Built after the views, so its tabs sit over the Disenchant view's top.
+    self.snipeHub = ns.SnipeHub.new(self)
+    self.snipeHub:build(f, SIDEBAR + 16, TOP - 42)
   end
   self:buildPaneDivider(f)
   self:attachResize(f)
@@ -1108,7 +1117,9 @@ function Window:renderPrices()
 end
 
 function Window:renderView()
-  for id, b in pairs(self.buttons) do Window.markSelected(b, id == self.model.view) end
+  local entry = self.model:entry()
+  for id, b in pairs(self.buttons) do Window.markSelected(b, id == entry) end
+  if self.snipeHub then self.snipeHub:render() end
   self.heading:SetText(self.model:label(self.model.view))
   self.placeholder:SetText(Window.EMPTY[self.model.view] or "")
   local view = self.model.view

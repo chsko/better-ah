@@ -102,8 +102,8 @@ end
 -- (BetterAHDB.disenchant.salvager), so Snipe, disenchant values and tooltips always agree.
 SettingsView.DISENCHANT_LEFT = 310
 SettingsView.SALVAGER = { label = "Count the Arcane Salvager",
-  tip = "Its 50% chance of one extra dust or essence per disenchant. Used by Snipe, the Disenchant view and "
-    .. "tooltips." }
+  tip = "Its 50% chance of one extra dust or essence per disenchant. Used by Snipe's Targets and the sniper, "
+    .. "and tooltips." }
 
 function SettingsView:buildDisenchant(panel)
   local env, left = self.env, SettingsView.DISENCHANT_LEFT

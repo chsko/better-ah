@@ -281,6 +281,8 @@ function SellTimes.details(h, money)
     string.format("%s, last %s.", h.market, h.days == 1 and "day" or ((h.days or 0) .. " days")),
     h.today and ("Best today: " .. h.today .. ".") or false,
     "Best this week: " .. h.window .. ".",
+    -- How now compares (#471): the tooltip's "<Thu> vs now" row, so the Post line can leave it to hover.
+    h.compare and ((h.compareLabel or "Then vs now") .. ": " .. h.compare .. ".") or false,
     -- The lowest listing in those hours, the price a post then undercuts (#380). Not the old estimated
     -- sale price or item-wide sold count: both counted cancelled listings and didn't match Post.
     h.low and h.low > 0 and money and ("Lowest listing then: " .. money(h.low) .. " each.") or false,

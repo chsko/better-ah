@@ -63,6 +63,14 @@ local function priceChange(thenPrice, nowPrice)
   return string.format("Price %+d%%", pct - 100)
 end
 
+-- Profit at best times on units: buy at the buy window's usual lowest price, sell 1c under the sell window's,
+-- after the cut. nil unless both windows have a price.
+local function bestProfit(st, buy, units)
+  if not (st and st.low and buy and buy.low) then return nil end
+  local sellEach = math.max(1, math.floor(st.low) - 1)
+  return Outlook.afterCut(sellEach * units) - math.floor(buy.low * units + 0.5)
+end
+
 -- The timing rows every screen shows (spec #467, mockup https://claude.ai/artifact/Wb2A9opwtoXRjuMFGaMPQL),
 -- in this order: a "Sell" heading with Best this week, Best day and "<Thu> vs now"; a "Buy" heading with the
 -- same for buying; Profit at best times; Advice. a = {
@@ -84,13 +92,9 @@ function Outlook.timingRows(a)
   local c = type(a.current) == "table" and a.current or nil
   local lowest = c and c.listed and positive(c.lowest)
   local fresh = lowest and tonumber(c.seen) and tonumber(a.now) and a.now - c.seen < Outlook.FRESH and lowest or nil
-  -- Buy at the buy window's usual lowest price, sell 1c under the sell window's, after the cut.
   local profit
-  if st and st.low and buy and buy.low then
-    local sellEach = math.max(1, math.floor(st.low) - 1)
-    profit = { label = "Profit at best times", sign = true,
-      money = Outlook.afterCut(sellEach * units) - math.floor(buy.low * units + 0.5) }
-  end
+  local best = bestProfit(st, buy, units)
+  if best then profit = { label = "Profit at best times", sign = true, money = best } end
   -- Not held: what buying and reselling makes comes first (mockup C).
   if profit and not a.held then rows[#rows + 1] = profit end
   if st then
@@ -129,6 +133,35 @@ function Outlook.timingRows(a)
     rows[#rows + 1] = { label = "Advice", text = buyNow and "Buy now" or wait }
   end
   return rows
+end
+
+-- The Post screen's line (#471, mockup https://claude.ai/artifact/Wb2A9opwtoXRjuMFGaMPQL): the tooltip's
+-- sell rows as a sentence, then Profit now and Profit at best times for one unit. a = {
+--   sell     SellTimes.hint(...), or { none = true } for too little data, or nil without a data file
+--   buy      SellTimes.buy(...) or nil
+--   current, value, now, own   as for profitNow
+--   cost     what the player paid per unit through Better AH, or nil }
+-- Profit at best times shows without a cost too, as on the tooltip: it prices buying as well as selling.
+-- Returns { lead, rating, rest } (lead coloured by rating, rest plain), none = true for too little data,
+-- profitNow and est, atBest (copper each, nil when unknown); nil when there is nothing to show.
+function Outlook.postLine(a)
+  local st = a.sell
+  local out = {}
+  if st and st.none then
+    out.none = true
+  elseif st and st.window then
+    out.rating = st.rating
+    out.lead = st.lead or ((st.word or "") .. " now.")
+    -- The mockup's short sentence, so it fits the narrowest pane: "Best Thu 17:00-20:00 (Thursday), wait
+    -- until Thu 17:00." The day in brackets is the best day, which may differ from the window's.
+    local todo = st.todo and (st.todo:sub(1, 1):lower() .. st.todo:sub(2))
+    out.rest = " Best " .. st.window .. (st.day and (" (" .. st.day .. ")") or "") .. (todo and (", " .. todo) or "")
+      .. "."
+    out.atBest = bestProfit(st, a.buy, 1)
+  end
+  out.profitNow, out.est = Outlook.profitNow(a.current, a.value, a.now, a.cost, 1, a.own)
+  if not (out.none or out.lead or out.profitNow) then return nil end
+  return out
 end
 
 ns.Outlook = Outlook

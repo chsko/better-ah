@@ -143,6 +143,61 @@ describe("Outlook.timingRows (#470)", function()
   end)
 end)
 
+describe("Outlook.postLine (#471)", function()
+  local ns = helper.load("BetterAH/Core/SellTimes.lua")
+  local Outlook = ns.Outlook
+  local now = 1000000
+  local sell = { rating = 1, word = "Good", window = "Thu 17:00-20:00", day = "Thursday",
+    todo = "Wait until Thu 17:00", low = 598 }
+  local buy = { window = "Tue 03:00-06:00", day = "Tuesday", low = 380 }
+  local fresh = { listed = true, lowest = 544, seen = now - 240 }
+
+  it("says how now rates, the best window and day, and the advice, with the tooltip's words", function()
+    local line = Outlook.postLine({ sell = sell, now = now })
+    assert.equal("Good now.", line.lead)
+    assert.equal(1, line.rating)
+    assert.equal(" Best Thu 17:00-20:00 (Thursday), wait until Thu 17:00.", line.rest)
+    assert.is_nil(line.profitNow)
+    assert.is_nil(line.atBest, "no buy window: no profit at best times")
+  end)
+
+  it("keeps the hint's own lead and leaves the day out when the companion has none", function()
+    local line = Outlook.postLine({ sell = { rating = 0, lead = "Best time now.", window = "Thu 17:00-20:00",
+      todo = "Post 2h now" }, now = now })
+    assert.equal("Best time now.", line.lead)
+    assert.equal(" Best Thu 17:00-20:00, post 2h now.", line.rest)
+  end)
+
+  it("prices Profit now from what the player paid and Profit at best times like the tooltip", function()
+    local line = Outlook.postLine({ sell = sell, buy = buy, current = fresh, value = 797, now = now, cost = 574 })
+    assert.equal(Outlook.afterCut(543) - 574, line.profitNow)
+    assert.is_false(line.est)
+    assert.equal(Outlook.afterCut(597) - 380, line.atBest)
+    local rows = Outlook.timingRows({ sell = sell, buy = buy, now = now })
+    assert.equal(rows[1].money, line.atBest, "the same figure the tooltip shows")
+  end)
+
+  it("marks Profit now est. on market value and matches the player's own auction", function()
+    local line = Outlook.postLine({ sell = sell, value = 797, now = now, cost = 574 })
+    assert.equal(Outlook.afterCut(797) - 574, line.profitNow)
+    assert.is_true(line.est)
+    line = Outlook.postLine({ sell = sell, current = fresh, value = 797, now = now, cost = 574, own = 540 })
+    assert.equal(Outlook.afterCut(540) - 574, line.profitNow)
+  end)
+
+  it("shows the not enough data line, still with profit, and nothing without a hint or a cost", function()
+    local line = Outlook.postLine({ sell = { none = true }, current = fresh, now = now, cost = 574 })
+    assert.is_true(line.none)
+    assert.is_nil(line.lead)
+    assert.equal(Outlook.afterCut(543) - 574, line.profitNow)
+    assert.is_nil(Outlook.postLine({ now = now }))
+    line = Outlook.postLine({ current = fresh, now = now, cost = 574 })
+    assert.is_nil(line.lead)
+    assert.is_nil(line.none)
+    assert.equal(Outlook.afterCut(543) - 574, line.profitNow)
+  end)
+end)
+
 describe("Outlook in the .toc", function()
   it("loads before every file that reads ns.Outlook while it loads", function()
     local order, at = {}, nil

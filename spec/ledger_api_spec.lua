@@ -113,6 +113,22 @@ describe("LedgerAPI", function()
       assert.equal(1, #entries())
     end)
 
+    it("marks an auction sale of vendor flips and takes them out of the held flips (#523)", function()
+      helper.load("BetterAH/Core/VendorFlip.lua", ns)
+      addon.vendorFlip = ns.VendorFlip.new({}, nil)
+      addon.vendorFlip:bought(10940, 15, 1500)
+      addon.ledger:buy({ t = 900, name = "Arcane Dust", item = 10940, n = 15, c = 1500, src = "Vendor flip" })
+      env.mails = { sale() } -- 20 Arcane Dust sold: 15 flips and 5 of the player's own
+      api:onEvent("MAIL_SHOW")
+      env.TakeInboxMoney(1)
+      env.serve()
+      update()
+      local e = entries()[#entries()]
+      assert.same({ "sale", 10940, 15 }, { e.k, e.flip, e.fn })
+      assert.equal(0, addon.vendorFlip:held(10940))
+      assert.equal("new", addon.vendorFlip:status(10940, 100), "an auction's price isn't a merchant's")
+    end)
+
     it("counts identical sales in different mails", function()
       env.mails = { sale(), sale(), sale() }
       update()

@@ -89,13 +89,15 @@ end
 
 -- A sale from a seller invoice whose gold was taken. s = { t, char, name, item, n, money = copper taken
 -- from the mail, cut = the AH cut, deposit = deposit returned,
--- src = where it was sold when not the AH }. What it sold for is worked out from the
+-- src = where it was sold when not the AH,
+-- flip/flipN = the vendor flip item ID and units among them, #523 }. What it sold for is worked out from the
 -- money, as the money is what really arrived: money = sold for - cut + deposit.
 function Ledger:sale(s)
   local money, cut, dep = int(s.money), math.max(0, int(s.cut)), math.max(0, int(s.deposit))
   if money <= 0 then return nil end
-  return push(self, { t = int(s.t), k = "sale", char = str(s.char), name = name(s.name) or "?", item = tonumber(s.item),
-    n = math.max(1, int(s.n)), c = money + cut - dep, cut = cut, dep = dep, src = str(s.src) })
+  return push(self, { t = int(s.t), k = "sale", char = str(s.char), name = name(s.name) or "?",
+    item = tonumber(s.item), n = math.max(1, int(s.n)), c = money + cut - dep, cut = cut, dep = dep, src = str(s.src),
+    flip = tonumber(s.flip), fn = tonumber(s.flip) and math.max(1, int(s.flipN)) or nil })
 end
 
 -- A buy. b = { t, char, name, item, n, c = paid for all n, src }. own = true for a buy made through

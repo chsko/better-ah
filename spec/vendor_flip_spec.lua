@@ -231,6 +231,18 @@ describe("VendorFlip (#492)", function()
     assert.same({ 8300, 5600, 5500, 2800 }, { r.total.spent, r.total.sales, r.total.held, r.total.earned })
   end)
 
+  it("counts a flip sold on the auction house as sold in Results (#523)", function()
+    local entries = {
+      { t = 50, k = "sale", name = "Blinding Powder", n = 72, c = 9000, cut = 400 }, -- not a flip
+      { t = 60, k = "buy", item = 5530, name = "Blinding Powder", n = 72, c = 7920, src = "Vendor flip" },
+      -- Marked by LedgerAPI:flipSold: all 72 were flips.
+      { t = 90, k = "sale", name = "Blinding Powder", n = 72, c = 9329, cut = 466, flip = 5530, fn = 72 },
+    }
+    local r = VendorFlip.results(entries, 0, function() return 72 end)
+    assert.same({ 72, 8863, 0, 0, 943 }, { r.rows[1].sold, r.rows[1].sales, r.rows[1].heldN, r.rows[1].held,
+      r.rows[1].earned })
+  end)
+
   it("counts in Results only what the period bought, held at its average cost (#516)", function()
     local entries = {
       { t = 10, k = "buy", item = 5, name = "Belt", n = 2, c = 1000, src = "Vendor flip" }, -- before the period

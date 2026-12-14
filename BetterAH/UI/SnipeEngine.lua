@@ -523,17 +523,24 @@ function Engine:buildHeader(row, x)
   self.badge, self.badgeBg, self.badgeDot, self.badgeText = badge, bg, dot, text
 end
 
-Engine.BADGE_WIDTH = 92
+Engine.BADGE_WIDTH = 92 -- before the text is measured; then the badge fits its text
+Engine.BADGE_ON, Engine.BADGE_OFF = { 0.09, 0.24, 0.09 }, { 0.2, 0.18, 0.15 }
+Engine.DOT_ON, Engine.DOT_OFF = { 0.45, 0.85, 0.4 }, { 0.55, 0.55, 0.55 }
 Engine.TITLE, Engine.TITLE_RUNNING = "Better AH", "Better AH · Sniping"
 
 function Engine:renderHeader()
   if self.startButton then self.startButton:SetText(self.running and "Stop" or "Start") end
   if self.badge then
+    -- A quiet dark green with light green text while it runs, dark grey when not (#496: bright green shouted).
     local on = self.running
-    self.badgeBg:SetColorTexture(on and 0.12 or 0.24, on and 1 or 0.2, on and 0 or 0.13, 1)
-    self.badgeDot:SetColorTexture(on and 0.05 or 0.62, on and 0.04 or 0.62, on and 0.03 or 0.62, 1)
+    local bg, dot = on and Engine.BADGE_ON or Engine.BADGE_OFF, on and Engine.DOT_ON or Engine.DOT_OFF
+    self.badgeBg:SetColorTexture(bg[1], bg[2], bg[3], 1)
+    self.badgeDot:SetColorTexture(dot[1], dot[2], dot[3], 1)
     self.badgeDot:SetAlpha(on and self.pulse and 0.35 or 1)
-    self.badgeText:SetText(on and "|cff0c0a07SNIPING|r" or "|cffccccccNOT SNIPING|r")
+    self.badgeText:SetText(on and "|cff8fe388SNIPING|r" or "|cffbbbbbbNOT SNIPING|r")
+    -- The box follows its text: dot, gaps and the word (#496).
+    local textWidth = self.badgeText.GetStringWidth and self.badgeText:GetStringWidth() or 0
+    self.badge:SetWidth(math.max(40, math.floor(7 + 7 + 5 + (tonumber(textWidth) or 0) + 9 + 0.5)))
   end
   if self.status then self.status:SetText(self:statusText()) end
   -- Seen from any view: a green dot on the Snipe sidebar entry and the window title (#486).
@@ -544,7 +551,7 @@ function Engine:renderHeader()
       local dot = entry:CreateTexture(nil, "OVERLAY")
       dot:SetSize(7, 7)
       dot:SetPoint("RIGHT", entry, "RIGHT", -10, 0)
-      dot:SetColorTexture(0.12, 1, 0, 1)
+      dot:SetColorTexture(Engine.DOT_ON[1], Engine.DOT_ON[2], Engine.DOT_ON[3], 1)
       entry.runDot = dot
     end
     entry.runDot:SetShown(self.running and true or false)
@@ -592,6 +599,7 @@ function Engine:buildCard()
   local label = card:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   label:SetPoint("TOPLEFT", card, "TOPLEFT", 0, 0)
   label:SetWidth(width)
+  label:SetHeight(12) -- kept when empty, so the card doesn't jump a line (#496)
   label:SetJustifyH("LEFT")
   self.cardLabel = label
   local name = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -787,7 +795,8 @@ function Engine:showCard()
     self.buyButton:SetEnabled(not busy and ready)
     self.passButton:SetEnabled(not busy)
   else
-    self.cardLabel:SetText(color(c.kind, "Next buy"))
+    -- The pane's heading already says Next buy (#496).
+    self.cardLabel:SetText("")
     self.cardName:SetText(self.running and "Nothing at or under your max yet" or "Press Start to snipe")
     self.cardText:SetText(self.cardNote and color(c.hint, self.cardNote) or "")
     self.buyButton:SetText("Buy")

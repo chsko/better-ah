@@ -113,6 +113,12 @@ Its worth prices each material at the lower of its market value and the latest s
 What you actually earn: the sale value minus the 5% auction house cut and expected deposits, minus what you paid.
 _Avoid_: margin, gross profit
 
+**Earned**:
+Net profit already made, as the Ledger and Disenchant Results show it (#474), so past profit never reads as a
+forecast like **Profit now**. Results' Earned also counts mats still held or used at market value, and calls
+its mats' sale value **Sales**. The desktop dashboard uses the same word.
+_Avoid_: profit (for past results)
+
 ## Characters and crafting
 
 **Character record**:

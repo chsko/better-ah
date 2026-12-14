@@ -17,7 +17,7 @@ LedgerView.ENTRY_COLUMNS = {
 }
 LedgerView.ITEM_COLUMNS = {
   { "Item", 4, 170, "LEFT" }, { "Bought", 178, 46 }, { "Avg paid", 228, 70 }, { "Sold", 302, 40 },
-  { "Avg sold", 346, 70 }, { "Profit", 420, 96 },
+  { "Avg sold", 346, 70 }, { "Earned", 420, 96 },
 }
 LedgerView.TOP_ROWS = 30 -- the tab and drop-down rows above the list; its headings sit 32 below this
 LedgerView.ROWS = 20 -- Window.ROWS (Window.lua loads after the views)
@@ -101,7 +101,8 @@ function LedgerView.totalsText(t, mail, mails, hint)
   kv("Deposits not back yet", t.kept >= 0 and color(c.moneyOut, money(t.kept)) or LedgerView.signed(-t.kept))
   kv("Total out", color(c.moneyOut, money(t.moneyOut)))
   add("")
-  add(color(c.head, "Net profit"))
+  -- Past profit is "Earned" (#474), so it never reads as a forecast like Profit now.
+  add(color(c.head, "Earned"))
   add(LedgerView.signed(t.net))
   if mail and mail > 0 then
     add("")
@@ -157,7 +158,7 @@ function LedgerView.itemText(r)
   end
   add("AH cut and deposits: " .. (r.cost >= 0 and color(c.moneyOut, money(r.cost)) or LedgerView.signed(-r.cost)))
   add("")
-  add(color(c.head, "Profit"))
+  add(color(c.head, "Earned"))
   local profit = LedgerView.signed(r.profit)
   if r.paid > 0 and r.sold > 0 then
     profit = profit .. string.format("  (%d%% on what you paid)", math.floor(r.profit * 100 / r.paid + 0.5))
@@ -173,7 +174,7 @@ function LedgerView.dayText(d)
   local function add(text) lines[#lines + 1] = text end
   add("Gold in: " .. color(c.moneyIn, money(d.moneyIn)))
   add("Gold out: " .. color(c.moneyOut, money(d.moneyOut)))
-  add("Net: " .. LedgerView.signed(d.net))
+  add("Earned: " .. LedgerView.signed(d.net))
   add(d.entries == 1 and "1 entry" or (d.entries .. " entries"))
   return table.concat(lines, "\n")
 end
@@ -503,7 +504,7 @@ function LedgerView:renderItems(entries)
   end
   for _, row in ipairs(list) do if row.id == self.selected then selected = row end end
   self.footer:SetText(string.format(
-    "%d %s · profit = sold after the cut - bought - deposits not back · prices per unit", #items,
+    "%d %s · earned = sold after the cut - bought - deposits not back · prices per unit", #items,
     #items == 1 and "item" or "items"))
   return selected
 end

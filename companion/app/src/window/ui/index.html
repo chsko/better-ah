@@ -127,7 +127,7 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
       <div class="kpis">
         <div class="card kpi"><div class="k">Revenue</div><div class="v gold" id="rev">–</div><div class="s">Sales after AH cut</div></div>
         <div class="card kpi"><div class="k">Expenses</div><div class="v" id="exp">–</div><div class="s">Buys and deposits lost</div></div>
-        <div class="card kpi"><div class="k">Profit</div><div class="v" id="profit">–</div><div class="s" id="vs">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">Earned</div><div class="v" id="profit">–</div><div class="s" id="vs">&nbsp;</div></div>
         <div class="card kpi"><div class="k">Sniping spend</div><div class="v" id="snipe">–</div><div class="s" id="snipeWorth">&nbsp;</div></div>
       </div>
       <div class="card chart">
@@ -138,7 +138,7 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
         <div class="axis"><span id="from"></span><span id="to"></span></div>
       </div>
       <div class="two">
-        <div class="card"><h2 style="margin-bottom:10px">Top items by profit</h2><div id="items"></div></div>
+        <div class="card"><h2 style="margin-bottom:10px">Top items by earned</h2><div id="items"></div></div>
         <div class="card"><h2 style="margin-bottom:10px">Open investments</h2><div id="invs"></div><div class="note" id="invsNote">Value at lowest listing.</div></div>
       </div>
     </section>
@@ -193,11 +193,11 @@ button.primary:focus-visible{outline:2px solid #fff;outline-offset:2px}
       <div class="kpis gap">
         <div class="card kpi"><div class="k">Spent</div><div class="v" id="snSpent">–</div><div class="s" id="snGreens">&nbsp;</div></div>
         <div class="card kpi"><div class="k">Mats worth</div><div class="v gold" id="snWorth">–</div><div class="s" id="snDe">&nbsp;</div></div>
-        <div class="card kpi"><div class="k">Profit</div><div class="v" id="snProfit">–</div><div class="s" id="snPct">&nbsp;</div></div>
+        <div class="card kpi"><div class="k">Earned</div><div class="v" id="snProfit">–</div><div class="s" id="snPct">&nbsp;</div></div>
         <div class="card kpi"><div class="k">Not disenchanted</div><div class="v" id="snWait">–</div><div class="s" id="snWaitS">&nbsp;</div></div>
       </div>
       <div class="card">
-        <div style="display:flex;align-items:baseline;gap:16px;font-size:13px;color:var(--muted)"><h2 id="snChartTitle" style="flex:1">Profit by day</h2><span id="snRange"></span></div>
+        <div style="display:flex;align-items:baseline;gap:16px;font-size:13px;color:var(--muted)"><h2 id="snChartTitle" style="flex:1">Earned by day</h2><span id="snRange"></span></div>
         <div class="minibars" id="snBars"></div>
       </div>
       <div class="card tablebox" style="margin-top:20px"><h2 style="margin:6px 8px">By target</h2><table class="t" id="snTable"></table></div>
@@ -602,7 +602,7 @@ function renderItems(v) {
   const sum = (k) => v.rows.reduce((t, r) => t + r[k], 0);
   const profit = sum("profit");
   table(document.getElementById("itTable"),
-    [["Item", "", "name"], ["Sold", "r", "sold"], ["Bought", "r", "bought"], ["Revenue", "r", "revenue"], ["Expenses", "r", "expenses"], ["Profit", "r", "profit"], ["Avg sale", "r", "avg_sale"]],
+    [["Item", "", "name"], ["Sold", "r", "sold"], ["Bought", "r", "bought"], ["Revenue", "r", "revenue"], ["Expenses", "r", "expenses"], ["Earned", "r", "profit"], ["Avg sale", "r", "avg_sale"]],
     list.map((r) => [[r.name], [n0.format(r.sold)], [n0.format(r.bought)], [money(r.revenue), "gold"], [money(r.expenses)], [signed(r.profit), tone(r.profit)], [r.avg_sale == null ? "" : money(r.avg_sale), "s"]]),
     "Nothing bought or sold in this period",
     v.rows.length ? [["All " + n0.format(v.rows.length) + " items"], [n0.format(sum("sold"))], [n0.format(sum("bought"))], [money(sum("revenue")), "gold"], [money(sum("expenses"))], [signed(profit), tone(profit)], [""]] : null,
@@ -619,7 +619,7 @@ function renderSniping(v) {
   document.getElementById("snPct").textContent = t.spent ? (t.profit >= 0 ? "+" : "") + Math.round(100 * t.profit / t.spent) + "% on what you spent" : "\u00a0";
   document.getElementById("snWait").textContent = n0.format(t.waiting) + (t.waiting === 1 ? " green" : " greens");
   document.getElementById("snWaitS").textContent = t.waiting ? "Cost " + money(t.waiting_cost) + ", sniper expected " + money(t.waiting_worth) : "\u00a0";
-  document.getElementById("snChartTitle").textContent = "Profit by " + v.unit;
+  document.getElementById("snChartTitle").textContent = "Earned by " + v.unit;
   document.getElementById("snRange").textContent = v.bars.length ? v.bars[0].label + " \u2013 " + v.bars[v.bars.length - 1].label : "";
   const max = Math.max(1, ...v.bars.map((b) => Math.abs(b.profit)));
   const bars = document.getElementById("snBars"); bars.replaceChildren();
@@ -631,7 +631,7 @@ function renderSniping(v) {
     bars.append(i);
   }
   table(document.getElementById("snTable"),
-    [["Target"], ["Greens", "r"], ["Spent", "r"], ["Mats worth", "r"], ["Waiting", "r"], ["Profit", "r"], ["Per green", "r"]],
+    [["Target"], ["Greens", "r"], ["Spent", "r"], ["Mats worth", "r"], ["Waiting", "r"], ["Earned", "r"], ["Per green", "r"]],
     v.targets.map((r) => [[r.target], [n0.format(r.greens)], [money(r.spent)], [money(r.mats_worth), "gold"], [r.waiting ? n0.format(r.waiting) : "", "s"], [signed(r.profit), tone(r.profit)], [signed(Math.round(r.profit / r.greens)), "s"]]),
     "No greens sniped in this period");
   const parts = [v.prices_at ? "Mats count at the lowest listing from the " + when(v.prices_at) + " export (Horde Normal)." : "Prices not downloaded yet: mats count as 0."];

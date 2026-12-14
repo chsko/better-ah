@@ -1270,7 +1270,7 @@ function DisenchantView:renderTargets(key, opts)
     for _, b in pairs(self.paneButtons) do b:Hide() end
     -- While sniping runs, the detail panel is the Next buy card (#462) until a target is selected.
     local engine = w.snipeEngine
-    if engine and engine.running then return engine:showCard() end
+    if engine and engine:hasSession() then return engine:showCard() end
     if engine then engine:hideCard() end
     w.detailTitle:SetText("")
     w.detailBody:SetText("Select a target to change it or see its materials.")

@@ -357,7 +357,7 @@ function View:renderDetail(s)
   local w = self.window
   -- While sniping runs, the detail panel is the session's Next buy card (mockup, #462); the form still wins.
   local engine = w.snipeEngine
-  if engine and engine.running and not self.form:isOpen() then
+  if engine and (engine.running or (engine:hasSession() and not s)) and not self.form:isOpen() then
     self.form:hide()
     self.detailButtons:Hide()
     return engine:showCard()
@@ -637,6 +637,7 @@ function View:engineBuy(top, source)
       if engine then engine:note("Not sent: " .. tostring(why) .. ".") end
       self:say(string.format("Not sent: %s, %s.", find.name, tostring(why)))
     else
+      if engine then engine:missed() end
       self:say(string.format("Not bought: %s %s.", find.name, tostring(why)))
       -- Gone: others from the same lookup may be gone too (#130); the snipe is checked again next.
       if kind == "gone" then

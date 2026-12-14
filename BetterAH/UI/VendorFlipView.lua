@@ -67,7 +67,7 @@ end
 
 function View.new(window, addon)
   return setmetatable({ window = window, env = window.env, addon = addon, offset = 0, candidates = {},
-    looked = {}, qty = {}, dropped = {}, passed = {}, capped = {}, sweeps = {} }, View)
+    looked = {}, qty = {}, dropped = {}, passed = {}, capped = {}, sweeps = {}, asked = {} }, View)
 end
 
 function View:flip()
@@ -90,7 +90,7 @@ function View:fineTime()
   return tonumber(t) or self:now()
 end
 
--- The client's own sell price (C_Item.GetItemInfo's 11th value), for an item the list doesn't have.
+-- The game's own sell price (C_Item.GetItemInfo's 11th value), nil while the item isn't loaded.
 function View:clientPrice(id)
   local items = self.env.C_Item
   local get = items and items.GetItemInfo or self.env.GetItemInfo
@@ -100,8 +100,19 @@ end
 
 -- Vendor price each and status, the shape VendorFlip.finds takes.
 function View:valueOf(id)
-  -- The game's price always counts: the list never goes above it (#522).
-  return self:flip():valueOf(id, self:clientPrice(id))
+  -- The game's own sell price decides, as TSM's VendorSell does (#522): the list never goes above it, and an
+  -- item the game hasn't loaded yet is not a find until it has (asked for here, so the next sweep has it).
+  local client = self:clientPrice(id)
+  if client == nil then
+    local items = self.env.C_Item
+    -- Asked once a session: a sweep sees thousands of items.
+    if not self.asked[id] and items and type(items.RequestLoadItemDataByID) == "function" then
+      self.asked[id] = true
+      try(items.RequestLoadItemDataByID, id)
+    end
+    return nil
+  end
+  return self:flip():valueOf(id, client)
 end
 
 -- The item's name and quality, from the auction house's key info or the item name list.
@@ -194,7 +205,7 @@ function View:build(f, x, y, width, height)
   footer:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 6)
   footer:SetWidth(width - 24)
   footer:SetJustifyH("LEFT")
-  footer:SetText(color(View.COLORS.dim, "Vendor pays: Better AH's vendor price list. Proven: a merchant paid it. "
+  footer:SetText(color(View.COLORS.dim, "Vendor pays: the game's sell price. Proven: a merchant paid it. "
     .. "Once one pays less, the item is skipped."))
   self.footer = footer
   return panel

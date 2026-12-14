@@ -164,7 +164,7 @@ local function walk(self, sales, owned)
   end
   local sold = {}
   for _, e in ipairs(sales or {}) do
-    if e.k == "sale" then sold[#sold + 1] = e end
+    if e.k == "sale" and not e.src then sold[#sold + 1] = e end
   end
   table.sort(sold, function(a, b) return (a.t or 0) < (b.t or 0) end)
   for _, e in ipairs(sold) do

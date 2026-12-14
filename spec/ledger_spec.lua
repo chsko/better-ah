@@ -263,6 +263,8 @@ describe("Ledger:soldAndPosted (#194)", function()
     l:deposit({ t = 10, char = "A", name = "Strange Dust", item = 10940, n = 5, c = 50 }) -- too old
     l:sale({ t = 200, char = "B", name = "Strange Dust", n = 12, money = 2000, cut = 100, deposit = 0 })
     l:sale({ t = 200, char = "B", name = "Soul Dust", n = 3, money = 900, cut = 45, deposit = 0 })
+    -- Sold to a merchant (#494): income, not an auction sold.
+    l:sale({ t = 200, char = "B", name = "Strange Dust", n = 7, money = 70, src = "Vendor flip" })
     assert.same({ 12, 20 }, { l:soldAndPosted(10940, "|cffffffff|Hitem:10940::::::::|h[Strange Dust]|h|r", 50) })
     assert.same({ 0, 0 }, { l:soldAndPosted(4251, "Hillman's Shoulders", 50) })
     assert.same({ 0, 25 }, { l:soldAndPosted(10940, nil, 0) }, "by item ID when there is no name")

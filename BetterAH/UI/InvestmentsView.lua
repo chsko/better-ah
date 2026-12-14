@@ -707,7 +707,7 @@ function InvestmentsView.syncSalesOf(addon)
   local list = ledger and ledger.store and ledger.store.entries
   if first and list then
     for _, e in ipairs(list) do
-      if e.k == "sale" and e.t >= first then sales[#sales + 1] = e end
+      if e.k == "sale" and not e.src and e.t >= first then sales[#sales + 1] = e end
     end
   end
   book:sync(sales)

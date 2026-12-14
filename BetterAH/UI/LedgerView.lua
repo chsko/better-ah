@@ -63,7 +63,7 @@ end
 
 -- What an entry was, for the What column.
 function LedgerView.what(e)
-  if e.k == "sale" then return "Sold" end
+  if e.k == "sale" then return "Sold" .. (e.src and (" · " .. e.src) or "") end
   if e.k == "deposit" then return "Deposit" end
   if e.src == "mail" then return "Bought · other" end
   return "Bought" .. (e.src and (" · " .. e.src) or "")
@@ -122,7 +122,7 @@ function LedgerView.entryText(env, e, charName)
   local units = (e.n or 1) == 1 and "1 item" or ((e.n or 1) .. " units")
   if e.k == "sale" then
     add(units .. " sold for " .. money(e.c))
-    add("AH cut: " .. color(LedgerView.COLORS.moneyOut, money(e.cut or 0)))
+    if not e.src then add("AH cut: " .. color(LedgerView.COLORS.moneyOut, money(e.cut or 0))) end
     add("You got: " .. LedgerView.signed(e.c - (e.cut or 0)))
     if (e.dep or 0) > 0 then add("Its deposit came back too: " .. money(e.dep)) end
   elseif e.k == "deposit" then

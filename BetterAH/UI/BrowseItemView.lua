@@ -913,7 +913,9 @@ function ItemView:renderHistory()
   local name = ns.SellTimes and ns.SellTimes.marketName(key) or ns.MarketKey.describe(key)
   self.status:SetText(ns.PriceHistory.sourceText(series, name, now))
   -- The range's numbers, which renderDetail puts above the buy part of the detail panel.
-  local title, lines = ns.PriceHistory.detail(series, ns.PriceHistory.summary(series), when)
+  -- Now is the auctions this page just looked at, when it saw them all (#525).
+  local live = self.complete and ns.PriceHistory.live(self.list) or nil
+  local title, lines = ns.PriceHistory.detail(series, ns.PriceHistory.summary(series), when, live)
   self.historyDetail = { title = title, lines = lines }
 end
 

@@ -292,9 +292,28 @@ function PriceHistory.nearest(layout, x)
   return best
 end
 
+-- What a look at an item's auctions says about now (#525): { low = the lowest buyout per item (nil when
+-- none has one), units = units listed }, or nil without a list. list is an item's raw results (buyoutAmount
+-- per item, quantity) or a commodity's { unit, count } rows (list.commodity true). Own auctions count:
+-- they are on the market like any other.
+function PriceHistory.live(list)
+  if type(list) ~= "table" then return nil end
+  local out = { units = 0 }
+  for _, r in ipairs(list) do
+    local unit, count
+    if list.commodity then unit, count = r.unit, r.count or 0
+    else unit, count = r.buyoutAmount, math.max(1, r.quantity or 1) end
+    out.units = out.units + count
+    if unit and unit > 0 and (not out.low or unit < out.low) then out.low = unit end
+  end
+  return out
+end
+
 -- What the detail pane says beside the chart: a title and its lines. summary from PriceHistory.summary;
--- when(point) names a point's time ("Tue 1 Dec 14:00" or "1 Dec"). Money is copper (ns.Money).
-function PriceHistory.detail(series, summary, when)
+-- when(point) names a point's time ("Tue 1 Dec 14:00" or "1 Dec"). Money is copper (ns.Money). live from
+-- PriceHistory.live, when the page has a complete look at the item's auctions: then "now" is those
+-- auctions, not the companion's latest point, which is up to an hour old (#525).
+function PriceHistory.detail(series, summary, when, live)
   local money = ns.Money.format
   local title = "Last " .. ((series and series.range) or 30) .. " days"
   if not (series and series.source) then
@@ -303,12 +322,21 @@ function PriceHistory.detail(series, summary, when)
   local scans = series.source == "scans"
   local lines = {}
   local function add(label, text) lines[#lines + 1] = label .. ": " .. text end
-  local word = scans and "Market value" or "Lowest price"
-  if summary.now then
-    add(word .. " now", money(summary.now))
+  local liveLow = live and (live.low and money(live.low) or live.units > 0 and "no buyout" or "none listed")
+  if scans then
+    if summary.now then
+      add("Market value now", money(summary.now))
+    elseif summary.latest then
+      add("Market value now", "not scanned today (" .. money(summary.latest.low) .. ", " .. when(summary.latest) .. ")")
+    end
+    if live then add("Lowest price now", liveLow) end
+  elseif live then
+    add("Lowest price now", liveLow)
+  elseif summary.now then
+    add("Lowest price at last update", money(summary.now))
   elseif summary.latest then
-    local last = money(summary.latest.low) .. ", " .. when(summary.latest)
-    add(word .. " now", scans and ("not scanned today (" .. last .. ")") or ("not listed (last " .. last .. ")"))
+    add("Lowest price at last update", "not listed (last " .. money(summary.latest.low) .. ", "
+      .. when(summary.latest) .. ")")
   end
   local function at(p) return money(p.low) .. " (" .. when(p) .. ")" end
   if summary.cheapest then add(scans and "Lowest" or "Cheapest", at(summary.cheapest)) end
@@ -322,9 +350,11 @@ function PriceHistory.detail(series, summary, when)
     add("Sold a day", "about " .. (n >= 10 and math.floor(n + 0.5) or math.floor(n * 10 + 0.5) / 10)
       .. " (estimate)")
   end
-  if summary.supplyNow then
-    local usual = summary.usualSupply and (" (usually " .. summary.usualSupply .. ")") or ""
-    add("Listed now", summary.supplyNow .. usual)
+  local usual = summary.usualSupply and (" (usually " .. summary.usualSupply .. ")") or ""
+  if live then
+    add("Listed now", live.units .. usual)
+  elseif summary.supplyNow then
+    add("Listed at last update", summary.supplyNow .. usual)
   end
   return title, lines
 end

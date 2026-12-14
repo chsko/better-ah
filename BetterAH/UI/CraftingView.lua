@@ -11,13 +11,14 @@ CraftingView.__index = CraftingView
 -- #426 had them wrapping); the profession is left to the filter and the detail pane.
 CraftingView.COLUMNS = {
   { "Recipe", 4, 160, "LEFT" }, { "Crafter", 168, 52, "LEFT" }, { "Cost", 224, 88 }, { "Sells for", 316, 104 },
-  { "Profit", 424, 92 },
+  { "Profit now", 424, 92 },
 }
 -- The filter row and the status line above the list; the column headings sit 32 below.
 CraftingView.TOP_ROWS = 30
 CraftingView.ROWS = 19
 CraftingView.REFRESH_WIDTH = 80
-CraftingView.FOOTER = "Prices are the cheapest listings now, after the 5% AH cut. Grey recipes aren't learned yet."
+CraftingView.FOOTER = "Reagents at the cheapest listing; crafts at what they'd post for now, after the 5% cut "
+  .. "(est. = market value). Grey recipes aren't learned yet."
 CraftingView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", warn = "ffff9933" }
 
 local function color(code, text) return "|c" .. code .. text .. "|r" end
@@ -96,12 +97,13 @@ function CraftingView:matsOf(id)
   return out
 end
 
--- What a crafted item brings in: its cheapest listing, its disenchant value after the cut (materials priced
--- the same way as reagents, Arcane Salvager per the Disenchant setting) and whether it is soulbound.
-function CraftingView:productOf(priceOf, ahOf)
+-- What a crafted item brings in: the price to sell it at now (sellOf: Outlook's rule, #473), its disenchant
+-- value after the cut (materials priced the same way as reagents, Arcane Salvager per the Disenchant setting)
+-- and whether it is soulbound.
+function CraftingView:productOf(priceOf, sellOf)
   local opts = ns.Disenchant.options(self.addon.disenchant)
   return function(id)
-    local lowest = ahOf(id)
+    local lowest, est = sellOf(id)
     local info = self:itemInfo(id)
     local de
     if info then
@@ -109,7 +111,7 @@ function CraftingView:productOf(priceOf, ahOf)
       de = value and ns.Disenchant.net(value) or nil
       if de and de <= 0 then de = nil end
     end
-    return { lowest = lowest, de = de, bound = info ~= nil and info.bind == 1 }
+    return { lowest = lowest, est = est, de = de, bound = info ~= nil and info.bind == 1 }
   end
 end
 
@@ -129,6 +131,24 @@ local function memo(fn)
   end
 end
 
+-- The companion's sell hint and buy window by item ID (TooltipHook.timing), read once per pass; nil while the
+-- "Best times to buy and sell" setting is off, as on the tooltip.
+function CraftingView:timingOf(now)
+  local opts = ns.TooltipPrices and ns.TooltipPrices.options(self.addon.tooltipSettings) or {}
+  local key = self:marketKey()
+  if not (opts.show and opts.sellTime and key and ns.TooltipHook) then return nil end
+  local seen = {}
+  return function(id)
+    local t = seen[id]
+    if not t then
+      local hint, buy = ns.TooltipHook.timing(self.env, self.addon, id, key, now)
+      t = { hint, buy }
+      seen[id] = t
+    end
+    return t[1], t[2]
+  end
+end
+
 function CraftingView:data()
   -- Each item is asked for many times in one pass (a reagent of many recipes, a material of many crafts); its
   -- market value decodes its price history every time, so each is read once per pass (#436).
@@ -140,7 +160,16 @@ function CraftingView:data()
     local each, source = ahPrice(id)
     return source == "ah" and each or nil
   end
-  local productOf = self:productOf(priceOf, ahOf)
+  -- The product sells as Profit now prices it (#473): 1c under a cheapest listing under an hour old (not a
+  -- troll price), else market value marked est.
+  local now = self:now()
+  local function sellOf(id)
+    local c, lowest = currentOf(id), ahOf(id)
+    local current = lowest and { listed = true, lowest = lowest, seen = c and c.seen } or nil
+    return ns.Outlook.sellPrice(current, marketOf(id), now)
+  end
+  local productOf = self:productOf(priceOf, sellOf)
+  local timingOf = self:timingOf(now)
   self.priceOf = priceOf
   local rows, oldest = {}, nil
   local function saw(id)
@@ -158,6 +187,11 @@ function CraftingView:data()
     local _, _, productValue = ahPrice(r.item)
     r.productValue = productValue
     r.productLowest = ahOf(r.item)
+    r.productSell = sellOf(r.item)
+    r.bestProfit = timingOf and not r.missing and ns.Crafting.bestTimes(r, r.parts, {
+      buyLowOf = function(id) local _, buy = timingOf(id) return buy and buy.low end,
+      sellLowOf = function(id) local hint = timingOf(id) return hint and not hint.none and hint.low or nil end,
+      sale = r.sale, saleSource = r.saleSource, est = r.est }) or nil
     if r.saleSource == "de" then
       for _, m in ipairs(self:matsOf(r.item) or {}) do saw(m) end
     else
@@ -574,9 +608,11 @@ function CraftingView:render()
       cells[1]:SetText(row.learned and row.name or color(dim, row.name))
       cells[2]:SetText(CraftingView.charName(row.char))
       cells[3]:SetText(row.cost and row.cost > 0 and money(row.cost) or color(dim, "-"))
-      cells[4]:SetText(row.sale and (money(row.sale) .. (row.saleSource == "de" and color(dim, " DE") or ""))
+      -- est. as in the detail pane (#473): the craft priced at market value, without a listing under an hour old.
+      local est = row.est and color(dim, " est.") or ""
+      cells[4]:SetText(row.sale and (money(row.sale) .. (row.saleSource == "de" and color(dim, " DE") or est))
         or color(dim, "-"))
-      cells[5]:SetText(row.missing and color(dim, "no price") or CraftingView.signed(row.profit))
+      cells[5]:SetText(row.missing and color(dim, "no price") or (CraftingView.signed(row.profit) .. est))
       cells.button:Show()
     else
       for _, cell in ipairs(cells) do cell:SetText("") end
@@ -653,19 +689,26 @@ function CraftingView:renderDetail(row)
   end
   add("")
   add(color(c.dim, "Reagents: ") .. (row.cost > 0 and money(row.cost) or "-"))
+  local est = row.est and " est." or ""
   if row.sale then
     local how = row.saleSource == "de" and "disenchanted, after the 5% cut"
-      or ("cheapest " .. money(row.productLowest or 0) .. ", less 5%")
+      or (row.est and ("market value " .. money(row.productSell or 0) .. ", less 5%")
+        or ("posted at " .. money(row.productSell or 0) .. ", less 5%"))
     if (row.made or 1) ~= 1 then how = how .. string.format(", %s made", tostring(row.made)) end
-    add(color(c.dim, "Sells for (" .. how .. "): ") .. money(row.sale))
+    add(color(c.dim, "Sells for (" .. how .. "): ") .. money(row.sale) .. est)
   else
     add(color(c.dim, "Sells for: ") .. color(c.dim, "no price"))
   end
   if row.productValue and row.productLowest and ns.Crafting.moved(row.productLowest, row.productValue) then
     add(color(c.warn, "Market value " .. money(row.productValue) .. " is far from the cheapest listing."))
   end
-  add(color(c.dim, "Profit per craft: ") .. (row.missing and color(c.dim, "needs every price")
-    or CraftingView.signed(row.profit)))
+  -- Profit now and Profit at best times (#473), the tooltip's names, per craft.
+  add(color(c.dim, "Profit now: ") .. (row.missing and color(c.dim, "needs every price")
+    or (CraftingView.signed(row.profit) .. est)))
+  if row.bestProfit then
+    add(color(c.dim, "Profit at best times: ") .. CraftingView.signed(ns.TooltipPrices
+      and ns.TooltipPrices.round(row.bestProfit) or row.bestProfit))
+  end
   if moved then
     add("")
     add(color(c.warn, moved .. "'s price moved away from its market value. Profit uses the cheapest listing."))

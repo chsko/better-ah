@@ -155,6 +155,49 @@ describe("Crafting", function()
       assert.is_nil(Crafting.sale(1, {}))
       assert.is_nil(Crafting.sale(1, nil))
     end)
+
+    it("passes on est. when the sell price is market value (#473)", function()
+      local value, source, est = Crafting.sale(1, { lowest = 10000, est = true })
+      assert.equal(9500, value)
+      assert.equal("ah", source)
+      assert.is_true(est)
+      local _, source2, est2 = Crafting.sale(1, { lowest = 10000, de = 9800, est = true })
+      assert.equal("de", source2)
+      assert.is_falsy(est2, "a disenchant value is not the estimated listing")
+    end)
+  end)
+
+  describe("bestTimes (#473)", function()
+    local recipe = { made = 2, reagents = { { item = 1, n = 3 }, { item = 2, n = 1 } } }
+    local parts = { { item = 1, n = 3, each = 100, source = "ah" }, { item = 2, n = 1, each = 50, source = "vendor" } }
+
+    it("buys reagents at their best buy window's usual lowest and sells at the best sell window's", function()
+      local profit = Crafting.bestTimes(recipe, parts, { buyLowOf = function(id) return id == 1 and 80 or 999 end,
+        sellLowOf = function() return 400 end, saleSource = "ah", sale = 700 })
+      assert.equal(ns.Outlook.afterCut(399 * 2) - (80 * 3 + 50), profit, "vendor reagents keep their price")
+    end)
+
+    it("keeps today's price for a reagent or a product without a window, and the disenchant value", function()
+      local profit = Crafting.bestTimes(recipe, parts, { buyLowOf = function() return nil end,
+        sellLowOf = function() return 400 end, saleSource = "ah", sale = 700 })
+      assert.equal(ns.Outlook.afterCut(399 * 2) - 350, profit)
+      profit = Crafting.bestTimes(recipe, parts, { buyLowOf = function() return 80 end,
+        sellLowOf = function() return 400 end, saleSource = "de", sale = 900 })
+      assert.equal(900 - 290, profit, "disenchanted: no sell window")
+      assert.is_nil(Crafting.bestTimes(recipe, parts, { buyLowOf = function() return 80 end,
+        sellLowOf = function() return nil end, saleSource = "ah", sale = 700, est = true }),
+        "no estimate from today's market value")
+    end)
+
+    it("is nil when no window changes anything or a price is missing", function()
+      assert.is_nil(Crafting.bestTimes(recipe, parts, { buyLowOf = function() return nil end,
+        sellLowOf = function() return nil end, saleSource = "ah", sale = 700 }), "same as now")
+      local missing = { { item = 1, n = 3 }, parts[2] }
+      assert.is_nil(Crafting.bestTimes(recipe, missing, { buyLowOf = function(id) return id == 2 and 40 or nil end,
+        sellLowOf = function() return 400 end, saleSource = "ah", sale = 700 }))
+      assert.is_nil(Crafting.bestTimes(recipe, parts, { buyLowOf = function() return 80 end,
+        sellLowOf = function() return nil end }), "no sale")
+    end)
   end)
 
   describe("row", function()

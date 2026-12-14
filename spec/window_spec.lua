@@ -7005,16 +7005,18 @@ describe("Crafting profit view (#426)", function()
   end
 
   it("lists recipes by profit per craft, with crafter, cost, sale and profit", function()
-    local _, w, _, v = openView()
+    local _, w, ns, v = openView()
     assert.equal("Crafting profit", w.heading:GetText())
     assert.is_false(w.placeholder:IsShown())
     assert.equal("Arcane Salvager", v.rows[1][1]:GetText())
     assert.equal("Alt", v.rows[1][2]:GetText())
     assert.equal("1g 4s 0c", v.rows[1][3]:GetText())
-    assert.equal("1g 18s 75c", v.rows[1][4]:GetText())
-    assert.matches("%+14s 75c", v.rows[1][5]:GetText())
+    -- Posted 1c under the cheapest listing, after the cut (#473): 12499 less 5%.
+    assert.equal("1g 18s 74c", v.rows[1][4]:GetText())
+    assert.matches("%+14s 74c", v.rows[1][5]:GetText())
+    assert.equal("Profit now", ns.CraftingView.COLUMNS[5][1])
     assert.matches("^|c%x+Lesser Eternal Wand|r$", v.rows[2][1]:GetText(), "grey when not learned")
-    assert.matches("%-74s 0c", v.rows[2][5]:GetText())
+    assert.matches("%-74s 1c", v.rows[2][5]:GetText())
     assert.matches("Prices 4 min ago.-%. .-2 of 2 recipes shown%.", v.status:GetText())
   end)
 
@@ -7046,7 +7048,27 @@ describe("Crafting profit view (#426)", function()
     local body = w.detailBody:GetText()
     assert.matches("1 x .- 88s 0c", body)
     assert.matches("2 x .- 8s 0c", body)
-    assert.matches("Profit per craft", body)
+    assert.matches("Sells for %(posted at 1g 24s 99c, less 5%%%): |r1g 18s 74c\n", body)
+    assert.matches("Profit now: |r|c%x+%+14s 74c", body)
+    assert.is_nil(body:find("best times", 1, true), "no companion data: no Profit at best times")
+  end)
+
+  it("prices the product at market value, est., without a fresh listing, and adds Profit at best times (#473)",
+    function()
+    local env, w, ns, v = openView(2 * 3600)
+    ns.SellTimesData = { version = 1, generated = env.now, market = "/1/Horde", days = 26, items = {
+      [SALVAGER] = { sold = 40, price = 13000, best = 163, low = 14000, hints = { 168, 2 * 16 + 2 * 4 + 2 } },
+      [LNE] = { buy = 27, buyDay = 2, buyLow = 7000 } } }
+    v:show()
+    v:selectRow(1)
+    local body = w.detailBody:GetText()
+    local mv = ns.prices:marketValue("/1/Horde", "i:" .. SALVAGER, env.now)
+    assert.matches("Sells for %(market value " .. ns.Money.format(mv) .. ", less 5%%%): |r.- est%.", body)
+    assert.matches("Profit now: |r|c%x+.-|r est%.", body)
+    assert.matches(" est%.", v.rows[1][4]:GetText(), "the list marks it too")
+    assert.matches(" est%.", v.rows[1][5]:GetText())
+    local best = ns.Outlook.afterCut(13999) - (7000 + 2 * 800)
+    assert.matches("Profit at best times: |r|c%x+%+" .. ns.Money.format(ns.TooltipPrices.round(best)), body)
   end)
 
   it("says how to fill the list before any profession is read", function()

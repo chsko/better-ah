@@ -139,8 +139,9 @@ function Crafting.cost(reagents, priceOf)
   return total, parts, missing
 end
 
--- What the units of one craft bring in, and from where ("ah" or "de"). product = { lowest = cheapest listing
--- each, de = disenchant value each after the cut (Disenchant.net), bound = true when soulbound }. A soulbound
+-- What the units of one craft bring in, from where ("ah" or "de"), and est (true when the "ah" price is market
+-- value). product = { lowest = the price to sell one at (Outlook.sellPrice, #473), est, de = disenchant
+-- value each after the cut (Disenchant.net), bound = true when soulbound }. A soulbound
 -- craft is worth its disenchant value only; any other the better of selling it (less the cut) and
 -- disenchanting it. nil when neither is known.
 function Crafting.sale(made, product)
@@ -157,17 +158,47 @@ function Crafting.sale(made, product)
   else
     return nil
   end
-  return math.floor(each * made + 0.5), source
+  return math.floor(each * made + 0.5), source, source == "ah" and product.est or nil
 end
 
--- One recipe's numbers: { cost, parts, sale, saleSource, profit, missing }. priceOf(item) -> each, source for
+-- Profit at best times for one craft (#473), as the tooltip prices it: each reagent bought at its best buy
+-- window's usual lowest listing (buyLowOf(item), nil to keep today's price; vendor reagents keep theirs), the
+-- product sold 1c under its best sell window's (sellLowOf(item)) after the cut, or at today's disenchant value.
+-- o = { buyLowOf, sellLowOf, sale, saleSource, est }. nil when a price is missing or no window changes anything,
+-- and when the product has no sell window and today's sale is only market value (est), as the tooltip shows
+-- none without both prices.
+function Crafting.bestTimes(recipe, parts, o)
+  local cost, changed = 0, false
+  for _, part in ipairs(parts or {}) do
+    local each = part.source ~= "vendor" and positive(o.buyLowOf(part.item)) or nil
+    if each then changed = true else each = positive(part.each) end
+    if not each then return nil end
+    cost = cost + math.floor(each * part.n + 0.5)
+  end
+  local sale
+  if o.saleSource == "ah" then
+    local low = positive(o.sellLowOf(recipe.item))
+    if low then
+      changed = true
+      sale = ns.Outlook.afterCut(math.max(1, math.floor(low) - 1) * (positive(recipe.made) or 1))
+    elseif not o.est then
+      sale = o.sale
+    end
+  elseif o.saleSource == "de" then
+    sale = o.sale
+  end
+  if not (sale and changed) then return nil end
+  return sale - cost
+end
+
+-- One recipe's numbers: { cost, parts, sale, saleSource, est, profit, missing }. priceOf(item) -> each, source for
 -- reagents; productOf(item) gives the product table for sale. profit is nil (and missing true) when a
 -- reagent or the product has no price, so no made-up profit is shown.
 function Crafting.row(recipe, priceOf, productOf)
   local cost, parts, missingReagents = Crafting.cost(recipe.reagents, priceOf)
-  local sale, source = Crafting.sale(recipe.made, productOf(recipe.item))
+  local sale, source, est = Crafting.sale(recipe.made, productOf(recipe.item))
   local missing = missingReagents > 0 or sale == nil
-  return { cost = cost, parts = parts, sale = sale, saleSource = source, missing = missing,
+  return { cost = cost, parts = parts, sale = sale, saleSource = source, missing = missing, est = est,
     profit = not missing and sale - cost or nil }
 end
 

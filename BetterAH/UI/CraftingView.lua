@@ -17,8 +17,8 @@ CraftingView.COLUMNS = {
 CraftingView.TOP_ROWS = 30
 CraftingView.ROWS = 19
 CraftingView.REFRESH_WIDTH = 80
-CraftingView.FOOTER = "Reagents at the cheapest listing; crafts at what they'd post for now, after the 5% cut "
-  .. "(est. = market value). Grey recipes aren't learned yet."
+-- One line at the narrowest list (#488): no longer than the 92 characters of the footer before #473.
+CraftingView.FOOTER = "Crafts priced 1c under the cheapest listing, after the 5% cut; est. = market value."
 CraftingView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", warn = "ffff9933" }
 
 local function color(code, text) return "|c" .. code .. text .. "|r" end

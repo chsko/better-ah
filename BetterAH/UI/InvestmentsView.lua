@@ -24,8 +24,8 @@ InvestmentsView.TICK = "|TInterface\\Buttons\\UI-CheckBox-Check:16:16:0:0|t"
 InvestmentsView.TOP_ROWS = 30
 InvestmentsView.ROWS = 19 -- one fewer than other lists, for the totals line
 InvestmentsView.REFRESH_WIDTH = 80 -- as Post's Refresh (#378)
-InvestmentsView.FOOTER = "Now is the cheapest listing. Worth is posting 1c under it, after the 5% AH cut; est. is "
-  .. "market value."
+-- One line at the narrowest list (#488), like the 92-character footers before #468.
+InvestmentsView.FOOTER = "Now = cheapest listing. Worth posts 1c under it, after the 5% cut; est. = market value."
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
   low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933", buying = "ff8fd0ff" }

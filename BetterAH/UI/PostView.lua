@@ -692,9 +692,7 @@ function PostView:outlookLine(row)
   local hint, buy
   -- Follows the tooltip block's switches too, like the Settings check boxes it sits under.
   if opts.sellTime and ns.TooltipHook then
-    hint = ns.TooltipHook.sellTime(env, addon, id, key, now)
-    buy = ns.SellTimes.buy(addon.SellTimesData or ns.SellTimesData, id, key, now,
-      function(t) return ns.TooltipHook.localOffset(env, t) end)
+    hint, buy = ns.TooltipHook.timing(env, addon, id, key, now)
   end
   local item, prices = "i:" .. id, addon.prices
   -- Averaged over the units Post holds, as the tooltip averages over the bags.

@@ -28,9 +28,9 @@ local SECTIONS = {
 }
 
 -- The Snipe entry (#460, #462) has tabs, each one of these views: disenchant targets (and Results), item
--- snipes and buy orders. They aren't in the sidebar, but each is a view of its own, so the views' code and
--- what draws them stay as they were.
-local SNIPE = { disenchant = true, itemsnipe = true, orders = true }
+-- snipes, buy orders and vendor flipping (#493). They aren't in the sidebar, but each is a view of its own,
+-- so the views' code and what draws them stay as they were.
+local SNIPE = { disenchant = true, itemsnipe = true, orders = true, vendorflip = true }
 
 local known = {}
 for _, section in ipairs(SECTIONS) do

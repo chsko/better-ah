@@ -224,6 +224,11 @@ function Window:build()
     self.itemSnipePanel = self.itemSnipeView:build(f, SIDEBAR + 16, TOP - 42 - hub, LIST_WIDTH,
       HEIGHT + TOP - 42 - 8 - hub)
   end
+  if ns.VendorFlipView then
+    self.vendorFlipView = ns.VendorFlipView.new(self, self.addon)
+    self.vendorFlipPanel = self.vendorFlipView:build(f, SIDEBAR + 16, TOP - 42 - hub, LIST_WIDTH,
+      HEIGHT + TOP - 42 - 8 - hub)
+  end
   if ns.LedgerView then
     self.ledgerView = ns.LedgerView.new(self, self.addon)
     self.ledgerPanel = self.ledgerView:build(f, SIDEBAR + 16, TOP - 42, LIST_WIDTH, HEIGHT + TOP - 42 - 8)
@@ -1132,7 +1137,7 @@ function Window:renderView()
     and not (view == "auctions" and self.myAuctionsPanel) and not (view == "ledger" and self.ledgerPanel)
     and not (view == "bids" and self.myBidsPanel) and not (view == "investments" and self.investmentsPanel)
     and not (view == "orders" and self.buyOrdersPanel) and not (view == "crafting" and self.craftingPanel)
-    and not (view == "itemsnipe" and self.itemSnipePanel))
+    and not (view == "itemsnipe" and self.itemSnipePanel) and not (view == "vendorflip" and self.vendorFlipPanel))
   self:widenMain(view == "browse" and self.browsePanel ~= nil and self.browseView:wide())
   self:applyPane()
   if self.browsePanel then self.browsePanel:SetShown(view == "browse") end
@@ -1152,6 +1157,8 @@ function Window:renderView()
   if view ~= "orders" and self.buyOrdersView then self.buyOrdersView:hide() end
   if self.itemSnipePanel then self.itemSnipePanel:SetShown(view == "itemsnipe") end
   if view ~= "itemsnipe" and self.itemSnipeView then self.itemSnipeView:hide() end
+  if self.vendorFlipPanel then self.vendorFlipPanel:SetShown(view == "vendorflip") end
+  if view ~= "vendorflip" and self.vendorFlipView then self.vendorFlipView:hide() end
   if self.myBidsPanel then self.myBidsPanel:SetShown(view == "bids") end
   if view ~= "bids" and self.myBidsView then self.myBidsView:hide() end
   if view ~= "settings" and self.settingsView then self.settingsView:hide() end
@@ -1187,6 +1194,8 @@ function Window:renderView()
     self.buyOrdersView:show()
   elseif view == "itemsnipe" and self.itemSnipeView then
     self.itemSnipeView:show()
+  elseif view == "vendorflip" and self.vendorFlipView then
+    self.vendorFlipView:show()
   elseif view == "crafting" and self.craftingView then
     self.craftingView:show()
   else
@@ -1295,7 +1304,7 @@ function Window:viewObject(view)
   return ({ post = self.postView, auctions = self.myAuctionsView, browse = self.browseView,
     bids = self.myBidsView, disenchant = self.disenchantView, ledger = self.ledgerView,
     settings = self.settingsView, investments = self.investmentsView, orders = self.buyOrdersView,
-    crafting = self.craftingView, itemsnipe = self.itemSnipeView })[view]
+    crafting = self.craftingView, itemsnipe = self.itemSnipeView, vendorflip = self.vendorFlipView })[view]
 end
 
 -- Columns laid out for the default list width, laid out for listWidth the way buildRows places them:

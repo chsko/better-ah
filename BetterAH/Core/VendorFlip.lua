@@ -51,7 +51,9 @@ function VendorFlip.new(store, data)
   if type(store) ~= "table" then store = {} end
   if type(store.paid) ~= "table" then store.paid = {} end
   if type(store.held) ~= "table" then store.held = {} end
-  if store.on == nil then store.on = true end
+  -- Off until ticked on the Vendor tab: Start shouldn't sweep the whole AH for someone who never asked to.
+  -- v2: a store saved by the first build (on by default) starts off once too.
+  if store.on == nil or store.v ~= 2 then store.on, store.v = false, 2 end
   for id, paid in pairs(store.paid) do
     local p = num(paid)
     if type(id) ~= "number" or not p or p < 0 then store.paid[id] = nil else store.paid[id] = p end

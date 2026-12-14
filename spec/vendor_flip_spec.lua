@@ -125,7 +125,14 @@ describe("VendorFlip (#492)", function()
         { n = 2, t = 8 } }, [4] = "bad", [5] = { { n = 1 } } } })
       assert.same({ [2] = 5, [6] = 7 }, v.store.paid)
       assert.same({ [3] = 2 }, v:heldAll())
-      assert.is_true(v.store.on)
+      assert.is_false(v.store.on)
+    end)
+
+    it("turns the sweep off once for a store saved by the first build, then keeps the player's tick", function()
+      local v = VendorFlip.new({ on = true })
+      assert.same({ false, 2 }, { v.store.on, v.store.v })
+      v.store.on = true
+      assert.is_true(VendorFlip.new(v.store).store.on)
     end)
   end)
 

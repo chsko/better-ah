@@ -16,7 +16,7 @@ DetailPane.MIN_COLUMN = 40
 -- not Disenchant snipe, whose band graphs are drawn for the default width.
 DetailPane.VIEWS = { post = true, auctions = true, browse = true, bids = true, ledger = true, prices = true,
   alts = true, investments = true, orders = true, crafting = true,
-  itemsnipe = true }
+  itemsnipe = true, vendorflip = true }
 
 function DetailPane.resizable(view)
   return DetailPane.VIEWS[view] == true

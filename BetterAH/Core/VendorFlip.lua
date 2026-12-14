@@ -320,5 +320,49 @@ function VendorFlip:sellPlan(bags, priceOf)
 end
 
 
+-- Vendor flips in Snipe Results (#516): one row per item with a Vendor flip buy or sale in the Ledger since
+-- from. entries: Ledger entries; heldOf(id): units held now. Row: { id, name, n (units
+-- bought), spent, sold (units), sales (what merchants paid), heldN, held (cost of those held), earned =
+-- sales + held - spent }. Rows by name; total sums them.
+function VendorFlip.results(entries, from, heldOf)
+  local byId, rows = {}, {}
+  for _, e in ipairs(entries or {}) do
+    local id = tonumber(e.item)
+    if id and e.src == "Vendor flip" and (tonumber(e.t) or 0) >= (from or 0)
+      and (e.k == "buy" or e.k == "sale") then
+      local r = byId[id]
+      if not r then
+        r = { id = id, name = e.name, n = 0, spent = 0, sold = 0, sales = 0, heldN = 0, held = 0 }
+        byId[id] = r
+        rows[#rows + 1] = r
+      end
+      if e.k == "buy" then
+        r.n, r.spent = r.n + (tonumber(e.n) or 0), r.spent + (tonumber(e.c) or 0)
+      else
+        r.sold, r.sales = r.sold + (tonumber(e.n) or 0), r.sales + (tonumber(e.c) or 0)
+      end
+      if (not r.name or r.name == "?") and e.name then r.name = e.name end
+    end
+  end
+  local total = { name = "Vendor flips", n = 0, spent = 0, sold = 0, sales = 0, heldN = 0, held = 0, earned = 0 }
+  local kept = {}
+  for _, r in ipairs(rows) do
+    -- Only what this period bought counts: a sale of units bought before it would be income with no cost.
+    if r.n > 0 then kept[#kept + 1] = r end
+    if r.sold > r.n then r.sales, r.sold = math.floor(r.sales * r.n / r.sold + 0.5), r.n end
+  end
+  rows = kept
+  for _, r in ipairs(rows) do
+    local n = heldOf and tonumber((heldOf(r.id))) or 0
+    -- Held: units still in the bags, never more than this period bought and didn't sell, at their average cost.
+    r.heldN = math.max(0, math.min(n, r.n - r.sold))
+    r.held = math.floor(r.spent * r.heldN / r.n + 0.5)
+    r.earned = r.sales + r.held - r.spent
+    for _, k in ipairs({ "n", "spent", "sold", "sales", "heldN", "held", "earned" }) do total[k] = total[k] + r[k] end
+  end
+  table.sort(rows, function(a, b) return tostring(a.name) < tostring(b.name) end)
+  return { rows = rows, total = total }
+end
+
 ns.VendorFlip = VendorFlip
 return VendorFlip

@@ -43,9 +43,25 @@ function ResultsView.rowName(row)
   return row.name .. " " .. ns.DisenchantView.range(row.min, max)
 end
 
+-- A flip's name; the Ledger keeps "?" when the game hadn't told it.
+function ResultsView.flipName(row)
+  return (row.name and row.name ~= "?") and row.name or ("Item " .. tostring(row.id))
+end
+
 -- The cells of one list row, as text: name, greens, spent, Sales (row.earned), not sold, used, waiting,
 -- Earned (row.profit, #474).
 function ResultsView.cells(row)
+  if row.vendorHead then return { "VENDOR FLIPS", "Bought", "Spent", "Sold", "Held", "", "", "Earned" } end
+  if row.vendor then
+    -- Nothing sold yet: the flips are still in the bags, so Earned would only read as their cost.
+    local earned = (row.sold == 0 and row.heldN == row.n) and "held" or ResultsView.signed(row.earned)
+    return { ResultsView.flipName(row), tostring(row.n), money(row.spent), money(row.sales), money(row.held),
+      "", "", earned }
+  end
+  if row.noGreens then
+    return { row.name, "", money(row.spent), money(row.earned), money(row.unsold), "", "",
+      ResultsView.signed(row.profit) }
+  end
   return { ResultsView.rowName(row), tostring(row.greens), money(row.spent), money(row.earned),
     money(row.unsold), money(row.used), tostring(row.waiting.n), ResultsView.signed(row.profit) }
 end
@@ -153,7 +169,7 @@ end
 function ResultsView:select(index)
   self:closeMenu()
   local row = self.shown and self.shown[index]
-  if not row then return end
+  if not row or row.vendorHead then return end
   local key = ResultsView.key(row)
   self.selected = self.selected ~= key and key or nil
   self:draw()
@@ -167,6 +183,8 @@ function ResultsView:scroll(offset)
 end
 
 function ResultsView.key(row)
+  if row.vendor then return "vendor:" .. tostring(row.id) end
+  if row.vendorHead then return "vendorHead" end
   return row.total and "total" or (tostring(row.name) .. ":" .. tostring(row.min) .. ":" .. tostring(row.max))
 end
 
@@ -197,15 +215,29 @@ function ResultsView:owned()
   return function(id) return (records:count("i:" .. id)) end
 end
 
+-- When the chosen period starts (nil for all time).
+function ResultsView:from(now)
+  local offset = ns.LedgerView and ns.LedgerView.utcOffset(self.env, now) or 0
+  return ns.Ledger.periodStart(self.period, now, offset)
+end
+
 -- The results for the chosen period, or nil when there is nothing to add up yet.
 function ResultsView:results(now)
   local profit = self.addon.snipeProfit
   if not profit then return nil end
-  local offset = ns.LedgerView and ns.LedgerView.utcOffset(self.env, now) or 0
-  local from = ns.Ledger.periodStart(self.period, now, offset)
+  local from = self:from(now)
   local ledger = self.addon.ledger
   local sales = ledger and ledger.store and ledger.store.entries or {}
   return profit:results(from or 0, sales, self:valueOf(self.window:market(), now), self:owned())
+end
+
+-- Vendor flips bought or sold in the chosen period (#516): Core/VendorFlip.lua adds them up from the Ledger.
+function ResultsView:vendorResults(now)
+  local ledger, flip = self.addon.ledger, self.addon.vendorFlip
+  local entries = ledger and ledger.store and ledger.store.entries
+  if not entries or not ns.VendorFlip then return nil end
+  local heldOf = flip and function(id) return flip:held(id) end
+  return ns.VendorFlip.results(entries, self:from(now) or 0, heldOf)
 end
 
 -- The status line: how many disenchants are recorded and when the last was.
@@ -231,10 +263,31 @@ function ResultsView:render()
   self.status:SetText(self:statusText(now))
   local r = self:results(now)
   local shown = {}
+  local total
   if r and #r.rows > 0 then
     for _, row in ipairs(r.rows) do shown[#shown + 1] = row end
-    r.total.total = true
-    shown[#shown + 1] = r.total
+    total = {}
+    for k, v in pairs(r.total) do total[k] = v end
+  end
+  -- Vendor flips (#516): their own heading and rows under the targets, counted in the one Total.
+  local v = self:vendorResults(now)
+  if v and #v.rows > 0 then
+    shown[#shown + 1] = { vendorHead = true }
+    for _, row in ipairs(v.rows) do
+      row.vendor = true
+      shown[#shown + 1] = row
+    end
+    total = total or { name = "Total", greens = 0, spent = 0, earned = 0, unsold = 0, used = 0, waiting = { n = 0 },
+      profit = 0, noGreens = true }
+    total.greensProfit, total.flips = total.profit, v.total
+    total.spent = total.spent + v.total.spent
+    total.earned = total.earned + v.total.sales
+    total.unsold = total.unsold + v.total.held
+    total.profit = total.profit + v.total.earned
+  end
+  if total then
+    total.total = true
+    shown[#shown + 1] = total
   end
   self.shown = shown
   self:draw()
@@ -249,8 +302,17 @@ function ResultsView:draw()
     if row then
       local texts = ResultsView.cells(row)
       for c = 1, #ResultsView.COLUMNS do cells[c]:SetText(texts[c]) end
-      color(cells[1], row.total and { 1, 0.82, 0 } or row.other and ResultsView.GREY or ResultsView.GREEN)
-      color(cells[8], row.profit < 0 and ResultsView.DOWN or ResultsView.UP)
+      local gold = { 1, 0.82, 0 }
+      for c = 2, 7 do color(cells[c], row.vendorHead and gold or { 1, 1, 1 }) end
+      if row.vendorHead then
+        color(cells[1], gold)
+        color(cells[8], gold)
+      else
+        color(cells[1], row.total and gold or (row.other or row.vendor) and ResultsView.GREY or ResultsView.GREEN)
+        local held = row.vendor and row.sold == 0 and row.heldN == row.n
+        color(cells[8], held and ResultsView.GREY or ((row.profit or row.earned) < 0 and ResultsView.DOWN
+          or ResultsView.UP))
+      end
       cells.button:Show()
       cells.button.selectedTexture:SetShown(ResultsView.key(row) == self.selected)
     else
@@ -281,6 +343,8 @@ function ResultsView:renderDetail()
     w.detailBody:SetText(#(self.shown or {}) > 0 and "Select a row to see its mats." or "")
     return
   end
+  if row.vendor then return self:renderVendor(row) end
+  if row.flips then return self:renderTotal(row) end
   w.detailTitle:SetText(row.total and "All greens" or ResultsView.rowName(row))
   w.detailBody:SetText("")
   local periodName = ""
@@ -318,6 +382,38 @@ function ResultsView:renderDetail()
   if more > 0 then held = string.format("%d more mat%s. %s", more, more == 1 and "" or "s", held) end
   self.held:SetText(held)
   self.detail:Show()
+end
+
+-- The Total's detail once vendor flips count in it (#516): what greens and flips each earned.
+function ResultsView:renderTotal(row)
+  local w, f = self.window, row.flips
+  self.detail:Hide()
+  w.detailTitle:SetText("All results")
+  local lines = {}
+  if not row.noGreens then
+    lines[#lines + 1] = string.format("Greens: %d, earned %s", row.greens, ResultsView.signed(row.greensProfit))
+  end
+  lines[#lines + 1] = string.format("Vendor flips: %d bought, earned %s", f.n, ResultsView.signed(f.earned))
+  lines[#lines + 1] = "Total earned: " .. ResultsView.signed(row.profit)
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "Not sold counts held mats at market value and held flips at what they cost."
+  w.detailBody:SetText(table.concat(lines, "\n"))
+end
+
+-- A vendor flip row's detail (#516): what was bought, sold to merchants and is still held.
+function ResultsView:renderVendor(row)
+  local w = self.window
+  self.detail:Hide()
+  w.detailTitle:SetText(ResultsView.flipName(row))
+  local lines = {
+    string.format("Bought: %d for %s", row.n, money(row.spent)),
+    string.format("Sold to merchants: %d for %s", row.sold, money(row.sales)),
+    string.format("Held: %d, cost %s", row.heldN, money(row.held)),
+    "Earned: " .. ResultsView.signed(row.earned),
+    "",
+    "Held flips count at what they cost. Sell them with Sell flips at a merchant.",
+  }
+  w.detailBody:SetText(table.concat(lines, "\n"))
 end
 
 ns.ResultsView = ResultsView

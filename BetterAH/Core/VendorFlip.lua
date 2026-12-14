@@ -95,11 +95,17 @@ function VendorFlip:listPrice(id)
   return nil
 end
 
+-- The game's own sell price (clientEach, nil while the item isn't loaded) is what a merchant pays, so the list
+-- never goes above it (#522): Six Demon Bag is listed at 1g 54s 95c and sells for 1g 20s 2c. A game price of 0
+-- means no merchant buys it.
 function VendorFlip:priceOf(id, clientEach)
   local listed = self:listPrice(id)
   if listed == 0 then return nil end
+  local client = num(clientEach)
+  if client and client <= 0 then return nil end
+  if client then client = math.floor(client + 0.5) end
+  if listed and client and client < listed then return client, "client" end
   if listed then return listed, "list" end
-  local client = positive(clientEach)
   if client then return client, "client" end
   return nil
 end

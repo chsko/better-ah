@@ -173,4 +173,16 @@ describe("VendorFlipView (#493)", function()
     v:read("10:40:0", v.candidates["10:40:0"], { { unit = 10200, count = 1, ownCount = 0, auctionID = 7 } })
     assert.equal(0, #v:engineFinds())
   end)
+  it("buys only as many units of a stack as fit Max per buy (#511)", function()
+    local v = view()
+    local old = ns.SnipeView
+    ns.SnipeView = { settings = function() return { maxBuy = 2500 } end }
+    v:swept(1, { rows[1] }, 1)
+    v:read("14047:0:0", v.candidates["14047:0:0"], { { unit = 200, count = 10, ownCount = 0 },
+      { unit = 300, count = 4, ownCount = 0 } })
+    local f = v:engineFinds()[1]
+    assert.same({ 11, 2300 }, { f.n, f.price })
+    assert.equal(11, v:engineCard(f).qty.max)
+    ns.SnipeView = old
+  end)
 end)

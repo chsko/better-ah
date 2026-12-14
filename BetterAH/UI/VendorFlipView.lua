@@ -438,6 +438,16 @@ function View:quantityOf(id, pays)
   return math.max(1, math.min(pays, n))
 end
 
+-- The units of a read stackable one buy may take: those that pay, within Max per buy (#511).
+function View:limitOf(look)
+  local maxBuy = ns.SnipeView and ns.SnipeView.settings(self.addon).maxBuy or 0
+  local n = look.pays
+  if maxBuy > 0 then
+    while n > 0 and (ns.VendorFlip.costOf(look.listings, n) or 0) > maxBuy do n = n - 1 end
+  end
+  return n
+end
+
 -- Finds: a looked-up single item gives one find per auction that pays; a looked-up stackable one find of the
 -- chosen quantity; a candidate not read yet one find at its browse price (bought after a read).
 function View:engineFinds()
@@ -451,8 +461,9 @@ function View:engineFinds()
       if look and look.commodity then
         -- Units that pay at today's min % (the min may have been raised since the read).
         look.pays = ns.VendorFlip.unitsThatPay(look.listings, c.vendor, minPct)
-        if look.pays > 0 then
-          local n = self:quantityOf(c.id, look.pays)
+        look.limit = self:limitOf(look)
+        if look.limit > 0 then
+          local n = self:quantityOf(c.id, look.limit)
           local cost = ns.VendorFlip.costOf(look.listings, n)
           if cost then
             -- The id carries n and cost: a card that changed is shown again, never bought unseen (#267).
@@ -500,7 +511,7 @@ end
 function View:engineStill(find)
   if not find.n then return true end
   local look = self.looked[keyText(find.ref.itemKey)]
-  local n = look and self:quantityOf(find.ref.id, look.pays)
+  local n = look and self:quantityOf(find.ref.id, look.limit or look.pays)
   local cost = look and n and ns.VendorFlip.costOf(look.listings, n)
   if cost == find.price and n == find.n then return true end
   return false, "The card changed. Check it, then buy."
@@ -582,8 +593,8 @@ function View:engineCard(find)
     local look = self.looked[keyText(c.itemKey)]
     local _, pct = ns.VendorFlip.profit(find.price, find.n, c.vendor)
     return { what = what, buy = string.format("Buy %d for %s", find.n, money(find.price)),
-      qty = { n = find.n, max = look and look.pays or find.n, label = string.format("Buy how many (%d pay)",
-        look and look.pays or find.n) }, lines = {
+      qty = { n = find.n, max = look and (look.limit or look.pays) or find.n,
+        label = string.format("Buy how many (%d pay)", look and look.pays or find.n) }, lines = {
         color(col.dim, "Buyout: ") .. money(find.price) .. color(col.dim, string.format(" (%d)", find.n)),
         color(col.dim, "Vendor pays: ") .. money(c.vendor * find.n),
         color(col.dim, "Profit %: ") .. color(col.good, string.format("+%d%%", math.floor(pct or 0))),
@@ -603,7 +614,7 @@ function View:engineSetQty(find, n)
   if not (look and look.commodity) then return end
   n = tonumber(n)
   if not n then return end
-  self.qty[find.ref.id] = math.max(1, math.min(look.pays, math.floor(n)))
+  self.qty[find.ref.id] = math.max(1, math.min(look.limit or look.pays, math.floor(n)))
 end
 
 function View:after(seconds, fn)

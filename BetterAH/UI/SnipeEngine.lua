@@ -106,12 +106,23 @@ function Engine:finds(quick)
   local cache, now = self.findsCache, self:fineTime()
   if not quick and cache and now - cache.at < Engine.FINDS_FOR and now >= cache.at then return cache.list end
   local all, total = {}, 0
+  local maxBuy = self:settings().maxBuy or 0
+  self.overMax = self.overMax or {}
   for _, src in ipairs(self:sources()) do
     -- A source with many finds hands over its best few and how many it has in all (the disenchant one, #484).
     local list, count = src:engineFinds(quick)
     local kept = 0
     for _, f in ipairs(list) do
-      if not self.passed[f.id] then
+      -- A find dearer than Max per buy is left out, said once (#511): it would sit on the card unbuyable.
+      local over = maxBuy > 0 and (tonumber(f.price) or 0) > maxBuy and not f.unread
+      -- Said once per item and kind: an order's or a stack's id changes with its size and cost.
+      local said = (f.kind or "") .. ":" .. tostring(f.name or f.id)
+      if over and not self.overMax[said] then
+        self.overMax[said] = true
+        self:say(string.format("Skipped %s: %s is over Max per buy (%s).", f.name or "an item", money(f.price),
+          money(maxBuy)))
+      end
+      if not self.passed[f.id] and not over then
         f.src, f.kind = src, src.kind
         all[#all + 1] = f
         kept = kept + 1
@@ -141,7 +152,7 @@ end
 function Engine:canBuy(find)
   local s, api = self:settings(), self:api()
   local cash = api and api:money()
-  local ok, why = ns.SnipeQueue.canBuy(find.price, cash, s.keep, s.cap, self.spent)
+  local ok, why = ns.SnipeQueue.canBuy(find.price, cash, s.keep, s.cap, self.spent, s.maxBuy)
   if not ok then return ok, why end
   local held = 0
   for _, src in ipairs(self:sources()) do held = held + (src.engineHeld and src:engineHeld() or 0) end
@@ -213,7 +224,7 @@ function Engine:start()
   end
   self.running, self.run, self.message, self.problem = true, {}, nil, nil
   self.schedule = ns.SnipeQueue.Schedule.new()
-  self.log, self.spent, self.passed, self.seen = {}, 0, {}, {}
+  self.log, self.spent, self.passed, self.seen, self.overMax = {}, 0, {}, {}, {}
   -- What this session bought and missed, and when it ran (#486): shown on the pane, kept after Stop.
   self.boughtCount, self.missedCount, self.startedAt, self.endedAt = 0, 0, self:now(), nil
   self.shownId, self.swappedAt, self.wantBuyAt, self.cardNote = nil, nil, nil, nil
@@ -564,7 +575,7 @@ function Engine:layoutPane(detailWidth)
   self.cardHover:SetWidth(width)
   self.buyButton:SetWidth(width - 64)
   self.qtyRow:SetWidth(width)
-  for _, e in ipairs({ self.capInput, self.keepInput }) do
+  for _, e in ipairs({ self.maxInput, self.capInput, self.keepInput }) do
     e:ClearAllPoints()
     e:SetPoint("BOTTOMLEFT", self.box, "BOTTOMLEFT", width - 80, e.y)
   end
@@ -799,8 +810,8 @@ end
 -- The session block's numbers: { label, width } (#486). 50 + 6 + 104 + 6 + 50 = the card's 216.
 Engine.STATS = { { "bought", 50 }, { "spent", 104 }, { "missed", 50 } }
 
--- The spend cap, gold to keep and sound rows at the bottom of the card's pane, with a gap above them.
-Engine.SETTINGS_HEIGHT = 80
+-- The max per buy, spend cap, gold to keep and sound rows at the bottom of the card's pane, with a gap above them.
+Engine.SETTINGS_HEIGHT = 104
 
 function Engine:buildSettings(box, width)
   local env = self.env
@@ -824,6 +835,8 @@ function Engine:buildSettings(box, width)
     ns.Window.tooltip(env, e, label, tip)
     return e
   end
+  self.maxInput = field("Max per buy", 72, "maxBuy", "The most one buy may cost, like 10g. Dearer finds are "
+    .. "skipped and logged. Empty or 0 for no limit.")
   self.capInput = field("Spend cap", 48, "cap", "The most to spend in one sniping session, on every kind of "
     .. "find, like 50g. Empty or 0 for no cap.")
   self.keepInput = field("Gold to keep", 24, "keep", "Buying never takes you below this, like 20g. Empty or 0 "
@@ -917,6 +930,7 @@ function Engine:showCard()
   local function fill(box, amount)
     if not (box.HasFocus and box:HasFocus()) then box:SetText(amount > 0 and money(amount) or "") end
   end
+  fill(self.maxInput, s.maxBuy)
   fill(self.capInput, s.cap)
   fill(self.keepInput, s.keep)
   self.soundBox:SetChecked(s.sound)

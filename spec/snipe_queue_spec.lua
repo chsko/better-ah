@@ -234,6 +234,12 @@ describe("SnipeQueue", function()
   end)
 
   describe("canBuy", function()
+    it("refuses one buy dearer than the max per buy (#511), 0 for no limit", function()
+      assert.same({ false, "over your max per buy" }, { Q.canBuy(100001, 10 ^ 9, 0, 0, 0, 100000) })
+      assert.is_true(Q.canBuy(100000, 10 ^ 9, 0, 0, 0, 100000))
+      assert.is_true(Q.canBuy(10 ^ 7, 10 ^ 9, 0, 0, 0, 0))
+    end)
+
     it("allows a buy that keeps gold to keep and the cap", function()
       assert.is_true(Q.canBuy(1000, 50000, 40000, 0, 0))
       assert.is_true(Q.canBuy(1000, 50000, 0, 2000, 1000))

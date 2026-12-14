@@ -7817,6 +7817,15 @@ describe("Item snipe running (#444)", function()
     assert.equal(1, #env.bids)
   end)
 
+  it("skips a find dearer than Max per buy and says so once (#511)", function()
+    local _, w, ns, v = running({ mode = "any", listings = { item = true,
+      { auctionID = 7, buyoutAmount = 2000000, minBid = 1, timeLeft = 2, owners = { "Mirelle" } } } })
+    assert.is_nil(w.snipeEngine:top())
+    assert.matches("Skipped Battleforge Shoulderpads: 200g 0s 0c is over Max per buy %(10g 0s 0c%)",
+      v.logText:GetText())
+    assert.equal(ns.Money.format(100000), w.snipeEngine.maxInput:GetText())
+  end)
+
   it("offers any listing for an any-price snipe", function()
     local _, _, _, v = running({ mode = "any" })
     assert.matches("Buy for 12s 50c", v.buyButton:GetText())
@@ -7900,6 +7909,11 @@ describe("Item snipe running (#444)", function()
     v.buyButton:Click()
     env.runTimers()
     assert.equal("12s 50c", v.spentText:GetText())
+    local before = w.buyOrdersView.plans[1].n
+    e:saveSetting("maxBuy", "6s")
+    assert.equal(1, w.buyOrdersView.plans[1].n, "an order's buy fits Max per buy (#511): one unit at 5s 10c")
+    assert.is_true(before > 1)
+    e:saveSetting("maxBuy", "")
     e:saveSetting("cap", "15s")
     w.buyOrdersView:replanAll()
     assert.is_nil(w.buyOrdersView.plans[1], "the cap leaves 2s 50c: not one unit at 5s 10c")

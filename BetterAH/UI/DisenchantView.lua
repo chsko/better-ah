@@ -14,10 +14,11 @@ DisenchantView.__index = DisenchantView
 -- Laid out to fit beside the scroll bar (518 px): the names keep their room, the money columns give it up.
 -- The target name already says its item types ("Armor, ilvl 26-30"), so the list has no column for them.
 -- Cheapest and Profit now are the target's best listing right now (#246). Target profit, the profit the
--- target asks for, sits right beside Profit now so the two compare at a glance (#283).
+-- target asks for, sits right beside Profit now so the two compare at a glance (#283). Every is about how
+-- often the snipe session checks the target (#463).
 DisenchantView.TARGET_COLUMNS = {
-  { "", 4, 18 }, { "Target", 26, 140, "LEFT" }, { "Worth", 168, 64 }, { "Max price", 234, 68 },
-  { "Cheapest", 304, 68 }, { "Target profit", 374, 68 }, { "Profit now", 444, 70 },
+  { "", 4, 18 }, { "Target", 26, 140, "LEFT" }, { "Worth", 168, 58 }, { "Max price", 228, 62 },
+  { "Cheapest", 292, 62 }, { "Target profit", 356, 64 }, { "Profit now", 422, 60 }, { "Every", 484, 34 },
 }
 -- Profit now's colour and row tint per Targets.best status: green the sniper buys it, yellow some profit
 -- but less than the target asks, red a loss.
@@ -1193,6 +1194,8 @@ function DisenchantView:renderTargets(key, opts)
   if self.target and not list[self.target] then self.target = nil end
   local shown = ns.Targets.visible(list, self:filter())
   self.shown = shown
+  local snipeEngine = self.window.snipeEngine
+  local every = snipeEngine and snipeEngine:everyByKey() or {}
   local money = ns.Money.format
   self.targetOffset = math.max(0, math.min(self.targetOffset, #shown - #self.targetRows))
   ns.Window.syncScrollBar(self.targetRows.scrollBar, self.targetOffset, #shown)
@@ -1220,6 +1223,8 @@ function DisenchantView:renderTargets(key, opts)
       cells[5]:SetText(now.best and money(now.best.price) or "-")
       cells[6]:SetText(DisenchantView.targetProfitText(t, worth))
       cells[7]:SetText(DisenchantView.nowText(now))
+      cells[8]:SetText(ns.SnipeEngine and ns.SnipeEngine.everyText(every["de:" .. tostring(t)], t.enabled)
+        or "")
       local color = now.best and DisenchantView.NOW_COLORS[now.best.status]
       if color then cells[7]:SetTextColor(color[1], color[2], color[3]) else cells[7]:SetTextColor(0.62, 0.62, 0.62) end
       local tint = t.enabled and now.best and now.best.status ~= "loss" and color

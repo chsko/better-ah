@@ -461,6 +461,7 @@ function Window.layoutRows(rows, panel, columns, listWidth)
             cell:SetPoint("LEFT", row.button, "LEFT", col[2], 0)
           end
           cell:SetWidth(col[3])
+          cell:SetShown(not col.hidden)
         end
       end
     end
@@ -1303,13 +1304,19 @@ end
 function Window.fitColumns(columns, listWidth, scrolls, flex)
   if ns.DetailPane then columns = ns.DetailPane.columns(columns, listWidth, flex) end
   local width = scrolls and (listWidth - SCROLL_ROOM) or listWidth
-  local last = columns[#columns]
+  -- Trailing columns marked optional (field 5) give way first when the list is too narrow for them (#463).
+  local fits = #columns
+  while fits > 1 and columns[fits][5] == "optional" and columns[fits][2] + columns[fits][3] > width do
+    fits = fits - 1
+  end
+  local last = columns[fits]
   local scale = (last[2] + last[3] > width) and width / listWidth or 1
   local out = {}
   for i, col in ipairs(columns) do
     local copy = {}
     for k, v in pairs(col) do copy[k] = v end
     copy[2], copy[3] = math.floor(col[2] * scale + 0.5), math.floor(col[3] * scale)
+    if i > fits then copy.hidden = true end
     out[i] = copy
   end
   return out

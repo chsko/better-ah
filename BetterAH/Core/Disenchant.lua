@@ -255,10 +255,10 @@ function Disenchant.value(info, priceOf, opts)
 end
 
 -- What selling the materials brings in after the auction house's 5% cut and the deposits, in copper.
-Disenchant.AH_CUT = 0.05
+Disenchant.AH_CUT = ns.Outlook.AH_CUT
 function Disenchant.net(value, deposit)
   if not value then return nil end
-  return math.floor(value * (1 - Disenchant.AH_CUT)) - math.floor(tonumber(deposit) or 0)
+  return ns.Outlook.afterCut(value) - math.floor(tonumber(deposit) or 0)
 end
 
 ns.Disenchant = Disenchant

@@ -143,14 +143,22 @@ describe("Investments", function()
   end)
 
   describe("position", function()
-    it("values the units left at the price now, after the cut", function()
+    it("values the units left 1c under the cheapest listing now, after the cut (Profit now, #468)", function()
       local p = Investments.position(book:add(swift()), 780, NOW)
       assert.equal(200, p.left)
       assert.equal(104000, p.cost)
-      -- 200 x 7s 80c = 15g 60s, less 5% = 14g 82s
-      assert.equal(148200, p.worth)
-      assert.equal(44200, p.profit)
+      -- 200 x 7s 79c = 15g 58s, less 5% = 14g 80s 10c
+      assert.equal(148010, p.worth)
+      assert.equal(44010, p.profit)
       assert.equal("waiting", p.status)
+    end)
+
+    it("values the units left at what Outlook says they sell for, marked est. at market value (#468)", function()
+      local p = Investments.position(book:add(swift()), nil, NOW, 797, true)
+      assert.equal(ns.Outlook.afterCut(200 * 797), p.worth)
+      assert.is_true(p.est)
+      assert.equal("waiting", p.status, "the status still goes by the cheapest listing")
+      assert.is_true(Investments.totals({ p }).est)
     end)
 
     it("has no worth or profit without a price", function()
@@ -206,8 +214,8 @@ describe("Investments", function()
       local b = Investments.position(book:add(swift({ name = "Kingsblood", n = 10, cost = 2200 })), nil, NOW)
       local t = Investments.totals({ a, b })
       assert.equal(104000 + 22000, t.cost)
-      assert.equal(148200, t.worth)
-      assert.equal(44200, t.profit)
+      assert.equal(148010, t.worth)
+      assert.equal(44010, t.profit)
       assert.equal(1, t.unpriced)
     end)
   end)
@@ -327,7 +335,7 @@ describe("Investments", function()
       local p = Investments.position(a, 3000, NOW)
       assert.same({ 40, 40, 117800 }, { p.left, p.sold, p.soldNet })
       assert.equal(117800 - 40 * 2200, p.realized) -- +2g 98s
-      assert.equal(114000 - 88000, p.unrealized) -- 40 x 30s after the cut - cost
+      assert.equal(113962 - 88000, p.unrealized) -- 40 x 29s 99c after the cut - cost
       assert.equal(p.realized + p.unrealized, p.profit)
     end)
 

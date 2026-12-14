@@ -24,7 +24,7 @@ ns = ns or {}
 
 local MyAuctions = {}
 
-MyAuctions.CUT = 0.05 -- the auction house's cut of a sale
+MyAuctions.CUT = ns.Outlook.AH_CUT -- the auction house's cut of a sale (Outlook, #468)
 MyAuctions.SOON = 2 * 60 * 60 -- "ending soon" in the totals
 MyAuctions.ORDER = { undercut = 1, bid = 2, failed = 3, checking = 4, unchecked = 5, nobuyout = 6, lowest = 7,
   sold = 8 }
@@ -122,7 +122,7 @@ end
 
 -- What a sale brings in after the auction house cut, in whole copper.
 function MyAuctions.net(copper)
-  return math.floor(copper * (1 - MyAuctions.CUT) + 0.5)
+  return ns.Outlook.afterCut(copper)
 end
 
 -- What a sold auction sold for, before the cut, in whole copper.

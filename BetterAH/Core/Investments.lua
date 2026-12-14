@@ -29,10 +29,6 @@ local function bare(v)
   return v ~= "" and v or nil
 end
 
-local function net(copper)
-  return ns.MyAuctions.net(copper)
-end
-
 function Investments.new(store)
   store = type(store) == "table" and store or {}
   if type(store.list) ~= "table" then store.list = {} end
@@ -211,21 +207,25 @@ function Investments:sync(entries)
   end
 end
 
--- Where an investment stands at time now, with price = what one unit sells for now (the latest scan's
--- cheapest), or nil when unknown:
+-- Where an investment stands at time now, with price = the latest scan's cheapest listing (for the status),
+-- or nil when unknown, and sell = what one unit sells for now (Outlook.sellPrice, #468) with est = true when
+-- that is market value. Without sell, a price is undercut by 1c, never estimated. Returns:
 --   { left, sold, soldNet = gold the sold units brought after the cut, cost = cost of the units left,
---   worth = the units left at price after the cut (nil without a price), unrealized = worth - cost (nil
+--   worth = the units left at sell after the cut (nil without one), est, unrealized = worth - cost (nil
 --   without a price), realized = soldNet - the sold units' cost, profit = realized + unrealized (realized
 --   alone with nothing left; nil without a price while units are left), daysLeft = whole days to the
 --   sell-by date (nil without one), status = "buying" | "done" | "sellby" | "high" | "low" | "waiting" }.
-function Investments.position(inv, price, now)
+function Investments.position(inv, price, now, sell, est)
   local sold, soldNet = soldOf(inv)
   local left = Investments.left(inv)
   local p = { left = left, sold = sold, soldNet = soldNet, cost = left * inv.cost,
     realized = soldNet - sold * inv.cost }
   price = tonumber(price)
-  if price then
-    p.worth = net(left * price)
+  sell = tonumber(sell)
+  if not sell and price then sell, est = math.max(1, math.floor(price) - 1), false end
+  if sell then
+    p.worth = ns.Outlook.afterCut(left * sell)
+    p.est = est and left > 0 or nil
     p.unrealized = p.worth - p.cost
     p.profit = p.realized + p.unrealized
   elseif left == 0 then
@@ -380,6 +380,7 @@ function Investments.totals(positions)
     if p.worth then
       t.worth = t.worth + p.worth
       t.profit = t.profit + p.unrealized
+      if p.est then t.est = true end
     elseif p.left > 0 then
       t.unpriced = t.unpriced + 1
     end

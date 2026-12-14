@@ -53,8 +53,24 @@ describe("TooltipHook", function()
     assert.equal("   Large Glimmering Shard | 5% · 1", lines[7])
     assert.equal("   " .. ns.TooltipPrices.SALVAGER_LINE, lines[8])
     assert.equal("You paid | 2g 10s 0c", lines[9])
-    assert.equal("Profit if sold | +1g 89s 0c", lines[10])
+    assert.equal("Profit now | +1g 89s 0c est.", lines[10], "no scan of it: market value, marked est. (#468)")
     assert.matches("^Profit if disenchanted | ", lines[11])
+  end)
+
+  it("prices Profit now from a fresh scan with Min buyout off, matching the player's own auction (#468)", function()
+    ns.tooltipSettings = { lowest = false, disenchant = false, materials = false }
+    ns.prices:importPrices("/Normal/Horde", env.now, { ["i:4251"] = { value = 42000 } })
+    ns.prices:recordSeen("/Normal/Horde", env.now - 60, { ["i:4251"] = { lowest = 30000, quantity = 3 } })
+    ns.purchases:bought(4251, link, 1, 21000, env.now)
+    ns.TooltipHook.new(env, ns):onItem(tip)
+    -- 1c under 3g: 29,999 x 0.95 = 28,499, less 2g 10s.
+    assert.equal("Profit now | +74s 99c", lines[#lines])
+    ns.MyAuctionsAPI = { readOwned = function() return { { itemID = 4251, unit = 30000 }, { itemID = 4251,
+      unit = 25000, sold = true } } end }
+    ns.myAuctionsAPI = { open = true }
+    lines = {}
+    ns.TooltipHook.new(env, ns):onItem(tip)
+    assert.equal("Profit now | +75s 0c", lines[#lines], "the 3g auction is the player's own: matched, not undercut")
   end)
 
   it("lists the disenchant materials with the shared Arcane Salvager setting, and without a price (#301)", function()

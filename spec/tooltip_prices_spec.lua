@@ -15,7 +15,7 @@ describe("TooltipPrices", function()
       bags = 1 }, on)
     assert.equal("Better AH", out.title)
     assert.is_nil(out.note)
-    assert.same({ "Market value=42000", "Disenchant value=38500", "You paid=21000", "Profit if sold=18900",
+    assert.same({ "Market value=42000", "Disenchant value=38500", "You paid=21000", "Profit now=18900",
       "Profit if disenchanted=15500" }, rows(out))
     assert.is_true(out.rows[4].sign)
     assert.is_nil(out.hint, "one in the bags: nothing to total")
@@ -25,7 +25,7 @@ describe("TooltipPrices", function()
     local out = TooltipPrices.lines({ value = 2140, paid = { unit = 1780, units = 12 }, stackable = true, bags = 34 },
       on)
     assert.equal("(each)", out.note)
-    assert.same({ "Market value=2140", "You paid, average=1780", "Profit if sold=253" }, rows(out))
+    assert.same({ "Market value=2140", "You paid, average=1780", "Profit now=253" }, rows(out))
     assert.equal("Hold Shift for all 34 in your bags", out.hint)
   end)
 
@@ -33,8 +33,27 @@ describe("TooltipPrices", function()
     local out = TooltipPrices.lines({ value = 2140, paid = { unit = 1780, units = 12 }, stackable = true, bags = 34,
       shift = true }, on)
     assert.equal("(34 in bags)", out.note)
-    assert.same({ "Market value=72700", "You paid (12 of 34)=21300", "Profit if sold (those 12)=3036" }, rows(out))
+    assert.same({ "Market value=72700", "You paid (12 of 34)=21300", "Profit now (those 12)=3036" }, rows(out))
     assert.is_nil(out.hint)
+  end)
+
+  it("prices Profit now 1c under a fresh scan's cheapest listing, not at market value (#468)", function()
+    -- Swiftthistle in Christian's screenshot: market value 7s97, cheapest 5s44 four minutes ago, paid 5s74.
+    local out = TooltipPrices.lines({ value = 797, paid = { unit = 574, units = 20 }, stackable = true, bags = 174,
+      current = { listed = true, lowest = 544, seen = 1000 - 240 }, now = 1000 }, on)
+    local profit = out.rows[#out.rows]
+    assert.equal("Profit now", profit.label)
+    assert.equal(-59, profit.money)
+    assert.is_true(profit.sign)
+    assert.is_falsy(profit.est)
+  end)
+
+  it("marks Profit now est. when it falls back to market value (#468)", function()
+    local out = TooltipPrices.lines({ value = 797, paid = { unit = 574, units = 1 }, bags = 1,
+      current = { listed = true, lowest = 544, seen = 1000 - 3600 }, now = 1000 }, on)
+    local profit = out.rows[#out.rows]
+    assert.equal(183, profit.money)
+    assert.is_true(profit.est)
   end)
 
   it("leaves out paid and profit for an item not bought through Better AH (mockup D)", function()

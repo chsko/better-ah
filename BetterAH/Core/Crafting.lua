@@ -13,7 +13,7 @@ local Crafting = {}
 Crafting.__index = Crafting
 
 -- The auction house's cut of a sale.
-Crafting.AH_CUT = 0.05
+Crafting.AH_CUT = ns.Outlook.AH_CUT
 -- A listing below this share of market value is a troll price (as in Disenchant.buyPriceOf) and is ignored.
 Crafting.TROLL = 0.1
 
@@ -148,7 +148,7 @@ function Crafting.sale(made, product)
   made = positive(made) or 1
   local de = positive(product.de)
   local ah = not product.bound and positive(product.lowest) or nil
-  ah = ah and positive(math.floor(ah * (1 - Crafting.AH_CUT))) or nil
+  ah = ah and positive(ns.Outlook.afterCut(ah)) or nil
   local each, source
   if ah and (not de or ah >= de) then
     each, source = ah, "ah"

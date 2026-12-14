@@ -16,6 +16,7 @@ SnipeTimes.lua
 ItemNames.lua
 Core/DebugLog.lua
 Core/Money.lua
+Core/Outlook.lua
 Core/Time.lua
 Core/SellTimes.lua
 Core/SnipeTimes.lua

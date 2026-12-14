@@ -330,7 +330,7 @@ function SnipeProfit:held(sales, owned)
   return out
 end
 
-local CUT = 0.05
+local CUT = ns.Outlook.AH_CUT
 
 -- What one pool unit of a held mat cost and the target profit it carries, per pool unit; cached on the
 -- unit. A green was bought at a price against its worth (the sniper's average disenchant value, after the

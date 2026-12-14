@@ -24,6 +24,14 @@ _Avoid_: AuctionDB, cache
 An item's typical price on a market: the average of the cheapest part of each scan's listings, leaving out troll prices far below the rest, smoothed over 14 days (UTC days).
 _Avoid_: DBMarket, average price, AH price
 
+**Profit now**:
+What selling units right now makes: posting them 1 copper under the cheapest listing of a scan or lookup under an hour old, after the 5% auction house cut, less what they cost. Without such a listing, market value stands in and the profit is marked "est." (Outlook, #467).
+_Avoid_: Profit if sold, profit (on its own), expected profit
+
+**Outlook**:
+One item's profit and timing, worked out once for every screen: Profit now, its best sell and buy windows and days, how now compares, and the profit of buying and selling at those times (#467).
+_Avoid_: forecast, prediction
+
 **Sell times**:
 When an item sells best on a market, by weekday and hour: estimated sales, typical price, min price and supply over a rolling 30 days, from Blizzard's hourly export (ADR 0006). Sales are estimated, since the export has no sales: a listing gone before its time ran out counts as sold.
 _Avoid_: best time (on its own), sales history

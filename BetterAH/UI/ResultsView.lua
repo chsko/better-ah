@@ -177,7 +177,7 @@ function ResultsView:valueOf(key, now)
   return function(id)
     local v = key and prices and (prices:marketValue(key, "i:" .. id, now))
     if not v then return nil end
-    return ns.MyAuctions and ns.MyAuctions.net(v) or math.floor(v * 0.95 + 0.5)
+    return ns.Outlook.afterCut(v)
   end
 end
 

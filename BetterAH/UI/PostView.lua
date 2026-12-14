@@ -163,8 +163,9 @@ end
 -- The "Your snipe target" sum for the detail panel (#352), set out like a sum on paper: the sale, less
 -- the cut and what the snipes paid, makes the profit; less the target profit, how far over or short of
 -- the target it is. nil when the mats didn't come from snipes. Returns { title, rows = { { label, amount,
--- colour (or nil), total (a result line, drawn under a rule) } }, note }.
-function PostView.targetSum(outlook)
+-- colour (or nil), total (a result line, drawn under a rule) } }, note }. later = { at = "Thu 00:00", price } adds
+-- what the same units make if sold in the best hours instead, against the same target (#513), or nil.
+function PostView.targetSum(outlook, later)
   if not outlook then return nil end
   local o = outlook
   local colour = PostView.TARGET_COLOURS[o.status]
@@ -172,7 +173,7 @@ function PostView.targetSum(outlook)
   local units = math.floor(o.units) == o.units and tostring(o.units)
     or string.format("%d/3", math.floor(o.units * 3 + 0.5))
   local gap = o.profit - o.target
-  return {
+  local sum = {
     title = o.units < o.quantity and string.format("Your snipe target, %s of %d from snipes", units, o.quantity)
       or "Your snipe target",
     rows = {
@@ -180,13 +181,23 @@ function PostView.targetSum(outlook)
       { label = "- 5% auction house cut", amount = "-" .. money(o.cut) },
       { label = string.format("- Snipe cost (%s each)", money(math.floor(o.paid / o.units + 0.5))),
         amount = "-" .. money(o.paid) },
-      { label = "= Profit", amount = signed(o.profit), colour = colour, total = true },
+      { label = "= Profit now", amount = signed(o.profit), colour = colour, total = true },
       { label = "- Target profit", amount = "-" .. money(o.target) },
       { label = gap >= 0 and "= Over your target" or "= Short of your target", amount = signed(gap),
         colour = colour, total = true },
     },
     note = string.format("Hits your target at %s each.", money(o.targetPrice)),
   }
+  local then_ = later and ns.SnipeProfit and ns.SnipeProfit.at(o, later.price)
+  if then_ then
+    local c = PostView.TARGET_COLOURS[then_.status]
+    local rows = sum.rows
+    rows[#rows + 1] = { label = "If sold " .. later.at .. " instead", amount = signed(then_.profit), colour = c }
+    rows[#rows + 1] = { label = "    vs your target", colour = c,
+      amount = signed(then_.gap) .. (then_.gap >= 0 and ", hits it" or then_.status == "loss" and ", a loss"
+        or ", short") }
+  end
+  return sum
 end
 
 -- The detail panel text for a row. ownFloor and marketValue explain where the floor came from; step is
@@ -395,7 +406,11 @@ function PostView:layoutPanes(listWidth, detailWidth)
     self.detailChild:SetWidth(width)
     self.detailText:SetWidth(width)
     if self.sumBox then self.sumBox:SetWidth(width) end
-    if self.sellChart then self.sellChart:setWidth(width) end
+    if self.sellChart then
+      -- The verdict and caption wrap again at the new width: the scroll area follows the chart's height.
+      local height = self.sellChart:setWidth(width)
+      if self.sellChart:frame():IsShown() then self.sumHeight = (self.sumPart or 0) + 12 + height end
+    end
     if self.detailFrame:IsShown() then self:scrollDetail(self.detailScroll) end
   end
 end
@@ -426,7 +441,13 @@ function PostView:buildDetail()
   text:SetJustifyH("LEFT")
   text:SetSpacing(3)
   self:buildSum(child, text, width)
-  if ns.SellChart then self.sellChart = ns.SellChart.new(env, child, width) end
+  if ns.SellChart then
+    self.sellChart = ns.SellChart.new(env, child, width)
+    -- What the verdict is based on, as the line over the profile explained it on hover (#513).
+    self.sellChart.onVerdict = function()
+      return self.sellTimeHint and ns.SellTimes.details(self.sellTimeHint, ns.Money.format)
+    end
+  end
   local bar = env.CreateFrame("EventFrame", nil, layer, "MinimalScrollBar")
   bar:SetPoint("TOPLEFT", frame, "TOPRIGHT", 6, 0)
   bar:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 6, 0)
@@ -445,6 +466,7 @@ function PostView:buildDetail()
 end
 
 PostView.SUM_LINE = 16 -- pixels a line of the snipe target sum takes
+PostView.SUM_ROWS = 8 -- the sum's most lines: six, and two for if sold in the best hours (#513)
 
 -- The snipe target sum (#352) under the detail text: a title, label and amount lines with the amounts
 -- right-aligned like a sum on paper, a rule over each result line, and a note.
@@ -461,7 +483,7 @@ function PostView:buildSum(child, text, width)
   title:SetPoint("TOPLEFT", box, "TOPLEFT", 0, 0)
   title:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, 0)
   local rows = {}
-  for i = 1, 6 do
+  for i = 1, PostView.SUM_ROWS do
     local y = -i * PostView.SUM_LINE
     local left, right = font("GameFontHighlightSmall", "LEFT"), font("GameFontHighlightSmall", "RIGHT")
     right:SetPoint("TOPRIGHT", box, "TOPRIGHT", 0, y)
@@ -476,7 +498,6 @@ function PostView:buildSum(child, text, width)
     rows[i] = { left = left, right = right, rule = rule }
   end
   local note = font("GameFontDisableSmall", "LEFT")
-  note:SetPoint("TOPLEFT", box, "TOPLEFT", 0, -7 * PostView.SUM_LINE - 2)
   box:SetHeight(8 * PostView.SUM_LINE)
   box:Hide()
   self.sumBox, self.sumTitle, self.sumRows, self.sumNote = box, title, rows, note
@@ -495,7 +516,12 @@ function PostView:renderSum(sum)
     r.right:SetText(line and (colour and ("|c" .. colour .. line.amount .. "|r") or line.amount) or "")
     r.rule:SetShown(line ~= nil and line.total == true)
   end
+  -- The note under the last line, and the box as tall as the lines it has.
+  local n = math.min(#sum.rows, #self.sumRows)
+  self.sumNote:ClearAllPoints()
+  self.sumNote:SetPoint("TOPLEFT", self.sumBox, "TOPLEFT", 0, -(n + 1) * PostView.SUM_LINE - 2)
   self.sumNote:SetText(sum.note or "")
+  self.sumBox:SetHeight((n + 2) * PostView.SUM_LINE)
   return 10 + self.sumBox:GetHeight()
 end
 
@@ -528,8 +554,9 @@ function PostView:scrollDetail(offset, fromBar)
 end
 
 -- Shows text in the scroll area, with the snipe target sum under it (nil: none), or hides the area for
--- a nil text. It goes back to the top when the item changed.
-function PostView:setDetail(text, item, sum)
+-- a nil text. It goes back to the top when the item changed. timing = { line = Outlook.postLine, hint } for the
+-- chart's verdict and, without a sum, its profit rows (#513).
+function PostView:setDetail(text, item, sum, timing)
   if not self.detailFrame then return end
   if text == nil then
     self.sumHeight = 0
@@ -543,19 +570,48 @@ function PostView:setDetail(text, item, sum)
   self.window.detailBody:SetText("")
   self.detailText:SetText(text)
   self.sumHeight = self:renderSum(sum)
+  self.sumPart = self.sumHeight
   -- The Best time to sell chart (#503) under the text and the sum, scrolling with them.
   if self.sellChart then
     local chart, days = self:chartFor(item)
     local frame = self.sellChart:frame()
     frame:ClearAllPoints()
     frame:SetPoint("TOPLEFT", self.detailText, "BOTTOMLEFT", 0, -(self.sumHeight + 12))
-    local height = self.sellChart:render(chart, days)
+    timing = timing or {}
+    local extra = chart and {
+      verdict = ns.Outlook and ns.Outlook.chartLine(timing.hint, chart.nowLabel),
+      rows = not sum and PostView.chartRows(timing.line) or nil,
+    }
+    local height = self.sellChart:render(chart, days, extra)
     if height > 0 then self.sumHeight = self.sumHeight + 12 + height end
   end
   self.detailFrame:Show()
   local top = item ~= self.detailItem
   self.detailItem = item
   self:scrollDetail(top and 0 or self.detailScroll)
+end
+
+PostView.GAIN, PostView.LOSS = "|cff3ce04a", "|cffff5a4a" -- the tooltip's profit colours
+
+-- Signed, coloured money for the profit line: "+2s 10c" green, "-59c" red.
+local function profitText(copper)
+  if copper < 0 then return PostView.LOSS .. "-" .. ns.Money.format(-copper) .. "|r" end
+  return PostView.GAIN .. "+" .. ns.Money.format(copper) .. "|r"
+end
+
+-- The chart's profit rows (#513) for an Outlook.postLine, per unit on what the player paid, when no snipe sum shows
+-- them for the stack: Profit now, and if sold in the best hours (not when now is the best hours: that is now).
+function PostView.chartRows(line)
+  if not line then return nil end
+  local rows = {}
+  if line.profitNow then
+    rows[#rows + 1] = { label = "Profit now" .. (line.est and " (est.)" or ""),
+      amount = profitText(line.profitNow) .. " each" }
+  end
+  if line.ifSold and line.ifSoldAt ~= "now" then
+    rows[#rows + 1] = { label = "If sold " .. line.ifSoldAt, amount = profitText(line.ifSold) .. " each" }
+  end
+  return #rows > 0 and rows or nil
 end
 
 -- The Best time to sell chart's data for item ("i:<id>", SellTimes.chart) and the data file's days, or nil
@@ -674,14 +730,6 @@ end
 -- The colour codes for the rating word, like the tooltip's.
 PostView.RATING_COLORS = { [0] = "|cff3ce04a", "|cff3ce04a", "|cffffd100", "|cffff8a3a" }
 
-PostView.GAIN, PostView.LOSS = "|cff3ce04a", "|cffff5a4a" -- the tooltip's profit colours
-
--- Signed, coloured money for the profit line: "+2s 10c" green, "-59c" red.
-local function profitText(copper)
-  if copper < 0 then return PostView.LOSS .. "-" .. ns.Money.format(-copper) .. "|r" end
-  return PostView.GAIN .. "+" .. ns.Money.format(copper) .. "|r"
-end
-
 -- The Post screen's sell time text (#471) for an Outlook.postLine: the rating word coloured, the best window,
 -- day and advice, then Profit now and if sold in the best hours on a second line (#506); grey with too
 -- little data.
@@ -743,7 +791,8 @@ function PostView:renderSellTime(row)
   if not frame then return end
   local line, hint = self:outlookLine(row)
   self.sellTimeHint = hint
-  local text = PostView.sellTimeText(line)
+  -- With the chart showing, it says all this (#513): the line is for items without one.
+  local text = not (hint and row and self:chartFor(row.item)) and PostView.sellTimeText(line) or nil
   frame.text:SetText(text or "")
   frame:SetShown(text ~= nil)
   -- The detail text reaches down to the sell time's text itself, not the top of its slot.
@@ -1554,8 +1603,12 @@ function PostView:render()
   if selected then
     w.detailTitle:SetText(rowName(selected))
     local own = self.addon.posting and self.addon.posting:floor(self.key, selected.item)
+    local line, hint = self:outlookLine(selected)
+    -- The snipe sum's if sold in the best hours, for the whole stack (#513); not when now is the best hours.
+    local later = line and line.ifSoldPrice and line.ifSoldAt ~= "now"
+      and { at = line.ifSoldAt, price = line.ifSoldPrice } or nil
     self:setDetail(PostView.detailText(selected, own, self:marketValue(selected.item), self.queue.step),
-      selected.item, PostView.targetSum(self:outlook(selected)))
+      selected.item, PostView.targetSum(self:outlook(selected), later), { line = line, hint = hint })
     self.ruleEditor:Hide()
   else
     self.selected = nil

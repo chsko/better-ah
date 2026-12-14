@@ -373,6 +373,21 @@ local function costOf(u, valueOf)
   return u.paidEach, u.targetEach
 end
 
+-- A post's status against its target: "target", "short" (under it, or a copper a mat under nothing, which is
+-- rounding: the floor, a percent target) or "loss".
+function SnipeProfit.status(profit, target, units)
+  return profit >= target and "target" or profit >= -math.ceil(units) and "short" or "loss"
+end
+
+-- The SnipeProfit.outlook o sold at price each instead (#513), as in the best hours: { profit (after the cut),
+-- gap (profit less the target), status }, or nil.
+function SnipeProfit.at(o, price)
+  price = tonumber(price)
+  if not (o and price) then return nil end
+  local profit = math.floor(price * o.units * (1 - CUT) + 1e-6) - o.paid
+  return { profit = profit, gap = profit - o.target, status = SnipeProfit.status(profit, o.target, o.units) }
+end
+
 -- What posting quantity of mat item at price each earns against the snipe targets that bought them (#352).
 -- held: from SnipeProfit:held. listed: how many of the mat are on the auction house now; they are the
 -- oldest held units, so the post sells the ones after them. valueOf(matID): one unit's market value.
@@ -411,7 +426,7 @@ function SnipeProfit.outlook(held, item, quantity, price, listed, valueOf)
   paid, target = int(paid), int(target)
   local profit = net - paid
   -- A copper a mat under nothing is rounding (the floor, a percent target), not a loss.
-  local status = profit >= target and "target" or profit >= -math.ceil(units) and "short" or "loss"
+  local status = SnipeProfit.status(profit, target, units)
   local targetPrice = math.ceil((paid + target) / units / (1 - CUT) - 1e-6)
   return { quantity = quantity, units = units, price = price, sale = sale, cut = sale - net, paid = paid,
     target = target, profit = profit,

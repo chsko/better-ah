@@ -158,6 +158,8 @@ describe("Outlook.postLine (#471, #506)", function()
     assert.equal(" Best this week: Thu 17:00-20:00 (best day Saturday). Wait until then.", line.rest)
     assert.is_nil(line.profitNow)
     assert.is_nil(line.ifSold, "no cost: no profit")
+    assert.equal(597, line.ifSoldPrice, "but the price and time, for the snipe sum (#513)")
+    assert.equal("Thu 17:00", line.ifSoldAt)
   end)
 
   it("keeps today's best hours apart from the week's, and says when now is the week's best", function()
@@ -235,5 +237,38 @@ describe("Outlook in the .toc", function()
         f:close()
       end
     end
+  end)
+end)
+
+describe("Outlook.chartLine (#513)", function()
+  local ns = helper.load("BetterAH/Core/SellTimes.lua")
+  local Outlook = ns.Outlook
+
+  it("says how now rates, with the time, then the week's best hours and the advice", function()
+    local v = Outlook.chartLine({ rating = 1, word = "Good", window = "Thu 00:00-03:00", duration = 2,
+      advice = "or post 2h now" }, "Mon 22:00")
+    assert.equal("Good now (Mon 22:00).", v.lead)
+    assert.equal(1, v.rating)
+    assert.equal(" Best: ", v.before)
+    assert.equal("Thu 00:00-03:00", v.window)
+    assert.equal(". Posting 2h now is fine too.", v.after)
+  end)
+
+  it("says when now is today's or the week's best hours", function()
+    local v = Outlook.chartLine({ rating = 1, word = "Good", inToday = true, window = "Tue 21:00-00:00",
+      duration = 0, advice = "wait until then" }, "Tue 15:00")
+    assert.equal("Good now (Tue 15:00):", v.lead)
+    assert.equal(" today's best hours. Best this week: ", v.before)
+    assert.equal(". Wait until then.", v.after)
+    v = Outlook.chartLine({ rating = 0, word = "Best", window = "Thu 17:00-20:00", duration = 2,
+      advice = "post 2h now" }, "Thu 18:00")
+    assert.equal("Best time now (Thu 18:00).", v.lead)
+    assert.equal(" These are the week's best hours: ", v.before)
+    assert.equal(". Post 2h now.", v.after)
+  end)
+
+  it("gives nil without a window", function()
+    assert.is_nil(Outlook.chartLine({ none = true }, "Mon 22:00"))
+    assert.is_nil(Outlook.chartLine(nil, "Mon 22:00"))
   end)
 end)

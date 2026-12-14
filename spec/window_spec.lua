@@ -2817,10 +2817,21 @@ describe("Window", function()
       w.postView.rows[1].button:Click()
       local chart = w.postView.sellChart
       assert.is_true(chart:frame():IsShown())
-      assert.matches("Best |c%x+Sun", chart.line:GetText())
-      assert.matches("best day |c%x+Sunday", chart.line:GetText())
-      assert.matches("last 26 days", chart.caption:GetText())
-      assert.is_true(w.postView.sumHeight >= ns.SellChart.HEIGHT, "the scroll area makes room for it")
+      -- How now rates, at the local time, and the week's best hours, all in the chart (#513).
+      assert.matches("^|c%x+Average now %(%a%a%a %d%d:00%)%.|r Best: |c%x+Sun 19:00%-22:00|r%. ", chart.line:GetText())
+      assert.equal("Your local time, last 26 days. Hover a bar for its usual price.", chart.caption:GetText())
+      assert.is_true(chart.nowTick:IsShown(), "now marked on the hour bars")
+      assert.is_true(chart.dayBars[7].tex:IsShown())
+      assert.is_false(chart.dayNote:IsShown())
+      assert.is_false(chart.rows[1].left:IsShown(), "nothing paid: no profit rows")
+      assert.is_false(w.postView.sellTimeLine:IsShown(), "the chart says it all: no line over the profile")
+      assert.is_true(w.postView.sumHeight >= chart:frame():GetHeight(), "the scroll area makes room for it")
+      -- Narrower, the verdict wraps to more lines: the scroll area grows with the chart.
+      w.postView:layoutPanes(500, 420)
+      local before = w.postView.sumHeight
+      w.postView:layoutPanes(500, 240)
+      assert.is_true(w.postView.sumHeight > before)
+      assert.equal(w.postView.sumPart + 12 + chart:frame():GetHeight(), w.postView.sumHeight)
       local tip = {}
       env.GameTooltip = { SetOwner = function() end, Show = function() end, Hide = function() end,
         SetText = function(_, t) tip[#tip + 1] = t end, AddLine = function(_, t) tip[#tip + 1] = t end }
@@ -2828,9 +2839,38 @@ describe("Window", function()
       assert.equal("05:00-06:00", tip[1])
       assert.equal("Lowest listing usually about 8s 0c each.", tip[2])
       assert.equal("Sales -33% against the best hours.", tip[3])
+      ns.SellTimesData.items[2589].sellDay = false
+      w.postView.rows[2].button:Click()
+      w.postView.rows[1].button:Click()
+      assert.is_true(chart.dayNote:IsShown(), "no day stands out: says so (#513)")
+      assert.equal("Weekdays: no day stands out.", chart.dayNote:GetText())
+      assert.is_false(chart.dayBars[7].tex:IsShown())
       ns.SellTimesData = nil
       w.postView.rows[2].button:Click()
       assert.is_false(chart:frame():IsShown(), "no data: no chart")
+    end)
+
+    it("puts Profit now and if sold in the best hours at the top of the chart, per unit (#513)", function()
+      local _, _, ns = postSetup()
+      local rows = ns.PostView.chartRows({ profitNow = 120, est = true, ifSold = -45, ifSoldAt = "Thu 00:00" })
+      assert.same({ { label = "Profit now (est.)", amount = "|cff3ce04a+1s 20c|r each" },
+        { label = "If sold Thu 00:00", amount = "|cffff5a4a-45c|r each" } }, rows)
+      rows = ns.PostView.chartRows({ profitNow = 120, ifSold = 130, ifSoldAt = "now" })
+      assert.same({ { label = "Profit now", amount = "|cff3ce04a+1s 20c|r each" } }, rows,
+        "now is the best hours: no second row")
+      assert.is_nil(ns.PostView.chartRows({ lead = "Good now." }))
+      assert.is_nil(ns.PostView.chartRows(nil))
+      local env, w = postSetup()
+      env.openAuctionHouse()
+      local chart = w.postView.sellChart
+      local data = { hours = {}, days = {}, best = 0, bestDay = 1, window = "Mon 00:00-03:00", nowHour = 5 }
+      for i = 1, 24 do data.hours[i] = { score = 1 } end
+      for i = 1, 7 do data.days[i] = { score = 1 } end
+      chart:render(data, 3)
+      local y = chart.line.points.TOPLEFT.y
+      chart:render(data, 3, { rows = rows })
+      assert.is_true(chart.rows[1].left:IsShown())
+      assert.equal(y - ns.SellChart.ROW, chart.line.points.TOPLEFT.y, "the verdict moves down under the row")
     end)
 
     it("counts other sellers' listings toward market value, once per day, and not as a full scan", function()
@@ -3042,9 +3082,10 @@ describe("Window", function()
         "Sell 20 x 17s 99c | 3g 59s 80c",
         "- 5% auction house cut | -17s 99c",
         "- Snipe cost (14s 25c each) | -2g 85s 0c",
-        "= Profit | |cffff9a2e+56s 81c|r (rule)",
+        "= Profit now | |cffff9a2e+56s 81c|r (rule)",
         "- Target profit | -57s 0c",
         "= Short of your target | |cffff9a2e-19c|r (rule)",
+        " | ", " | ",
         "Hits your target at 18s 0c each." }, sum())
       -- The explanation scrolls in its own area above the posting profile, so it never runs into the fields,
       -- and reaches down to the sell time line's text: here only Profit now on what the snipes cost (#506).
@@ -3052,6 +3093,20 @@ describe("Window", function()
       assert.matches("^Profit now |c%x+%+", pv.sellTimeLine.text:GetText())
       assert.equal(44, pv.detailFrame.points.BOTTOMLEFT.y)
       assert.equal("", w.detailBody:GetText())
+      -- With sell data, the sum adds if sold in the best hours for the whole stack (#513).
+      local code = function(betterBy, rating) return betterBy * 16 + 4 + rating end
+      ns.SellTimesData = { version = 1, generated = env.now, market = "/1/Horde", days = 20, items = {
+        [10940] = { sold = 40, price = 2000, low = 2100, best = 163, sellDay = false,
+          hints = { 163, code(50, 2), 1, code(0, 0), 4, code(50, 2) } } } }
+      pv.rows[1].button:Click()
+      local withData = sum()
+      -- 20 at 20s 99c (1c under the usual 21s), 39881c after the cut, less the 2g 85s paid.
+      assert.equal("If sold Sun 19:00 instead | |cff4cd964+1g 13s 81c|r", withData[8])
+      assert.equal("    vs your target | |cff4cd964+56s 81c, hits it|r", withData[9])
+      assert.is_false(pv.sellTimeLine:IsShown(), "the chart shows instead of the line")
+      assert.is_false(pv.sellChart.rows[1].left:IsShown(), "the sum has the profits: none in the chart")
+      ns.SellTimesData = nil
+      pv.rows[1].button:Click()
       pv.detailFrame:SetHeight(60)
       pv:scrollDetail(1000)
       assert.is_true(pv.detailBar:IsShown())
@@ -3075,6 +3130,16 @@ describe("Window", function()
       assert.equal("Sell 1/3 x 1g 20s 0c", part.rows[1].label)
       assert.equal("- Snipe cost (90s 0c each)", part.rows[3].label)
       assert.is_nil(ns.PostView.targetSum(nil))
+      -- Sold in the best hours instead, the same stack against the same target (#513).
+      local o = { quantity = 2, units = 2, price = 4000, sale = 8000, cut = 400, paid = 8000, target = 1000,
+        profit = -400, targetPrice = 4737, status = "loss" }
+      local later = ns.PostView.targetSum(o, { at = "Thu 00:00", price = 6000 })
+      assert.equal(8, #later.rows)
+      assert.same({ label = "If sold Thu 00:00 instead", amount = "+34s 0c", colour = "ff4cd964" }, later.rows[7])
+      assert.same({ label = "    vs your target", amount = "+24s 0c, hits it", colour = "ff4cd964" }, later.rows[8])
+      later = ns.PostView.targetSum(o, { at = "Thu 00:00", price = 4500 })
+      assert.equal("-4s 50c, short", later.rows[8].amount)
+      assert.equal(6, #ns.PostView.targetSum(o).rows)
     end)
 
     it("names an item whose data hasn't loaded, never with a blank (#375)", function()

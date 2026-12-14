@@ -430,7 +430,9 @@ function Engine:watchTop()
       if before and f.id == before then self.swappedAt = self:fineTime() end
     end
   end
-  if not self.seen[id] then
+  -- A find still to be read (a vendor sweep's cheapest listing, #493) is announced once it can be bought: a
+  -- bid-only or gone listing never is (#508).
+  if not self.seen[id] and not top.unread then
     self.seen[id] = true
     self:say(string.format("Found %s at %s.", top.name, money(top.price)))
     local api = self:api()
@@ -496,13 +498,14 @@ end
 function Engine:buildHeader(row, x)
   local env = self.env
   local start = env.CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-  start:SetSize(70, 22)
+  start:SetSize(Engine.START_WIDTH, 22)
   start:SetPoint("TOPLEFT", row, "TOPLEFT", x, -2)
   start:SetScript("OnClick", function() self:toggle() end)
   ns.Window.tooltip(env, start, "Start sniping", "Checks your ticked targets, item snipes and buy orders in one "
     .. "session, the most profitable most often and each at least once a minute. The best find shows on the "
     .. "Next buy card: click Buy or turn the mouse wheel over the card to buy it.")
   self.startButton = start
+  self.headerRow, self.headerX = row, x
   -- The badge: green SNIPING with a pulsing dot while a session runs, grey NOT SNIPING otherwise (#486).
   local badge = env.CreateFrame("Frame", nil, row)
   badge:SetSize(Engine.BADGE_WIDTH, 18)
@@ -527,7 +530,45 @@ function Engine:buildHeader(row, x)
   self.badge, self.badgeBg, self.badgeDot, self.badgeText = badge, bg, dot, text
 end
 
+Engine.START_WIDTH = 70
 Engine.BADGE_WIDTH = 92 -- before the text is measured; then the badge fits its text
+
+-- Start/Stop and the badge after the tabs while they fit in the list's width; in a narrower list (the pane
+-- dragged wider) they go up to the title line's right end, clear of the tabs (#508).
+function Engine:placeHeader(listWidth)
+  local row, start, badge = self.headerRow, self.startButton, self.badge
+  if not (row and start and badge) then return end
+  if listWidth then self.headerWidth = listWidth end
+  local width = self.headerWidth or ns.DetailPane.LIST_WIDTH
+  -- A fixed badge room (the wider NOT SNIPING), so Start doesn't move when it is clicked.
+  local need = Engine.START_WIDTH + 8 + Engine.BADGE_WIDTH
+  local up = self.headerX + need > width
+  if up == self.headerUp and width == self.headerPlaced then return end
+  self.headerUp, self.headerPlaced = up, width
+  start:ClearAllPoints()
+  if not up then
+    start:SetPoint("TOPLEFT", row, "TOPLEFT", self.headerX, -2)
+  else
+    start:SetPoint("BOTTOMLEFT", row, "TOPLEFT", width - need - 4, 6)
+  end
+end
+
+-- The Next buy pane laid out for its width (#508): the card, the session block and the settings use it all.
+function Engine:layoutPane(detailWidth)
+  if not self.card then return end
+  local width = math.max(Engine.WIDTH, math.floor((tonumber(detailWidth) or 0) - 24))
+  self.card:SetWidth(width)
+  for _, t in ipairs({ self.cardLabel, self.cardName, self.cardText, self.sessionHead, self.status, self.logText }) do
+    t:SetWidth(width)
+  end
+  self.cardHover:SetWidth(width)
+  self.buyButton:SetWidth(width - 64)
+  self.qtyRow:SetWidth(width)
+  for _, e in ipairs({ self.capInput, self.keepInput }) do
+    e:ClearAllPoints()
+    e:SetPoint("BOTTOMLEFT", self.box, "BOTTOMLEFT", width - 80, e.y)
+  end
+end
 Engine.BADGE_ON, Engine.BADGE_OFF = { 0.09, 0.24, 0.09 }, { 0.2, 0.18, 0.15 }
 Engine.DOT_ON, Engine.DOT_OFF = { 0.45, 0.85, 0.4 }, { 0.55, 0.55, 0.55 }
 Engine.TITLE, Engine.TITLE_RUNNING = "Better AH", "Better AH · Sniping"
@@ -545,6 +586,7 @@ function Engine:renderHeader()
     -- The box follows its text: dot, gaps and the word (#496).
     local textWidth = self.badgeText.GetStringWidth and self.badgeText:GetStringWidth() or 0
     self.badge:SetWidth(math.max(40, math.floor(7 + 7 + 5 + (tonumber(textWidth) or 0) + 9 + 0.5)))
+    self:placeHeader()
   end
   if self.status then self.status:SetText(self:statusText()) end
   -- Seen from any view: a green dot on the Snipe sidebar entry and the window title (#486).
@@ -769,6 +811,7 @@ function Engine:buildSettings(box, width)
     local e = env.CreateFrame("EditBox", nil, box, "InputBoxTemplate")
     e:SetSize(80, 20)
     e:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", width - 80, y)
+    e.y = y
     e:SetAutoFocus(false)
     e:SetScript("OnEscapePressed", function(b) b.cancel = true; b:ClearFocus() end)
     e:SetScript("OnEnterPressed", function(b) b:ClearFocus() end)

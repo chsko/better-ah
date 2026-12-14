@@ -61,6 +61,13 @@ function SnipeHub:build(f, x, y, width)
   return row
 end
 
+-- The row laid out for the list's width (the pane divider moved, #508).
+function SnipeHub:layout(listWidth)
+  self.row:SetWidth(listWidth)
+  local engine = self.window.snipeEngine
+  if engine and engine.placeHeader then engine:placeHeader(listWidth) end
+end
+
 -- The tab the window shows now, or nil when it shows no snipe view.
 function SnipeHub:current()
   local w = self.window

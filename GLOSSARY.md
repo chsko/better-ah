@@ -35,7 +35,9 @@ _Avoid_: expected profit, flip profit
 
 **If sold** (Post):
 What one of your units makes if it sells 1 copper under the usual cheapest listing in its best 3 hours, after the
-5% cut, less what you paid (a purchase through Better AH, or the snipe cost) (#506).
+5% cut, less what you paid (a purchase through Better AH, or the snipe cost) (#506). For sniped mats the snipe
+target sum shows it for the whole stack, against the same target ("If sold Thu 00:00 instead"); otherwise the Best
+time to sell chart shows it per unit (#513).
 
 **Outlook**:
 One item's profit and timing, worked out once for every screen: Profit now, its best sell and buy windows and days, how now compares, and the profit of buying and selling at those times (#467).

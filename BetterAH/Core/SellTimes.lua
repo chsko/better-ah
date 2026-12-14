@@ -322,8 +322,13 @@ function SellTimes.chart(data, id, market, now, offset)
     bestDay = 1
     for d = 2, 7 do if days[d].score > days[bestDay].score then bestDay = d end end
   end
+  -- Now on the local clock (#513), for the chart's marker and the verdict's "(Mon 22:00)".
+  -- From now's UTC hour, as the bars bucket hours, so a half-hour zone marks the bar the verdict rates.
+  local nowWeek = math.floor((SellTimes.weekHour(now) * 3600 + off) / 3600) % SellTimes.WEEK
+  local nowHour = nowWeek % 24
   return { hours = hours, days = days, best = best, bestDay = bestDay, window = h.window,
-    day = bestDay and SellTimes.FULL_DAYS[bestDay] or nil }
+    day = bestDay and SellTimes.FULL_DAYS[bestDay] or nil, nowHour = nowHour,
+    nowLabel = string.format("%s %02d:00", SellTimes.FULL_DAYS[math.floor(nowWeek / 24) + 1]:sub(1, 3), nowHour) }
 end
 
 -- The hover text under the Post screen's line: what the hint is based on. money formats copper.

@@ -175,14 +175,34 @@ function Outlook.postLine(a)
     end
     if advice then out.rest = out.rest .. " " .. advice end
     local cost = tonumber(a.cost)
-    if cost and st.low and st.low > 0 then
-      out.ifSold = Outlook.afterCut(math.max(1, math.floor(st.low) - 1)) - math.floor(cost + 0.5)
+    if st.low and st.low > 0 then
+      -- The price and time even without a cost: the snipe sum works it out for the stack (#513).
+      out.ifSoldPrice = math.max(1, math.floor(st.low) - 1)
       -- Inside the best hours already: if sold now.
       out.ifSoldAt = st.rating == 0 and "now" or (st.window:match("^(.-)%-") or st.window)
+      if cost then out.ifSold = Outlook.afterCut(out.ifSoldPrice) - math.floor(cost + 0.5) end
     end
   end
   out.profitNow, out.est = Outlook.profitNow(a.current, a.value, a.now, a.cost, 1, a.own)
   if not (out.none or out.lead or out.profitNow) then return nil end
+  return out
+end
+
+-- The Post chart's verdict (#513, mockup https://claude.ai/artifact/6PVApXqtXCGnvV19cjM19T): how now rates, at
+-- nowLabel ("Mon 22:00"), the week's best hours and the advice. The window comes apart so the chart can colour it.
+-- st is a SellTimes.hint. Returns { lead, rating, before, window, after }, or nil without a window.
+function Outlook.chartLine(st, nowLabel)
+  if not (st and st.window) then return nil end
+  local at = nowLabel and (" (" .. nowLabel .. ")") or ""
+  local advice = adviceSentence(st)
+  local out = { rating = st.rating, window = st.window, after = "." .. (advice and (" " .. advice) or "") }
+  if st.rating == 0 then
+    out.lead, out.before = "Best time now" .. at .. ".", " These are the week's best hours: "
+  else
+    out.lead = (st.word or "") .. " now" .. at .. "."
+    if st.inToday and st.rating == 1 then out.lead = out.lead:sub(1, -2) .. ":" end
+    out.before = st.inToday and st.rating == 1 and " today's best hours. Best this week: " or " Best: "
+  end
   return out
 end
 

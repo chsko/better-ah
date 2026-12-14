@@ -1,19 +1,30 @@
--- The Best time to sell chart (#503, mockup https://claude.ai/artifact/LSJsznA8tAqNMAyVKJrffd): the sniper's
--- Best time to buy chart (DisenchantView:buildBestTime) turned around for selling. A title, the best window and
--- day, 24 hour bars and 7 weekday bars with the best ones in gold, and a caption. Hovering a bar shows its usual
--- lowest listing, about, and its sales against the best hours. Data from SellTimes.chart.
+-- The Best time to sell chart (#503, mockup https://claude.ai/artifact/LSJsznA8tAqNMAyVKJrffd; clearer #513,
+-- mockup https://claude.ai/artifact/6PVApXqtXCGnvV19cjM19T): the sniper's Best time to buy chart
+-- (DisenchantView:buildBestTime) turned around for selling. A title, the profit rows, how now rates against the
+-- best window, 24 hour bars with now marked and 7 weekday bars (or a note when no day stands out) with the best
+-- ones in gold, and a caption. Hovering a bar shows its usual lowest listing, about, and its sales against the
+-- best hours. Data from SellTimes.chart.
 local _, ns = ...
 
 local SellChart = {}
 SellChart.__index = SellChart
 
-SellChart.HEIGHT = 196 -- the block's height, caption included (two lines at the narrowest pane)
-SellChart.HOUR_TOP, SellChart.HOUR_MAX = -80, 42 -- the hour bars' bottom line and tallest bar
-SellChart.DAY_TOP, SellChart.DAY_MAX = -130, 30
+SellChart.ROW = 16 -- a profit row's height (#513)
+SellChart.HOUR_MAX, SellChart.DAY_MAX = 42, 30 -- the tallest hour and day bar
 SellChart.BAR_COLOR = { 0.42, 0.35, 0.16 }
 SellChart.BEST_COLOR = { 1, 0.82, 0 }
+SellChart.NOW_COLOR = { 1, 1, 1 }
 SellChart.DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 SellChart.FULL_DAYS = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" }
+SellChart.FLAT_DAYS = "Weekdays: no day stands out."
+SellChart.RATING_COLORS = { [0] = "|cff3ce04a", "|cff3ce04a", "|cffffd100", "|cffff8a3a" } -- the tooltip's
+
+-- The verdict line (#513) for an Outlook.chartLine: the rating coloured, the window in gold. "" for nil.
+function SellChart.verdictText(v)
+  if not v then return "" end
+  return (SellChart.RATING_COLORS[v.rating] or "") .. v.lead .. "|r" .. v.before .. "|cffffd100" .. v.window .. "|r"
+    .. v.after
+end
 
 -- The hover lines for one bar: its usual lowest listing (about) and sales against the best hours.
 function SellChart.barLines(bar, money)
@@ -31,7 +42,7 @@ end
 function SellChart.new(env, parent, width)
   local self = setmetatable({ env = env }, SellChart)
   local block = env.CreateFrame("Frame", nil, parent)
-  block:SetSize(width, SellChart.HEIGHT)
+  block:SetSize(width, 200)
   self.block = block
   local function text(font, justify)
     local t = block:CreateFontString(nil, "OVERLAY", font)
@@ -42,7 +53,30 @@ function SellChart.new(env, parent, width)
   self.rule:SetColorTexture(0.2, 0.2, 0.2, 1)
   self.title = text("GameFontNormalSmall")
   self.title:SetText("Best time to sell")
+  -- Profit now and if sold in the best hours, per unit, for items the snipe block doesn't cover (#513).
+  self.rows = {}
+  for i = 1, 2 do
+    self.rows[i] = { left = text("GameFontHighlightSmall"), right = text("GameFontHighlightSmall", "RIGHT") }
+  end
   self.line = text("GameFontHighlightSmall")
+  if self.line.SetWordWrap then self.line:SetWordWrap(true) end
+  -- Hovering the verdict says what it is based on (self.onVerdict gives the lines).
+  self.lineHit = env.CreateFrame("Frame", nil, block)
+  if self.lineHit.EnableMouse then self.lineHit:EnableMouse(true) end
+  self.lineHit:SetScript("OnEnter", function(f)
+    local tip, lines = env.GameTooltip, self.onVerdict and self.onVerdict()
+    if not (tip and lines) then return end
+    tip:SetOwner(f, "ANCHOR_RIGHT")
+    tip:SetText("Best time to sell", 1, 1, 1)
+    for _, l in ipairs(lines) do tip:AddLine(l, nil, nil, nil, true) end
+    tip:Show()
+  end)
+  self.lineHit:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
+  -- Now on the hour bars (#513): a white tick under the current hour, and "now" over it.
+  self.nowTick = block:CreateTexture(nil, "OVERLAY")
+  self.nowTick:SetColorTexture(SellChart.NOW_COLOR[1], SellChart.NOW_COLOR[2], SellChart.NOW_COLOR[3], 1)
+  self.nowLabel = text("GameFontHighlightSmall", "CENTER")
+  self.nowLabel:SetText("now")
   self.hourLabels = {}
   for i, label in ipairs({ "00", "06", "12", "18", "24" }) do
     self.hourLabels[i] = text("GameFontDisableSmall")
@@ -69,6 +103,9 @@ function SellChart.new(env, parent, width)
     self.dayLabels[d] = text("GameFontDisableSmall", "CENTER")
     self.dayLabels[d]:SetText(SellChart.DAY_NAMES[d])
   end
+  -- When the companion found no weekday that stands out, it says so instead of drawing flat day bars.
+  self.dayNote = text("GameFontHighlightSmall")
+  self.dayNote:SetText(SellChart.FLAT_DAYS)
   self.caption = text("GameFontDisableSmall")
   if self.caption.SetWordWrap then self.caption:SetWordWrap(true) end
   self:setWidth(width)
@@ -78,46 +115,88 @@ end
 
 function SellChart:frame() return self.block end
 
--- Lays the bars out for a width, as the detail pane is dragged wider or narrower.
+-- Lays the block out for a width, as the detail pane is dragged wider or narrower.
 function SellChart:setWidth(W)
   self.width = W
   self.block:SetWidth(W)
+  return self:layout()
+end
+
+-- Places everything top to bottom: the rows, the verdict (as tall as it wraps to), the hour bars, the days and
+-- the caption. Returns the block's height.
+function SellChart:layout()
+  local W, block = self.width, self.block
   local function place(f, x, y, w)
     f:ClearAllPoints()
-    f:SetPoint("TOPLEFT", self.block, "TOPLEFT", x, y)
+    f:SetPoint("TOPLEFT", block, "TOPLEFT", x, y)
     if w then f:SetWidth(w) end
   end
+  local function height(f) return math.max(15, tonumber(f:GetStringHeight()) or 0) end
   self.rule:ClearAllPoints()
-  self.rule:SetPoint("TOPLEFT", self.block, "TOPLEFT", 0, 0)
+  self.rule:SetPoint("TOPLEFT", block, "TOPLEFT", 0, 0)
   self.rule:SetSize(W, 1)
   place(self.title, 0, -8, W)
-  place(self.line, 0, -22, W)
+  local y = -24
+  for _, r in ipairs(self.rows) do
+    r.right:ClearAllPoints()
+    r.right:SetPoint("TOPRIGHT", block, "TOPLEFT", W, y)
+    r.left:ClearAllPoints()
+    r.left:SetPoint("TOPLEFT", block, "TOPLEFT", 0, y)
+    r.left:SetPoint("TOPRIGHT", r.right, "TOPLEFT", -6, 0) -- a long label shortens instead of running into it
+    if (r.left:GetText() or "") ~= "" then y = y - SellChart.ROW end
+  end
+  place(self.line, 0, y, W)
+  local lineH = height(self.line)
+  self.lineHit:ClearAllPoints()
+  self.lineHit:SetPoint("TOPLEFT", block, "TOPLEFT", 0, y)
+  self.lineHit:SetSize(W, lineH)
+  y = y - lineH - 6
+  -- "now" over the hour bars, then the bars on a line HOUR_MAX under it.
+  local labelY = y
+  local base = y - 12 - SellChart.HOUR_MAX
   local barW = (W - 23 * 2) / 24
   self.barW = barW
   for h, b in ipairs(self.hourBars) do
     b.tex:ClearAllPoints()
-    b.tex:SetPoint("BOTTOMLEFT", self.block, "TOPLEFT", (h - 1) * (barW + 2), SellChart.HOUR_TOP)
+    b.tex:SetPoint("BOTTOMLEFT", block, "TOPLEFT", (h - 1) * (barW + 2), base)
     b.tex:SetWidth(barW)
     -- The hover area is the bar's whole column, so a short bar is as easy to point at as a tall one.
     b.hit:ClearAllPoints()
-    b.hit:SetPoint("BOTTOMLEFT", self.block, "TOPLEFT", (h - 1) * (barW + 2), SellChart.HOUR_TOP)
+    b.hit:SetPoint("BOTTOMLEFT", block, "TOPLEFT", (h - 1) * (barW + 2), base)
     b.hit:SetSize(barW + 2, SellChart.HOUR_MAX)
   end
+  local nowX = (self.nowHour or 0) * (barW + 2)
+  self.nowTick:ClearAllPoints()
+  self.nowTick:SetPoint("TOPLEFT", block, "TOPLEFT", nowX, base - 1)
+  self.nowTick:SetSize(math.max(2, barW), 2)
+  place(self.nowLabel, math.max(0, math.min(W - 30, nowX + barW / 2 - 15)), labelY, 30)
   for i, l in ipairs(self.hourLabels) do
-    place(l, math.min((i - 1) * 6 * (barW + 2), W - 20), SellChart.HOUR_TOP - 2, 20)
+    place(l, math.min((i - 1) * 6 * (barW + 2), W - 20), base - 4, 20)
   end
-  local dayW = (W - 6 * 6) / 7
-  for d, b in ipairs(self.dayBars) do
-    local x = (d - 1) * (dayW + 6)
-    b.tex:ClearAllPoints()
-    b.tex:SetPoint("BOTTOMLEFT", self.block, "TOPLEFT", x, SellChart.DAY_TOP)
-    b.tex:SetWidth(dayW)
-    b.hit:ClearAllPoints()
-    b.hit:SetPoint("BOTTOMLEFT", self.block, "TOPLEFT", x, SellChart.DAY_TOP)
-    b.hit:SetSize(dayW, SellChart.DAY_MAX)
-    place(self.dayLabels[d], x, SellChart.DAY_TOP - 2, dayW)
+  y = base - 20
+  if self.flatDays then
+    place(self.dayNote, 0, y, W)
+    y = y - height(self.dayNote) - 6
+  else
+    local dayBase = y - SellChart.DAY_MAX
+    local dayW = (W - 6 * 6) / 7
+    for d, b in ipairs(self.dayBars) do
+      local x = (d - 1) * (dayW + 6)
+      b.tex:ClearAllPoints()
+      b.tex:SetPoint("BOTTOMLEFT", block, "TOPLEFT", x, dayBase)
+      b.tex:SetWidth(dayW)
+      b.hit:ClearAllPoints()
+      b.hit:SetPoint("BOTTOMLEFT", block, "TOPLEFT", x, dayBase)
+      b.hit:SetSize(dayW, SellChart.DAY_MAX)
+      place(self.dayLabels[d], x, dayBase - 2, dayW)
+    end
+    y = dayBase - 18
   end
-  place(self.caption, 0, SellChart.DAY_TOP - 18, W)
+  place(self.caption, 0, y, W)
+  -- As tall as the caption wraps to, so its last line is never past the scroll area's end.
+  local total = -y + height(self.caption) + 4
+  block:SetHeight(total)
+  return total
 end
 
 function SellChart:showTip(f, title, list, i)
@@ -129,14 +208,23 @@ function SellChart:showTip(f, title, list, i)
   tip:Show()
 end
 
--- Shows chart (SellTimes.chart) with days of data, or hides the block for nil. Returns the height it takes.
--- Only items without a suffix get a chart: SellTimes.lua is per item ID.
-function SellChart:render(chart, days)
+-- Shows chart (SellTimes.chart) with days of data, or hides the block for nil. extra = { verdict =
+-- Outlook.chartLine, rows = { { label, amount }, ... } (at most 2) }. Returns the height it takes. Only items
+-- without a suffix get a chart: SellTimes.lua is per item ID.
+function SellChart:render(chart, days, extra)
   self.chart = chart
   self.block:SetShown(chart ~= nil)
   if not chart then return 0 end
-  self.line:SetText("Best |cffffd100" .. chart.window .. "|r"
-    .. (chart.day and (", best day |cffffd100" .. chart.day .. "|r") or ""))
+  extra = extra or {}
+  self.line:SetText(extra.verdict and SellChart.verdictText(extra.verdict)
+    or ("Best |cffffd100" .. chart.window .. "|r"))
+  for i, r in ipairs(self.rows) do
+    local row = extra.rows and extra.rows[i]
+    r.left:SetText(row and row.label or "")
+    r.right:SetText(row and row.amount or "")
+    r.left:SetShown(row ~= nil)
+    r.right:SetShown(row ~= nil)
+  end
   local function paint(tex, on)
     local col = on and SellChart.BEST_COLOR or SellChart.BAR_COLOR
     tex:SetColorTexture(col[1], col[2], col[3], 1)
@@ -150,17 +238,27 @@ function SellChart:render(chart, days)
     end
   end
   heights(chart.hours, self.hourBars, SellChart.HOUR_MAX, function(h) return (h - 1 - chart.best) % 24 < 3 end)
-  heights(chart.days, self.dayBars, SellChart.DAY_MAX, function(d) return d == chart.bestDay end)
-  for d, l in ipairs(self.dayLabels) do
-    local col = d == chart.bestDay and SellChart.BEST_COLOR or { 0.62, 0.62, 0.62 }
-    l:SetTextColor(col[1], col[2], col[3])
+  self.nowHour = chart.nowHour
+  self.nowTick:SetShown(chart.nowHour ~= nil)
+  self.nowLabel:SetShown(chart.nowHour ~= nil)
+  -- No best day: say so instead of seven bars that look alike (#513).
+  self.flatDays = chart.bestDay == nil
+  self.dayNote:SetShown(self.flatDays)
+  for d, b in ipairs(self.dayBars) do
+    b.tex:SetShown(not self.flatDays)
+    b.hit:SetShown(not self.flatDays)
+    self.dayLabels[d]:SetShown(not self.flatDays)
+  end
+  if not self.flatDays then
+    heights(chart.days, self.dayBars, SellChart.DAY_MAX, function(d) return d == chart.bestDay end)
+    for d, l in ipairs(self.dayLabels) do
+      local col = d == chart.bestDay and SellChart.BEST_COLOR or { 0.62, 0.62, 0.62 }
+      l:SetTextColor(col[1], col[2], col[3])
+    end
   end
   local span = days and (", last " .. (days == 1 and "day" or (days .. " days"))) or ""
-  self.caption:SetText("How good each hour and day is to sell, from price and sales" .. span
-    .. ", your local time. Hover a bar for its usual price.")
-  -- As tall as the caption wraps to, so its last line is never past the scroll area's end.
-  local captionH = tonumber(self.caption:GetStringHeight()) or 0
-  return math.max(SellChart.HEIGHT, -(SellChart.DAY_TOP - 18) + captionH + 4)
+  self.caption:SetText("Your local time" .. span .. ". Hover a bar for its usual price.")
+  return self:layout()
 end
 
 ns.SellChart = SellChart

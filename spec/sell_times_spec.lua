@@ -251,9 +251,10 @@ describe("SellTimes (#221)", function()
     local lines = SellTimes.details(h, function(c) return c .. "c" end)
     assert.equal("Horde Normal, last 26 days.", lines[1])
     assert.equal("Best this week: Sun 20:00-23:00.", lines[2])
-    assert.equal("Lowest listing then: 7200c each.", lines[3])
-    assert.equal(5, #lines)
-    assert.matches("Cancelled auctions count as sales", lines[5])
+    assert.equal("Sun vs now: +120% price and sales.", lines[3], "how now compares (#471)")
+    assert.equal("Lowest listing then: 7200c each.", lines[4])
+    assert.equal(6, #lines)
+    assert.matches("Cancelled auctions count as sales", lines[6])
     for _, l in ipairs(lines) do
       assert.is_nil(l:find("9500", 1, true), "no estimated sale price (#380)")
       assert.is_nil(l:find("Sold", 1, true), "no item-wide sold count (#380)")
@@ -267,11 +268,11 @@ describe("SellTimes (#221)", function()
     local h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
     local lines = SellTimes.details(h, function(c) return c .. "c" end)
     assert.equal("Best this week: Sun 20:00-23:00.", lines[2])
-    assert.equal(4, #lines)
+    assert.equal(5, #lines)
     assert.is_nil(h.low)
     d.items[16204].low = 0
     h = SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600)
-    assert.equal(4, #SellTimes.details(h, function(c) return c .. "c" end), "never listed then: no line")
+    assert.equal(5, #SellTimes.details(h, function(c) return c .. "c" end), "never listed then: no line")
     assert.matches("about a week", SellTimes.details({ none = true })[1])
   end)
 
@@ -295,7 +296,7 @@ describe("SellTimes (#221)", function()
       local lines = SellTimes.details(h, function(c) return c .. "c" end)
       assert.equal("Best today: 19:00-22:00.", lines[2])
       assert.equal("Best this week: Sun 20:00-23:00.", lines[3])
-      assert.equal("Lowest listing then: 7200c each.", lines[4])
+      assert.equal("Lowest listing then: 7200c each.", lines[5])
     end)
 
     it("says so when now is in today's best hours and rates good", function()
@@ -348,21 +349,48 @@ describe("Sell time in game (#221)", function()
   local ns = helper.load("BetterAH/Core/SellTimes.lua")
   helper.load("BetterAH/Core/TooltipPrices.lua", ns)
   helper.load("BetterAH/Game/TooltipHook.lua", ns)
+  helper.load("BetterAH/Core/Money.lua", ns)
   helper.load("BetterAH/UI/PostView.lua", ns)
   local MONDAY = 1794787200
 
-  it("colours the Post line's rating word and greys out too little data", function()
+  it("colours the Post line's rating word and profit, and greys out too little data (#471)", function()
     local PostView = ns.PostView
-    assert.equal("|cffffd100Average now.|r Best Sun 20-23, 40% better, post 8h.",
-      PostView.sellTimeText({ rating = 2, word = "Average",
-        line = "Average now. Best Sun 20-23, 40% better, post 8h." }))
-    assert.equal("|cff3ce04aBest time now.|r Post 2h.",
-      PostView.sellTimeText({ rating = 0, word = "Best", line = "Best time now. Post 2h." }))
-    assert.equal("|cff3ce04aBest time today.|r This week's best is Sun 20-23, 40% better.",
-      PostView.sellTimeText({ rating = 1, word = "Good", inToday = true, lead = "Best time today.",
-        line = "Best time today. This week's best is Sun 20-23, 40% better." }))
-    assert.equal("|cff9d9d9dNot enough sales yet for a sell time.|r", PostView.sellTimeText({ none = true }))
-    assert.is_nil(PostView.sellTimeText(nil), "no data file: no line")
+    assert.equal("|cffffd100Average now.|r Best Sun 20:00-23:00 (Sunday), post 8h now.",
+      PostView.sellTimeText({ rating = 2, lead = "Average now.",
+        rest = " Best Sun 20:00-23:00 (Sunday), post 8h now." }))
+    assert.equal("|cff3ce04aGood now.|r Best Thu 17:00-20:00.\n"
+      .. "Profit now |cffff5a4a-59c|r each \194\183 at best times |cff3ce04a+2s 10c|r",
+      PostView.sellTimeText({ rating = 1, lead = "Good now.", rest = " Best Thu 17:00-20:00.",
+        profitNow = -59, est = false, atBest = 210 }))
+    assert.equal("|cff9d9d9dNot enough sales yet for a sell time.|r\nProfit now |cff3ce04a+12c|r each est.",
+      PostView.sellTimeText({ none = true, profitNow = 12, est = true }))
+    assert.equal("Profit at best times |cff3ce04a+0c|r each", PostView.sellTimeText({ atBest = 0 }))
+    assert.is_nil(PostView.sellTimeText(nil), "no data file and no cost: no line")
+  end)
+
+  it("feeds the Post line the item's hint, cheapest listing and what the player paid (#471)", function()
+    local addon = { SellTimesData = { version = 1, generated = MONDAY, market = "/Normal/Horde", days = 9,
+        items = { [16204] = { sold = 40, price = 9500, best = 163, low = 700,
+          hints = { 168, 2 * 16 + 2 * 4 + 2 } } } },
+      tooltipSettings = {},
+      purchases = { paid = function(_, item) return item == "i:16204" and { unit = 500, units = 3 } or nil end },
+      prices = { current = function() return { listed = true, lowest = 650, seen = MONDAY } end,
+        marketValue = function() return 800 end } }
+    local v = setmetatable({ env = {}, addon = addon, key = "/Normal/Horde" }, { __index = ns.PostView })
+    v.now = function() return MONDAY + 60 end
+    v.ownAuctions = function() return { { unit = 640, quantity = 1 } } end
+    local paidFor
+    addon.purchases.paid = function(_, item, _, held)
+      paidFor = held
+      return item == "i:16204" and { unit = 500, units = 3 } or nil
+    end
+    local line, hint = v:outlookLine({ entry = { itemID = 16204 }, have = 3 })
+    assert.equal(3, paidFor, "averages over the units Post holds, like the tooltip over the bags")
+    assert.equal("Average", hint.word)
+    assert.equal("Average now.", line.lead)
+    assert.equal(ns.Outlook.afterCut(640) - 500, line.profitNow, "matches the player's own cheaper auction")
+    assert.is_false(line.est)
+    assert.is_nil(v:outlookLine({ entry = {} }), "no item: no line")
   end)
 
   it("reads the local offset from the client's date(), or uses UTC without it", function()

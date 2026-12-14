@@ -624,7 +624,7 @@ end
 function PostView:buildSellTime(box)
   local env = self.env
   local line = env.CreateFrame("Frame", nil, box)
-  line:SetSize(276, 40)
+  line:SetSize(276, PostView.SELL_TIME_HEIGHT)
   line:SetPoint("BOTTOMLEFT", box, "TOPLEFT", 0, 6)
   local text = line:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   text:SetAllPoints(line)
@@ -649,29 +649,79 @@ end
 -- The colour codes for the rating word, like the tooltip's.
 PostView.RATING_COLORS = { [0] = "|cff3ce04a", "|cff3ce04a", "|cffffd100", "|cffff8a3a" }
 
--- The Post screen's sell time sentence for a hint: the rating word coloured, or grey with too little data.
-function PostView.sellTimeText(hint)
-  if not hint then return nil end
-  if hint.none then return "|cff9d9d9d" .. ns.SellTimes.NOT_ENOUGH .. "|r" end
-  local color = PostView.RATING_COLORS[hint.rating] or ""
-  local word = hint.lead or (hint.rating == 0 and "Best time now." or (hint.word .. " now."))
-  return color .. word .. "|r" .. hint.line:sub(#word + 1)
+PostView.GAIN, PostView.LOSS = "|cff3ce04a", "|cffff5a4a" -- the tooltip's profit colours
+
+-- Signed, coloured money for the profit line: "+2s 10c" green, "-59c" red.
+local function profitText(copper)
+  if copper < 0 then return PostView.LOSS .. "-" .. ns.Money.format(-copper) .. "|r" end
+  return PostView.GAIN .. "+" .. ns.Money.format(copper) .. "|r"
+end
+
+-- The Post screen's sell time text (#471) for an Outlook.postLine: the rating word coloured, the best window,
+-- day and advice, then Profit now and at best times on a second line; grey with too little data.
+function PostView.sellTimeText(line)
+  if not line then return nil end
+  local parts = {}
+  if line.none then
+    parts[1] = "|cff9d9d9d" .. ns.SellTimes.NOT_ENOUGH .. "|r"
+  elseif line.lead then
+    parts[1] = (PostView.RATING_COLORS[line.rating] or "") .. line.lead .. "|r" .. line.rest
+  end
+  local profits = {}
+  if line.profitNow then
+    profits[#profits + 1] = "Profit now " .. profitText(line.profitNow) .. " each" .. (line.est and " est." or "")
+  end
+  if line.atBest then
+    profits[#profits + 1] = (line.profitNow and "at best times " or "Profit at best times ") .. profitText(line.atBest)
+      .. (line.profitNow and "" or " each")
+  end
+  if #profits > 0 then parts[#parts + 1] = table.concat(profits, " \194\183 ") end
+  if #parts == 0 then return nil end
+  return table.concat(parts, "\n")
+end
+
+PostView.SELL_TIME_HEIGHT = 80 -- the sell time text's most height: the sentence and profit line, wrapped
+
+-- What Post feeds Outlook.postLine for row's item: its hint and buy window, cheapest listing, market value,
+-- what the player paid for one (through Better AH) and their own cheapest auction.
+function PostView:outlookLine(row)
+  local opts = ns.TooltipPrices and ns.TooltipPrices.options(self.addon.tooltipSettings) or {}
+  local id = row and row.entry and row.entry.itemID
+  if not (opts.show and id and ns.Outlook) then return nil, nil end
+  local env, addon, key, now = self.env, self.addon, self.key or self:market(), self:now()
+  local hint, buy
+  -- Follows the tooltip block's switches too, like the Settings check boxes it sits under.
+  if opts.sellTime and ns.TooltipHook then
+    hint = ns.TooltipHook.sellTime(env, addon, id, key, now)
+    buy = ns.SellTimes.buy(addon.SellTimesData or ns.SellTimesData, id, key, now,
+      function(t) return ns.TooltipHook.localOffset(env, t) end)
+  end
+  local item, prices = "i:" .. id, addon.prices
+  -- Averaged over the units Post holds, as the tooltip averages over the bags.
+  local paid = opts.paid and addon.purchases and addon.purchases:paid(item, nil, math.max(1, row.have or 1))
+  local own
+  for _, a in ipairs(self:ownAuctions(row.entry) or {}) do
+    if a.unit and (not own or a.unit < own) then own = a.unit end
+  end
+  local line = ns.Outlook.postLine({ sell = hint, buy = buy, now = now, cost = paid and paid.unit, own = own,
+    current = key and prices and prices.current and prices:current(key, item) or nil,
+    value = key and prices and prices:marketValue(key, item, now) or nil })
+  return line, hint
 end
 
 function PostView:renderSellTime(row)
-  local line = self.sellTimeLine
-  if not line then return end
-  local opts = ns.TooltipPrices and ns.TooltipPrices.options(self.addon.tooltipSettings) or {}
-  local id = row and row.entry and row.entry.itemID
-  -- Follows the tooltip block's switch too, like the Settings check box it sits under.
-  local hint = opts.show and opts.sellTime and id and ns.TooltipHook
-    and ns.TooltipHook.sellTime(self.env, self.addon, id, self.key or self:market(), self:now()) or nil
+  local frame = self.sellTimeLine
+  if not frame then return end
+  local line, hint = self:outlookLine(row)
   self.sellTimeHint = hint
-  local text = PostView.sellTimeText(hint)
-  line.text:SetText(text or "")
-  line:SetShown(text ~= nil)
-  -- The detail text reaches down to the sell time's text itself, not the top of its 40 px slot.
-  local used = text and math.max(15, math.min(40, tonumber(line.text:GetStringHeight()) or 40)) or 0
+  local text = PostView.sellTimeText(line)
+  frame.text:SetText(text or "")
+  frame:SetShown(text ~= nil)
+  -- The detail text reaches down to the sell time's text itself, not the top of its slot.
+  local most = PostView.SELL_TIME_HEIGHT
+  local used = text and math.max(15, math.min(most, tonumber(frame.text:GetStringHeight()) or most)) or 0
+  -- Only as tall as the text, so the empty part doesn't take the detail text's clicks and hover.
+  if used > 0 then frame:SetHeight(used) end
   self:fitDetail(6 + used + 8)
 end
 

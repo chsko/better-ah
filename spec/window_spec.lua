@@ -8037,3 +8037,16 @@ describe("Snipe tabs follow the pane divider (#508)", function()
     assert.is_false(engine.headerUp)
   end)
 end)
+
+describe("Snipe log look (#514)", function()
+  it("dims the timestamp and colours each line by what happened", function()
+    local _, _, ns = setup()
+    local text = ns.SnipeEngine.logText({ "22:26 Bought Runecloth for 28s.", "22:25 Skipped Felcloth Bag: too dear.",
+      "22:24 Vendor sweep of plate: 3100 items." })
+    assert.equal("|cff8a7a5a22:26|r  |cff1eff00Bought Runecloth for 28s.|r\n"
+      .. "|cff8a7a5a22:25|r  |cffff6060Skipped Felcloth Bag: too dear.|r\n"
+      .. "|cff8a7a5a22:24|r  |cffb0b0b0Vendor sweep of plate: 3100 items.|r", text)
+    assert.equal("|cffffd100Found |cff1eff00[Cloak]|r|cffffd100 at 12s.|r",
+      ns.SnipeEngine.logText({ "Found |cff1eff00[Cloak]|r at 12s." }), "no stamp; a link keeps its colour")
+  end)
+end)

@@ -342,6 +342,33 @@ function Engine:wantBuy()
   self.wantBuyAt = self:fineTime()
 end
 
+-- The log's look (#514, mockup approved 2026-12-14): a dim timestamp, then the line coloured by what happened.
+-- { prefix, colour }, first match wins; anything else is grey.
+Engine.LOG_COLORS = {
+  { "Bought", "ff1eff00" }, { "Found", "ffffd100" },
+  { "Not bought", "ffff6060" }, { "Not sent", "ffff6060" }, { "Can't buy", "ffff6060" }, { "Skipped", "ffff6060" },
+  { "No answer", "ffff6060" }, { "Missed", "ffff6060" }, { "The game blocked", "ffff6060" },
+  { "Started", "ffffffff" },
+}
+Engine.LOG_STAMP, Engine.LOG_INFO = "ff8a7a5a", "ffb0b0b0"
+
+-- The log lines ("HH:MM text", newest first) as the pane shows them.
+function Engine.logText(lines)
+  local out = {}
+  for i, line in ipairs(lines) do
+    local stamp, text = line:match("^(%d%d:%d%d) (.*)$")
+    if not stamp then stamp, text = nil, line end
+    local c = Engine.LOG_INFO
+    for _, pair in ipairs(Engine.LOG_COLORS) do
+      if text:sub(1, #pair[1]) == pair[1] then c = pair[2] break end
+    end
+    -- An item link inside keeps its quality colour; the line's colour picks up again after it.
+    text = text:gsub("|r", "|r|c" .. c)
+    out[i] = (stamp and ("|c" .. Engine.LOG_STAMP .. stamp .. "|r  ") or "") .. "|c" .. c .. text .. "|r"
+  end
+  return table.concat(out, "\n")
+end
+
 function Engine:say(text)
   local stamp = type(self.env.date) == "function" and self.env.date("%H:%M", self:now()) or ""
   table.insert(self.log, 1, (stamp ~= "" and (stamp .. " ") or "") .. text)
@@ -716,7 +743,7 @@ function Engine:buildCard()
   log:SetWidth(width)
   log:SetJustifyH("LEFT")
   log:SetJustifyV("TOP")
-  log:SetSpacing(2)
+  log:SetSpacing(3)
   self.logText = log
   self:buildSettings(box, width)
 end
@@ -913,7 +940,7 @@ function Engine:showCard()
     self.passButton:Disable()
   end
   self:showSession()
-  self.logText:SetText(#self.log > 0 and table.concat(self.log, "\n") or color(c.dim, "Nothing found yet."))
+  self.logText:SetText(#self.log > 0 and Engine.logText(self.log) or color(c.dim, "Nothing found yet."))
   local function fill(box, amount)
     if not (box.HasFocus and box:HasFocus()) then box:SetText(amount > 0 and money(amount) or "") end
   end

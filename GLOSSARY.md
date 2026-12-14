@@ -28,6 +28,10 @@ _Avoid_: DBMarket, average price, AH price
 What selling units right now makes: posting them 1 copper under the cheapest listing of a scan or lookup under an hour old, after the 5% auction house cut, less what they cost. Without such a listing, market value stands in and the profit is marked "est." (Outlook, #467).
 _Avoid_: Profit if sold, profit (on its own), expected profit
 
+**Profit at best times**:
+What buying an item in its cheapest 3 hours of the week and selling it 1 copper under the usual cheapest listing in its best 3 hours to sell makes, after the 5% cut (#467). Uses the companion's usual lowest prices in those hours.
+_Avoid_: expected profit, flip profit
+
 **Outlook**:
 One item's profit and timing, worked out once for every screen: Profit now, its best sell and buy windows and days, how now compares, and the profit of buying and selling at those times (#467).
 _Avoid_: forecast, prediction

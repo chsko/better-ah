@@ -75,6 +75,74 @@ describe("Outlook", function()
   end)
 end)
 
+describe("Outlook.timingRows (#470)", function()
+  local ns = helper.load("BetterAH/Core/SellTimes.lua")
+  local Outlook = ns.Outlook
+  local now = 1000000
+  local sell = { window = "Thu 17:00-20:00", day = "Thursday", compareLabel = "Thu vs now",
+    compare = "Price +9%, sales +34%", todo = "Wait until Thu 17:00", low = 798 }
+  local buy = { window = "Tue 03:00-06:00", day = "Tuesday", compareLabel = "Tue vs now", low = 510 }
+  local fresh = { listed = true, lowest = 544, seen = now - 240 }
+
+  local function flat(rows)
+    local out = {}
+    for _, r in ipairs(rows) do
+      out[#out + 1] = r.line or (r.label .. "=" .. tostring(r.text or r.money))
+    end
+    return out
+  end
+
+  it("lists sell and buy timing, profit at best times and the sell advice for a held item (mockup B)", function()
+    local rows = Outlook.timingRows({ sell = sell, buy = buy, current = fresh, now = now, units = 1, held = true })
+    assert.same({ "Sell", "Best this week=Thu 17:00-20:00", "Best day=Thursday", "Thu vs now=Price +9%, sales +34%",
+      "Buy", "Best this week=Tue 03:00-06:00", "Best day=Tuesday", "Tue vs now=Price -6%",
+      "Profit at best times=" .. (Outlook.afterCut(797) - 510), "Advice=Wait until Thu 17:00" }, flat(rows))
+    assert.is_true(rows[9].sign)
+  end)
+
+  it("prices profit at best times for every unit while Shift is held", function()
+    local rows = Outlook.timingRows({ sell = sell, buy = buy, now = now, units = 174, held = true })
+    local profit
+    for _, r in ipairs(rows) do if r.label == "Profit at best times" then profit = r.money end end
+    assert.equal(Outlook.afterCut(797 * 174) - 510 * 174, profit)
+  end)
+
+  it("puts profit at best times first and gives buy advice for an item the player doesn't have", function()
+    local rows = flat(Outlook.timingRows({ sell = sell, buy = buy, now = now }))
+    assert.equal("Profit at best times=" .. (Outlook.afterCut(797) - 510), rows[1])
+    assert.equal("Advice=Buy Tue 03:00-06:00", rows[#rows])
+    local inside = { window = buy.window, low = 510, inWindow = true, compareLabel = "Now" }
+    rows = flat(Outlook.timingRows({ buy = inside, current = { listed = true, lowest = 520, seen = now }, now = now }))
+    assert.same({ "Buy", "Best this week=Tue 03:00-06:00", "Now=In the cheapest hours", "Advice=Buy now" }, rows)
+  end)
+
+  it("never advises waiting when a listing is already as cheap as the best hours", function()
+    local cheap = { listed = true, lowest = 480, seen = now - 60 }
+    local rows = flat(Outlook.timingRows({ buy = buy, current = cheap, now = now }))
+    assert.equal("Tue vs now=Price +6%", rows[4])
+    assert.equal("Advice=Buy now", rows[5])
+    local inside = { window = buy.window, low = 510, inWindow = true, compareLabel = "Now" }
+    rows = flat(Outlook.timingRows({ buy = inside, current = { listed = true, lowest = 600, seen = now }, now = now }))
+    assert.equal("Advice=Wait for a cheaper listing", rows[#rows], "in the hours, but dearer than usual")
+  end)
+
+  it("says when now is in the best hours to sell, and falls back to buy advice without sell data", function()
+    local best = { rating = 0, window = sell.window, todo = "Post 2h now" }
+    assert.same({ "Sell", "Best this week=Thu 17:00-20:00", "Now=In the best hours", "Advice=Post 2h now" },
+      flat(Outlook.timingRows({ sell = best, now = now, held = true })))
+    local rows = flat(Outlook.timingRows({ buy = buy, now = now, held = true }))
+    assert.equal("Advice=Buy Tue 03:00-06:00", rows[#rows])
+  end)
+
+  it("leaves out what it doesn't know", function()
+    assert.same({}, Outlook.timingRows({ sell = { none = true }, now = now, held = true }))
+    local rows = flat(Outlook.timingRows({ buy = buy, current = { listed = true, lowest = 544, seen = now - 7200 },
+      now = now, held = true }))
+    assert.same({ "Buy", "Best this week=Tue 03:00-06:00", "Best day=Tuesday", "Advice=Buy Tue 03:00-06:00" }, rows,
+      "no fresh scan: no vs now; no sell window: no profit at best times")
+  end)
+end)
+
 describe("Outlook in the .toc", function()
   it("loads before every file that reads ns.Outlook while it loads", function()
     local order, at = {}, nil

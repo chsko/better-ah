@@ -1297,6 +1297,9 @@ function Window:setDetailWidth(width, force)
     local v = self:viewObject(view)
     if v and v.layoutPanes then v:layoutPanes(listWidth, width) end
   end
+  -- The snipe tab row and Next buy pane are shared by the Snipe tabs (#508).
+  if self.snipeHub then self.snipeHub:layout(listWidth) end
+  if self.snipeEngine and self.snipeEngine.layoutPane then self.snipeEngine:layoutPane(width) end
 end
 
 -- The view object behind a sidebar entry, for the views that have one.

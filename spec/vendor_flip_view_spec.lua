@@ -110,8 +110,10 @@ describe("VendorFlipView (#493)", function()
     assert.is_true(rules[2].watch)
     v:flip().store.on = false
     assert.equal(0, #v:engineRules())
-    assert.same({ searchString = "", filters = {}, itemClassFilters = { { classID = 4 }, { classID = 2 } },
+    assert.same({ searchString = "", filters = {}, itemClassFilters = { { classID = 2 } },
       sorts = View.PRICE_SORT }, View.query(View.GROUPS[1]))
+    assert.same({ { classID = 4, subClassID = 1 } }, View.query(View.GROUPS[2]).itemClassFilters)
+    assert.equal(8, #View.GROUPS[8].filters)
   end)
 
   it("weighs and prices vendor finds in SnipeQueue", function()

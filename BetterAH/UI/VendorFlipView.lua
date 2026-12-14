@@ -12,12 +12,31 @@ local View = {}
 View.__index = View
 View.kind = "vendor"
 
--- The sweep's browses: groups of item classes (Enum.ItemClass), gear first. A group is one rule of the session.
+-- The sweep's browses: groups of item classes and subclasses (Enum.ItemClass), gear first. A group is one rule
+-- of the session. Gear is split by kind so each browse finishes within MAX_PAGES: one gear browse stopped at
+-- 41 pages and never read the dearest (#509).
+local function of(classID, ...)
+  local subs, out = { ... }, {}
+  if #subs == 0 then return { { classID = classID } } end
+  for _, sub in ipairs(subs) do out[#out + 1] = { classID = classID, subClassID = sub } end
+  return out
+end
+local function join(...)
+  local out = {}
+  for _, list in ipairs({ ... }) do
+    for _, f in ipairs(list) do out[#out + 1] = f end
+  end
+  return out
+end
 View.GROUPS = {
-  { name = "gear", classes = { 4, 2 } }, -- Armor, Weapon
-  { name = "trade goods", classes = { 7, 5, 3 } }, -- Trade Goods, Reagent, Gem
-  { name = "other items", classes = { 0, 1, 6, 9, 11, 12, 13, 15 } }, -- Consumable, Container, Projectile,
-  -- Recipe, Quiver, Quest, Key, Miscellaneous
+  { name = "weapons", filters = of(2) },
+  { name = "cloth", filters = of(4, 1) },
+  { name = "leather", filters = of(4, 2) },
+  { name = "mail", filters = of(4, 3) },
+  { name = "plate", filters = of(4, 4) },
+  { name = "other armor", filters = of(4, 0, 5, 6, 7, 8, 9, 10, 11) }, -- jewelry, shields, relics
+  { name = "trade goods", filters = join(of(7), of(5), of(3)) }, -- Trade Goods, Reagent, Gem
+  { name = "other items", filters = join(of(0), of(1), of(6), of(9), of(11), of(12), of(13), of(15)) },
 }
 -- Item and Status take the change as the pane is dragged (flex 1 and 5).
 View.COLUMNS = {
@@ -48,7 +67,7 @@ end
 
 function View.new(window, addon)
   return setmetatable({ window = window, env = window.env, addon = addon, offset = 0, candidates = {},
-    looked = {}, qty = {}, dropped = {}, passed = {}, sweeps = {} }, View)
+    looked = {}, qty = {}, dropped = {}, passed = {}, capped = {}, sweeps = {} }, View)
 end
 
 function View:flip()
@@ -98,9 +117,7 @@ end
 
 -- Browse query for one group: every item of its classes, cheapest first.
 function View.query(group)
-  local filters = {}
-  for _, classID in ipairs(group.classes) do filters[#filters + 1] = { classID = classID } end
-  return { searchString = "", filters = {}, itemClassFilters = filters, sorts = View.PRICE_SORT }
+  return { searchString = "", filters = {}, itemClassFilters = group.filters, sorts = View.PRICE_SORT }
 end
 
 -- Building ----------------------------------------------------------------------------------------------------
@@ -144,8 +161,9 @@ function View:build(f, x, y, width, height)
     .. "20 means a 1g buy must sell to a vendor for 1g 20s or more.")
   self.pctInput = pct
 
+  -- On the heading's line, right end: the top row has no room beside Min profit % in a narrow list (#508).
   local sweep = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  sweep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -8)
+  sweep:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -34)
   sweep:SetJustifyH("RIGHT")
   self.sweepText = sweep
 
@@ -317,7 +335,7 @@ end
 function View:engineBegin(run, engine)
   self.engine, self.run, self.running = engine, run, true
   self.candidates, self.looked, self.qty, self.dropped, self.sweeps = {}, {}, {}, {}, {}
-  self.passed = {}
+  self.passed, self.capped = {}, {}
   self.readyAt, self.freshening, self.buying, self.quoting = nil, nil, nil, nil
 end
 
@@ -355,7 +373,8 @@ function View:engineCheck(rule, run, done)
     if not self.running or self.run ~= run then return end
     if not results then return done(why or "no answer from the auction house") end
     self:swept(rule.index, results, pages)
-    if pages and pages >= View.MAX_PAGES then
+    if pages and pages >= View.MAX_PAGES and not self.capped[rule.index] then
+      self.capped[rule.index] = true
       self:say(string.format("Vendor sweep of %s stopped at %d pages: the dearest items weren't read.",
         View.GROUPS[rule.index].name, pages))
     end
@@ -407,7 +426,8 @@ end
 function View:bestUnread()
   local best
   for k, c in pairs(self.candidates) do
-    if not self.looked[k] and not self.dropped[k] and (not best or c.pct > best.pct) then best = c end
+    -- By gold profit, as the session ranks the card (SnipeQueue.rank): the card's top is read first (#509).
+    if not self.looked[k] and not self.dropped[k] and (not best or c.profit > best.profit) then best = c end
   end
   return best
 end

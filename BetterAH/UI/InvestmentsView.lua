@@ -889,18 +889,25 @@ function InvestmentsView:renderDetail(selected, now)
   if p.sold > 0 then kv("Sold", string.format("%d for %s", p.sold, money(p.soldNet))) end
   if (inv.used or 0) > 0 then kv("Used or moved", tostring(inv.used)) end
   kv("Left", tostring(p.left))
+  -- The mockup's order (#472): Cheapest now, Profit now, Sell and Buy rows, Profit at best times, Advice. Kept
+  -- short, as the pane doesn't scroll: the scan's age and market value share Cheapest now's line, and Profit
+  -- now (the units left) stands in for Left is worth and Unrealized.
+  local est = p.est and " est." or ""
   if p.left > 0 then
     add("")
-    kv("Cheapest now", selected.price and money(selected.price) or "not in your latest scan")
-    if selected.value then kv("Market value", money(selected.value)) end
-    if selected.seen then kv("Scanned", ns.Time.ago(selected.seen, now)) end
-    if p.worth then kv("Left is worth", money(p.worth) .. (p.est and " est." or "")) end
+    local ago = selected.seen and color(c.dim, ", " .. ns.Time.ago(selected.seen, now)) or ""
+    kv("Cheapest now", selected.price and (money(selected.price) .. ago)
+      or ("none in your latest scan" .. (selected.value and (", market value " .. money(selected.value)) or "")))
+    kv("Profit now", InvestmentsView.signed(p.unrealized) .. (p.unrealized and est or ""))
+    self:addOutlook(add, kv, selected, now)
   end
-  add("")
-  if p.sold > 0 then kv("Realized", InvestmentsView.signed(p.realized)) end
-  if p.left > 0 and p.sold > 0 then kv("Unrealized", InvestmentsView.signed(p.unrealized)) end
-  kv("Profit", InvestmentsView.signed(p.profit) .. (p.est and " est." or ""))
-  add("")
+  -- The whole investment's profit, when it says more than Profit now: after sales, or with nothing left.
+  if p.sold > 0 or p.left == 0 then
+    add("")
+    if p.sold > 0 then kv("Realized", InvestmentsView.signed(p.realized)) end
+    kv("Profit", InvestmentsView.signed(p.profit) .. est)
+  end
+  if inv.sellBy or inv.note then add("") end
   if inv.sellBy then
     local days = p.daysLeft
     local left = days < 0 and "passed" or (days == 0 and "today" or (days == 1 and "1 day" or (days .. " days")))
@@ -917,6 +924,32 @@ function InvestmentsView:renderDetail(selected, now)
   local canPost = inv.item ~= nil and p.status ~= "done" and p.left > 0
   self.postButton:SetShown(canPost)
   if canPost then self.postButton:SetText(string.format("Post %d", p.left)) end
+end
+
+-- The tooltip's Sell and Buy rows, Profit at best times and Advice for an investment's units left (#472, mockup
+-- https://claude.ai/artifact/Wb2A9opwtoXRjuMFGaMPQL), when the companion's data has the item. Follows the
+-- "Best times to buy and sell" setting, as the tooltip and Post do.
+function InvestmentsView:addOutlook(add, kv, selected, now)
+  local inv, addon = selected.inv, self.addon
+  local opts = ns.TooltipPrices and ns.TooltipPrices.options(addon.tooltipSettings) or {}
+  if not (opts.show and opts.sellTime and inv.item and ns.TooltipHook and ns.Outlook) then return end
+  local hint, buy = ns.TooltipHook.timing(self.env, addon, inv.item, self:marketKey(), now)
+  local current = selected.price and { listed = true, lowest = selected.price, seen = selected.seen } or nil
+  local rows = ns.Outlook.timingRows({ sell = hint, buy = buy, current = current, now = now,
+    units = selected.pos.left, held = true })
+  local c = InvestmentsView.COLORS
+  for _, r in ipairs(rows) do
+    -- No blank lines: the gold headings part the blocks, and the pane doesn't scroll.
+    if r.heading then
+      add(color(c.head, r.line))
+    elseif r.money then
+      -- Rounded as the tooltip rounds it, so both show the same figure.
+      local m = ns.TooltipPrices and ns.TooltipPrices.round(r.money) or r.money
+      kv(r.label, InvestmentsView.signed(m))
+    else
+      kv(r.label, r.text)
+    end
+  end
 end
 
 -- Hands the selected investment's item to the Post view (#313).

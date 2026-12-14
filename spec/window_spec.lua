@@ -41,6 +41,7 @@ local function setup(opts)
   helper.load("BetterAH/UI/MyBidsView.lua", ns)
   helper.load("BetterAH/Game/LedgerAPI.lua", ns)
   helper.load("BetterAH/UI/LedgerView.lua", ns)
+  helper.load("BetterAH/Game/TooltipHook.lua", ns)
   helper.load("BetterAH/UI/InvestmentsView.lua", ns)
   helper.load("BetterAH/UI/BuyOrdersView.lua", ns)
   helper.load("BetterAH/UI/CraftingView.lua", ns)
@@ -6082,6 +6083,42 @@ describe("Resizable detail panel (#236)", function()
       assert.equal(1, calls, "not on an edit")
     end)
 
+    it("shows Profit now and the tooltip's sell and buy rows for the units left (#472)", function()
+      local env, w, ns, v = openView()
+      ns.investments:add({ name = "Kingsblood", item = 3356, n = 80, cost = 2200, low = 3000, high = 3600,
+        t = env.now - 3600 })
+      ns.SellTimesData = { version = 1, generated = env.now, market = "/1/Horde", days = 26,
+        items = { [3356] = { sold = 40, price = 3500, best = 163, low = 3400, sellDay = 7,
+          hints = { 168, 2 * 16 + 2 * 4 + 2 }, buy = 27, buyDay = 2, buyLow = 2000 } } }
+      v:render()
+      v.rows[1].button:Click()
+      local body = w.detailBody:GetText()
+      local worth = ns.Outlook.afterCut(2999 * 80)
+      assert.matches("Cheapest now: |r30s 0c|c%x+, 4 min ago", body)
+      assert.matches("Profit now: |r|c%x+%+" .. ns.Money.format(worth - 2200 * 80) .. "|r\n", body)
+      assert.matches("Sun vs now: |r", body)
+      assert.matches("Tue vs now: |rPrice %-33%%", body)
+      assert.is_nil(body:find("Left is worth", 1, true), "Profit now stands in for it")
+      assert.is_nil(body:find("\n\n\n", 1, true), "no double gaps")
+      assert.matches("\n|c%x+Sell|r\n", body)
+      assert.matches("Best day: |rSunday", body)
+      assert.matches("\n|c%x+Buy|r\n", body)
+      assert.matches("Best day: |rTuesday", body)
+      local atBest = ns.TooltipPrices.round(ns.Outlook.afterCut(3399 * 80) - 2000 * 80)
+      assert.matches("Profit at best times: |r|c%x+%+" .. ns.Money.format(atBest) .. "|r", body)
+      assert.matches("Advice: |r", body)
+      ns.tooltipSettings = { sellTime = false }
+      v:render()
+      assert.is_nil(w.detailBody:GetText():find("Advice", 1, true), "follows the Best times setting")
+      ns.tooltipSettings = nil
+      ns.SellTimesData = nil
+      env.now = env.now + 7200
+      v:render()
+      body = w.detailBody:GetText()
+      assert.is_nil(body:find("Sell|r", 1, true), "no companion data: no Sell or Buy rows")
+      assert.matches("Profit now: |r|c%x+%+.-|r est%.", body, "a scan over an hour old: market value, est.")
+    end)
+
     it("counts Ledger sales, shows realized and unrealized profit, and moves a sold-out one to Done", function()
       local env, w, ns, v = openView()
       local inv = ns.investments:add({ name = "Kingsblood", item = 3356, n = 80, cost = 2200, low = 3000,
@@ -6094,7 +6131,7 @@ describe("Resizable detail panel (#236)", function()
       assert.equal("40", v.rows[1][2]:GetText())
       assert.matches("Sold: |r40 for 11g 78s", body)
       assert.matches("Realized: |r|c%x+%+2g 98s", body)
-      assert.matches("Unrealized: |r|c%x+%+2g 59s", body)
+      assert.matches("Profit now: |r|c%x+%+2g 59s", body)
       assert.matches("Profit: |r|c%x+%+5g 57s", body)
       assert.matches("Profit |c%x+%+5g 57s", v.totals:GetText())
       ns.ledger:sale({ t = env.now - 30, char = "Me", name = "Kingsblood", n = 40, money = 124000 - 6200,

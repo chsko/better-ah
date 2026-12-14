@@ -77,6 +77,15 @@ function TooltipHook.sellTime(env, addon, id, key, now)
     function(t) return TooltipHook.localOffset(env, t) end)
 end
 
+-- The item's sell hint and buy window from the companion's data, for every screen that shows the outlook
+-- (tooltip, Post, Investments): SellTimes.hint and SellTimes.buy in the player's local time.
+function TooltipHook.timing(env, addon, id, key, now)
+  if not (ns.SellTimes and id and key) then return nil, nil end
+  local data = addon.SellTimesData or ns.SellTimesData
+  local function offset(t) return TooltipHook.localOffset(env, t) end
+  return ns.SellTimes.hint(data, id, key, now, offset), ns.SellTimes.buy(data, id, key, now, offset)
+end
+
 -- What the pure module needs about the item behind link, or nil when the link isn't an item or the
 -- item can never be on the auction house and has no price.
 -- The player's cheapest active buyout per unit of itemID while the auction house is open (#468), so Profit
@@ -107,9 +116,7 @@ function TooltipHook:gather(link, opts, main)
     item.current = prices:current(key, "i:" .. id)
   end
   if opts.sellTime and key then
-    item.sellTime = TooltipHook.sellTime(env, addon, id, key, now)
-    item.buyTime = ns.SellTimes and ns.SellTimes.buy(addon.SellTimesData or ns.SellTimesData, id, key, now,
-      function(t) return TooltipHook.localOffset(env, t) end)
+    item.sellTime, item.buyTime = TooltipHook.timing(env, addon, id, key, now)
   end
   -- The cheapest listing also tells the buy side how now compares (#470).
   if opts.sellTime and not item.current and key and prices and prices.current then

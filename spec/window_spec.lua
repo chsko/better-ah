@@ -7069,7 +7069,7 @@ describe("Crafting profit view (#426)", function()
     assert.equal("Arcane Salvager", v.rows[1][1]:GetText())
     assert.equal("", v.rows[2][1]:GetText())
     v.filters.profitable = false
-    v.filters.search = "wand"
+    v.search = "wand"
     v:render()
     assert.matches("Lesser Eternal Wand", v.rows[1][1]:GetText())
     assert.equal("", v.rows[2][1]:GetText())
@@ -7212,6 +7212,34 @@ describe("Crafting profit view (#426)", function()
     v.makeButton:Click()
     assert.equal(2, #ns.buyOrders:list(), "the open orders already cover these crafts")
     assert.matches("Held or ordered already", v.buyNote:GetText())
+  end)
+
+  it("remembers the filter ticks and drop-downs in the saved settings (#490)", function()
+    local env, w, ns = setup()
+    ns.recipes = ns.Crafting.new({})
+    ns.vendorPrices = ns.VendorPrices.new({})
+    ns.recipes:setProfession("Alt-6841", "Enchanting", { salvager(),
+      salvager({ id = 1002, name = "Lesser Eternal Wand", item = 249232, learned = false,
+        reagents = { { item = LNE, n = 3 } } }) }, 1)
+    ns.craftingSettings = { filters = { profitable = false, learned = true, profession = "Enchanting" } }
+    env.openAuctionHouse()
+    env.runTimers()
+    sidebarButton(w, "crafting"):Click()
+    local v = w.craftingView
+    assert.is_true(v.learnedBox:GetChecked(), "the saved tick shows")
+    assert.is_false(v.profitableBox:GetChecked())
+    assert.equal("Arcane Salvager", v.rows[1][1]:GetText())
+    assert.equal("", v.rows[2][1]:GetText(), "the unlearned recipe stays hidden")
+    v.profitableBox:SetChecked(true)
+    v.profitableBox:GetScript("OnClick")(v.profitableBox)
+    assert.is_true(ns.craftingSettings.filters.profitable, "a tick is saved at once")
+    v.learnedBox:SetChecked(false)
+    v.learnedBox:GetScript("OnClick")(v.learnedBox)
+    assert.is_false(ns.craftingSettings.filters.learned)
+    assert.equal("Enchanting", ns.craftingSettings.filters.profession)
+    v.searchBox:SetText("wand")
+    v.searchBox:GetScript("OnTextChanged")(v.searchBox)
+    assert.is_nil(ns.craftingSettings.filters.search, "the search text isn't saved")
   end)
 
   it("hides unlearned recipes with Learned, and shows the crafted item's tooltip on hover (#433)", function()

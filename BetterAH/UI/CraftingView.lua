@@ -40,7 +40,7 @@ local function keyOf(r) return r.char .. "/" .. r.profession .. "/" .. r.id end
 
 function CraftingView.new(window, addon)
   return setmetatable({ window = window, env = window.env, addon = addon, offset = 0,
-    filters = { profitable = false } }, CraftingView)
+    filters = ns.Crafting.savedFilters(addon and addon.craftingSettings) }, CraftingView)
 end
 
 function CraftingView:book()
@@ -257,7 +257,8 @@ function CraftingView:build(f, x, y, width, height)
   search:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -24, -1)
   search:SetAutoFocus(false)
   search:SetScript("OnTextChanged", function(e)
-    filters.search = e:GetText()
+    -- Kept on the view, not in the saved filters (#490): the box starts empty after a reload.
+    self.search = e:GetText()
     self.offset = 0
     self:render()
   end)
@@ -591,7 +592,10 @@ function CraftingView:render()
   if not self.panel then return end
   local all, oldest = self:cached()
   local now = self:now()
-  local list = ns.Crafting.filter(all, self.filters)
+  local f = self.filters
+  ns.Crafting.clearMissing(f, all)
+  local list = ns.Crafting.filter(all, { profession = f.profession, char = f.char, profitable = f.profitable,
+    learned = f.learned, search = self.search })
   self.shown = list
   self.profitableBox:SetChecked(self.filters.profitable == true)
   self.learnedBox:SetChecked(self.filters.learned == true)

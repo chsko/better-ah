@@ -49,6 +49,9 @@ frame:SetScript("OnEvent", function(self, event, loadedName)
       ns.recipes = ns.Crafting.new(BetterAHDB.recipes)
       BetterAHDB.recipes = ns.recipes.store
     end
+    -- The Crafting profit view's settings: its filters (#490), cleaned by Crafting.savedFilters.
+    if type(BetterAHDB.crafting) ~= "table" then BetterAHDB.crafting = {} end
+    ns.craftingSettings = BetterAHDB.crafting
     -- Vendor reagent prices recorded at merchants (#425). VendorPrices.new drops broken entries.
     if ns.VendorPrices then
       ns.vendorPrices = ns.VendorPrices.new(BetterAHDB.vendor)

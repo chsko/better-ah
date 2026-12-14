@@ -202,6 +202,42 @@ function Crafting.row(recipe, priceOf, productOf)
     profit = not missing and sale - cost or nil }
 end
 
+-- The Crafting profit view's filters (#490), kept account-wide in BetterAHDB.crafting.filters so the ticks and
+-- drop-downs survive /reload and logins. Cleans the saved table in place (a broken value is dropped) and returns
+-- it; without settings (nothing saved yet) a fresh table. The search box text isn't kept: the box starts empty.
+function Crafting.savedFilters(settings)
+  if type(settings) ~= "table" then return { profitable = false, learned = false } end
+  local f = settings.filters
+  if type(f) ~= "table" then
+    f = {}
+    settings.filters = f
+  end
+  f.profitable = f.profitable == true
+  f.learned = f.learned == true
+  if type(f.profession) ~= "string" then f.profession = nil end
+  if type(f.char) ~= "string" then f.char = nil end
+  f.search = nil
+  return f
+end
+
+-- Clears a saved profession or character drop-down (#490) that none of rows has any more, so a remembered pick
+-- can't hide every recipe while its drop-down shows "All". With no rows yet nothing is cleared.
+function Crafting.clearMissing(f, rows)
+  if not rows or #rows == 0 then return end
+  for _, field in ipairs({ "profession", "char" }) do
+    if f[field] ~= nil then
+      local found = false
+      for _, r in ipairs(rows) do
+        if r[field] == f[field] then
+          found = true
+          break
+        end
+      end
+      if not found then f[field] = nil end
+    end
+  end
+end
+
 -- The view's list (#426): rows ({ recipe fields, char, profession, profit, missing, ... }) kept by
 -- f = { profession, char, profitable = true, learned = true, search = text } (nil fields keep everything),
 -- sorted by profit per craft, highest first; rows without a profit last, by name.

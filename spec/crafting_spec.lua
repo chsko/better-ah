@@ -257,6 +257,34 @@ describe("Crafting", function()
     end)
   end)
 
+  describe("savedFilters (#490)", function()
+    it("keeps the saved ticks and drop-downs, cleans broken values and drops the search text", function()
+      local settings = { filters = { profitable = true, learned = "yes", profession = "Enchanting", char = 5,
+        search = "salv" } }
+      local f = Crafting.savedFilters(settings)
+      assert.equal(settings.filters, f, "the saved table itself, so changes are saved")
+      assert.same({ profitable = true, learned = false, profession = "Enchanting" }, f)
+    end)
+
+    it("starts a filters table in the settings, or a loose one without settings", function()
+      local settings = {}
+      local f = Crafting.savedFilters(settings)
+      assert.equal(settings.filters, f)
+      assert.same({ profitable = false, learned = false }, f)
+      settings = { filters = "broken" }
+      assert.same({ profitable = false, learned = false }, Crafting.savedFilters(settings))
+      assert.same({ profitable = false, learned = false }, Crafting.savedFilters(nil))
+    end)
+
+    it("clears a saved drop-down that no recipe has any more, but not before recipes load", function()
+      local f = { profession = "Tailoring", char = "Alt-1" }
+      Crafting.clearMissing(f, {})
+      assert.same({ profession = "Tailoring", char = "Alt-1" }, f)
+      Crafting.clearMissing(f, { { profession = "Enchanting", char = "Alt-1" } })
+      assert.same({ char = "Alt-1" }, f)
+    end)
+  end)
+
   describe("toCheck", function()
     it("lists each product and reagent once, skipping vendor items and fresh prices", function()
       local seen = { [LNE] = NOW - 60, [DUST] = NOW - 3600 }

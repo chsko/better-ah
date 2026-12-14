@@ -26,6 +26,11 @@ pub const DAY_HALF: usize = 12;
 /// In the score, an hour's sales count up to this many times the item's typical selling hour
 /// (median of the hours with sales), so one burst can't carry an hour (#372).
 pub const SALES_CAP: f64 = 3.0;
+/// A buy window counts only when its prices are at most this share of the week's typical price
+/// (#469): flat-priced items have no time to buy.
+pub const BUY_MARGIN: f64 = 0.97;
+/// A best day must beat the runner-up by this share, else no day stands out (#469).
+pub const CLEAR_DAY: f64 = 0.01;
 
 /// The weekday-hour (0 = Monday 00 UTC) of an hour counted from the Unix epoch.
 /// 1970-01-01 was a Thursday, so day 0 is weekday 3.
@@ -114,6 +119,23 @@ pub struct Ranked {
     pub day_best: [Option<usize>; 7],
     /// 168 hints, one per weekday-hour, or `None` when there is too little data.
     pub hints: Option<Vec<Hint>>,
+    /// The local weekday (0 = Monday) whose hours score best on average to sell in (#469),
+    /// `None` without hints.
+    pub sell_day: Option<usize>,
+    /// Where buying is cheapest (#469), or `None` with too little price data.
+    pub buy: Option<Buy>,
+}
+
+/// When an item is cheapest to buy (#469): from the hourly lowest listed price only, so items
+/// that rarely sell get it too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Buy {
+    /// Weekday-hour (UTC) the cheapest 3 hours of the week start at.
+    pub start: usize,
+    /// The local weekday (0 = Monday) whose hours are cheapest, or `None` when no day stands out.
+    pub day: Option<usize>,
+    /// The usual lowest listed unit price in those 3 hours, at the latest week's price level.
+    pub low: u64,
 }
 
 impl Ranked {
@@ -371,12 +393,30 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
         (price, (0..WINDOW_LEN).map(|i| c(i).rel_sales).sum())
     };
     let best_sides = sides(best_start);
-    let hints = enough.then(|| {
+    let hints: Option<Vec<Hint>> = enough.then(|| {
         (0..WEEK_HOURS)
             .map(|n| hint(n, best_start, best, window(n), best_sides, sides(n)))
             .collect()
     });
-
+    // Best day to sell (#469): the local day with the highest average score, once sales are
+    // counted per weekday (pooled by hour of day every day would score alike) and only when
+    // it clearly beats the runner-up.
+    let sell_day = (hints.is_some() && weekly_sales)
+        .then(|| {
+            clear_best(
+                |d| {
+                    Some(
+                        local_day(utc_offset, d)
+                            .map(|w| cells[w].score)
+                            .sum::<f64>()
+                            / 24.0,
+                    )
+                },
+                true,
+            )
+        })
+        .flatten();
+    let buy = buy_side(&low, window_start, utc_offset);
     Ranked {
         cells,
         sold: total,
@@ -384,7 +424,103 @@ pub fn rank_local(rows: &[HourRow], first_hour: u32, now_hour: u32, utc_offset: 
         best_start,
         day_best,
         hints,
+        sell_day,
+        buy,
     }
+}
+
+/// The 24 UTC weekday-hours of local day `d` (0 = Monday) at `utc_offset` hours east of UTC.
+fn local_day(utc_offset: i32, d: usize) -> impl Iterator<Item = usize> {
+    (0..24).map(move |i| {
+        (d as i64 * 24 + i - i64::from(utc_offset)).rem_euclid(WEEK_HOURS as i64) as usize
+    })
+}
+
+/// The day 0-6 whose value is highest (`highest`) or lowest, or `None` when no day has a value
+/// or the runner-up is within [`CLEAR_DAY`] of it (no day stands out).
+fn clear_best(value: impl Fn(usize) -> Option<f64>, highest: bool) -> Option<usize> {
+    let mut days: Vec<(usize, f64)> = (0..7).filter_map(|d| value(d).map(|v| (d, v))).collect();
+    days.sort_by(|a, b| {
+        let o = a.1.total_cmp(&b.1);
+        if highest { o.reverse() } else { o }.then(a.0.cmp(&b.0))
+    });
+    let (&(day, best), second) = (days.first()?, days.get(1));
+    let clear = second.is_none_or(|&(_, v)| {
+        if highest {
+            v < best * (1.0 - CLEAR_DAY)
+        } else {
+            v > best * (1.0 + CLEAR_DAY)
+        }
+    });
+    clear.then_some(day)
+}
+
+/// When it is cheapest to buy (#469), from `low`: the lowest listed price of every hour from
+/// `window_start` (0 = not listed), backfilled hours included. Each listed hour's price is
+/// taken relative to the median of the 7 days centred on its day, which removes the trend but
+/// keeps weekday differences; per weekday-hour the median of those, once it has [`MIN_WEEKS`]
+/// samples. The cheapest 3 hours with samples must be at least [`BUY_MARGIN`] under the week's
+/// typical price, else the item has no buy time. `low` is their price at the latest week's level.
+fn buy_side(low: &[u64], window_start: u32, utc_offset: i32) -> Option<Buy> {
+    let days = low.len().div_ceil(24);
+    let day_ref: Vec<Option<u64>> = (0..days)
+        .map(|d| {
+            let from = d.saturating_sub(3) * 24;
+            let to = ((d + 4) * 24).min(low.len());
+            median(low[from..to].iter().copied().filter(|&p| p > 0).collect())
+        })
+        .collect();
+    let mut ratios: Vec<Vec<f64>> = vec![Vec::new(); WEEK_HOURS];
+    for (i, &p) in low.iter().enumerate() {
+        if let (true, Some(r)) = (p > 0, day_ref[i / 24].filter(|&r| r > 0)) {
+            ratios[week_hour(window_start + i as u32)].push(p as f64 / r as f64);
+        }
+    }
+    let rel: Vec<Option<f64>> = ratios
+        .into_iter()
+        .map(|v| (v.len() >= MIN_WEEKS).then(|| median_f(v)).flatten())
+        .collect();
+    let sum = |s: usize| -> Option<f64> {
+        (0..WINDOW_LEN)
+            .map(|i| rel[(s + i) % WEEK_HOURS])
+            .sum::<Option<f64>>()
+    };
+    // Lowest sum; on a tie the window whose first hour is cheapest, so a lone dip starts it.
+    let mut best: Option<(usize, f64)> = None;
+    for s in 0..WEEK_HOURS {
+        let Some(v) = sum(s) else { continue };
+        let first = rel[s].unwrap_or(f64::MAX);
+        let better = best.is_none_or(|(b, bv)| {
+            v < bv - 1e-9 || (v <= bv + 1e-9 && first < rel[b].unwrap_or(f64::MAX) - 1e-9)
+        });
+        if better {
+            best = Some((s, v));
+        }
+    }
+    let (start, total) = best?;
+    let ratio = total / WINDOW_LEN as f64;
+    if ratio > BUY_MARGIN {
+        return None;
+    }
+    let day = clear_best(
+        |d| {
+            let v: Vec<f64> = local_day(utc_offset, d).filter_map(|w| rel[w]).collect();
+            (v.len() >= 12).then(|| mean(&v))
+        },
+        false,
+    );
+    let recent = median(
+        low[low.len().saturating_sub(WEEK_HOURS)..]
+            .iter()
+            .copied()
+            .filter(|&p| p > 0)
+            .collect(),
+    )?;
+    Some(Buy {
+        start,
+        day,
+        low: (ratio * recent as f64).round() as u64,
+    })
 }
 
 /// One hour's score (see [`Cell::score`]): `price` relative to the same day, `mean_sales`
@@ -519,6 +655,107 @@ mod tests {
     /// `rows` on an auction house listed at `base` every hour of the four weeks.
     fn listed(rows: Vec<HourRow>, base: u64) -> Vec<HourRow> {
         listed_between(rows, base, MONDAY, now())
+    }
+
+    /// Every hour of the four weeks listed at 1000, but `cheap(week_hour)` gives another price.
+    fn priced(cheap: impl Fn(usize) -> Option<u64>) -> Vec<HourRow> {
+        let mut rows = listed(Vec::new(), 1000);
+        for r in rows.iter_mut() {
+            if let Some(p) = cheap(week_hour(r.hour)) {
+                r.min_price = p;
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn buy_window_is_the_cheapest_listed_three_hours_and_day() {
+        // Tuesday 03-06 UTC (24+3 = 27) at 700 every week.
+        let rows = priced(|w| (27..30).contains(&w).then_some(700));
+        let r = rank_local(&rows, MONDAY, now(), 0);
+        let buy = r.buy.expect("a buy window");
+        assert_eq!(buy.start, 27);
+        assert_eq!(buy.day, Some(1), "Tuesday");
+        assert_eq!(buy.low, 700);
+        assert!(
+            r.hints.is_none(),
+            "nothing sold: no sell hints, buy still known"
+        );
+        assert_eq!(r.sell_day, None);
+    }
+
+    #[test]
+    fn buy_uses_backfilled_prices_from_before_collection() {
+        let rows = priced(|w| (27..30).contains(&w).then_some(700));
+        let r = rank_local(&rows, now() - 48, now(), 0);
+        assert_eq!(r.buy.map(|b| b.start), Some(27));
+    }
+
+    #[test]
+    fn buy_day_follows_the_local_day() {
+        // Cheap Tuesday 22:00-23:59 UTC: Wednesday in UTC+2.
+        let rows = priced(|w| (46..48).contains(&w).then_some(100));
+        let r = rank_local(&rows, MONDAY, now(), 0);
+        assert_eq!(r.buy.map(|b| b.start), Some(46), "a dip starts its window");
+        assert_eq!(r.buy.and_then(|b| b.day), Some(1));
+        assert_eq!(
+            rank_local(&rows, MONDAY, now(), 2).buy.and_then(|b| b.day),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn a_day_cheap_all_day_wins_over_a_small_dip() {
+        // Tuesday all day at 800; Saturday 03-06 at 950.
+        let rows = priced(|w| {
+            if (24..48).contains(&w) {
+                Some(800)
+            } else if (123..126).contains(&w) {
+                Some(950)
+            } else {
+                None
+            }
+        });
+        let buy = rank_local(&rows, MONDAY, now(), 0)
+            .buy
+            .expect("a buy window");
+        assert!((24..48).contains(&buy.start), "start {}", buy.start);
+        assert_eq!(buy.day, Some(1));
+    }
+
+    #[test]
+    fn flat_prices_have_no_buy_time() {
+        assert_eq!(rank_local(&priced(|_| None), MONDAY, now(), 0).buy, None);
+    }
+
+    #[test]
+    fn no_buy_window_before_three_weeks_of_prices() {
+        let rows: Vec<HourRow> = priced(|w| (27..30).contains(&w).then_some(700))
+            .into_iter()
+            .filter(|r| r.hour > now() - 10 * 24)
+            .collect();
+        assert_eq!(rank_local(&rows, MONDAY, now(), 0).buy, None);
+    }
+
+    #[test]
+    fn sell_day_is_the_best_scoring_local_day() {
+        // Sunday 19:00 UTC sells best, the rest of the week a little.
+        let mut rows = weekly(163, 6, 1000);
+        rows.extend(weekly(40, 1, 1000));
+        let r = rank_local(&listed(rows, 1000), MONDAY, now(), 0);
+        assert!(r.hints.is_some());
+        assert_eq!(r.sell_day, Some(6), "Sunday");
+    }
+
+    #[test]
+    fn no_sell_day_before_weekly_sales() {
+        // Nine days, a sale at 19:00 UTC every day: every day scores alike.
+        let rows: Vec<HourRow> = (0..9)
+            .map(|d| sale(now() - 9 * 24 + d * 24 + 19, 3, 1000))
+            .collect();
+        let r = rank_local(&rows, now() - 9 * 24, now(), 0);
+        assert!(r.hints.is_some());
+        assert_eq!(r.sell_day, None);
     }
 
     #[test]

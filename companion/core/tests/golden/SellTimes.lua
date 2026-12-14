@@ -8,6 +8,10 @@
 -- sold, price: units estimated sold over the whole data window and the estimated sale price in
 -- the best window's first hour (both count cancelled listings); low: the best window's
 -- lowest listed unit price (copper, 0 = never listed), what a post then undercuts.
+-- sellDay: Oslo weekday (1 = Monday) that sells best on average; false = none (#469).
+-- buy, buyDay, buyLow: when it is cheapest to buy (#469): start of the cheapest 3 listed hours
+-- (UTC weekday-hour), the Oslo weekday with the lowest prices (1 = Monday, false = none stands out) and the usual lowest
+-- listed unit price in those hours. Items with only these fields have too few sales for hints.
 local _, ns = ...
 ns.SellTimesData = {
   version = 1,
@@ -16,7 +20,7 @@ ns.SellTimesData = {
   days = 27,
   utcOffset = 1,
   items = {
-    [16204] = { sold = 68, price = 9500, low = 9000, best = 163, dayBest = { false, false, 60, false, false, false, 163 }, hints = {
+    [16204] = { sold = 68, price = 9500, low = 9000, best = 163, dayBest = { false, false, 60, false, false, false, 163 }, sellDay = 7, hints = {
       58, 16003, 3, 9747, 79, 16003, 16, 16015, 5, 16011, 1, 5483, 1, 1142, 3, 4, 2, 16003,
     }, split = {
       58, 0, 3, 1000750, 100, 0, 1, 1000250, 1, 1000136, 3, 1000100, 2, 0,

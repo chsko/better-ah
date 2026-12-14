@@ -14,6 +14,7 @@ SellTimes.STALE = 3 * 86400
 SellTimes.WORDS = { [0] = "Best", "Good", "Average", "Slow" }
 SellTimes.DURATIONS = { [0] = 0, 2, 8, 24 }
 SellTimes.DAYS = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
+SellTimes.FULL_DAYS = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" }
 SellTimes.NOT_ENOUGH = "Not enough sales yet for a sell time."
 SellTimes.NOTE = "Sales are estimated from listings that vanish early. Cancelled auctions count as sales."
 
@@ -104,6 +105,61 @@ function SellTimes.marketName(key)
   return ruleset and (faction .. " " .. ruleset) or tostring(key or "")
 end
 
+-- "17:00" today, "tomorrow", the weekday ("Thu") or "next Thu" a week ahead: how the tooltip names a window
+-- starting at UTC weekday-hour start, by local day, so a weekday never reads as today (#374). offset is a
+-- number or a function(time); returns the anchor and the local offset at the window's start.
+local function anchorOf(start, now, offset)
+  local nowWeek = SellTimes.weekHour(now)
+  local untilStart = (start - nowWeek) % SellTimes.WEEK
+  local offsetNow = offset
+  if type(offset) == "function" then
+    offsetNow = offset(now)
+    offset = offset(now - now % 3600 + untilStart * 3600)
+  end
+  offset, offsetNow = tonumber(offset) or 0, tonumber(offsetNow) or 0
+  local day, h, m = at(start, offset)
+  local startAt = now - now % 3600 + untilStart * 3600
+  local days = math.floor((startAt + offset) / 86400) - math.floor((now + offsetNow) / 86400)
+  local anchor
+  if days <= 0 then
+    anchor = string.format("%02d:%02d", h, m)
+  elseif days == 1 then
+    anchor = "tomorrow"
+  elseif days >= 7 then
+    anchor = "next " .. day
+  else
+    anchor = day
+  end
+  return anchor, offset, offsetNow
+end
+
+-- The data file's entry for an item, or nil when the file can't be used (no or stale data, another market).
+local function entryOf(data, id, market, now)
+  if type(data) ~= "table" or data.version ~= SellTimes.VERSION or type(data.items) ~= "table" then return nil end
+  if not market or data.market ~= market then return nil end
+  if type(now) ~= "number" or now <= 0 or type(data.generated) ~= "number" then return nil end
+  if math.abs(now - data.generated) > SellTimes.STALE then return nil end
+  return data.items[id] or false
+end
+
+-- When an item is cheapest to buy (#469), from the companion's buy fields; nil when the file can't be used or
+-- has none for the item. Arguments as for hint. Returns { window, short (the cheapest 3 hours of the week in
+-- local time, as hint's), day ("Tuesday", the weekday with the lowest prices, by the companion's local day),
+-- low (usual lowest listed unit price then, copper), compareLabel ("Tue vs now", "05:00 vs now"; "Now" while
+-- in the window), inWindow }.
+function SellTimes.buy(data, id, market, now, offset)
+  local entry = entryOf(data, id, market, now)
+  if not entry then return nil end
+  local start, day = entry.buy, entry.buyDay
+  if type(start) ~= "number" or start < 0 or start >= SellTimes.WEEK then return nil end
+  local anchor, at0 = anchorOf(start, now, offset)
+  local window, short = SellTimes.window(start, at0)
+  local inWindow = (SellTimes.weekHour(now) - start) % SellTimes.WEEK < 3
+  return { window = window, short = short, day = type(day) == "number" and SellTimes.FULL_DAYS[day] or nil,
+    low = type(entry.buyLow) == "number" and entry.buyLow > 0 and entry.buyLow or nil, inWindow = inWindow,
+    compareLabel = inWindow and "Now" or (anchor:sub(1, 1):upper() .. anchor:sub(2) .. " vs now") }
+end
+
 -- data:   ns.SellTimesData (or nil)
 -- id:     the item ID (a number)
 -- market: the current market key; data for another market says nothing about this one
@@ -118,44 +174,25 @@ end
 --   sentence) and lead (its coloured start), better and advice (the parts of its tail), compareLabel and
 --   compare (the tooltip's "Thu vs now" row, nil in the best window) and todo (its Advice row), low
 --   (lowest listed unit price in the best window, copper, #380; nil in older data files), price and sold
---   (estimated sale price and item-wide units, both counting cancelled listings), days, market (name).
+--   (estimated sale price and item-wide units, both counting cancelled listings), days, market (name), day
+--   (the weekday that sells best on average, "Thursday", #469; nil in older data files).
 function SellTimes.hint(data, id, market, now, offset)
-  if type(data) ~= "table" or data.version ~= SellTimes.VERSION or type(data.items) ~= "table" then return nil end
-  if not market or data.market ~= market then return nil end
-  if type(now) ~= "number" or now <= 0 or type(data.generated) ~= "number" then return nil end
-  if math.abs(now - data.generated) > SellTimes.STALE then return nil end
-  local entry = data.items[id]
+  local entry = entryOf(data, id, market, now)
+  if entry == nil then return nil end
   local codes = entry and SellTimes.codes(entry.hints)
   local best = entry and entry.best
   if not (codes and type(best) == "number" and best >= 0 and best < SellTimes.WEEK) then return { none = true } end
   local nowWeek = SellTimes.weekHour(now)
   local untilBest = (best - nowWeek) % SellTimes.WEEK
-  local offsetNow = offset
-  if type(offset) == "function" then
-    offsetNow = offset(now)
-    offset = offset(now - now % 3600 + untilBest * 3600)
-  end
-  offset = tonumber(offset) or 0
-  offsetNow = tonumber(offsetNow) or 0
+  -- What the tooltip calls the best time (#374), by local day: its start time today, "tomorrow", its weekday,
+  -- or "next Mon" a week ahead, so a weekday never reads as today.
+  local anchor, offsetNow
+  anchor, offset, offsetNow = anchorOf(best, now, offset)
   local rating, advice, betterBy = SellTimes.decode(codes[nowWeek + 1])
   local duration = SellTimes.DURATIONS[advice]
   local window, short = SellTimes.window(best, offset)
-  -- What the tooltip calls the best time (#374), by local day: its start time today, "tomorrow", its weekday,
-  -- or "next Mon" a week ahead, so a weekday never reads as today.
-  local bestDay, bestH, bestM = at(best, offset)
-  local bestAt = now - now % 3600 + untilBest * 3600
-  local days = math.floor((bestAt + offset) / 86400) - math.floor((now + offsetNow) / 86400)
-  local anchor
-  if days <= 0 then
-    anchor = string.format("%02d:%02d", bestH, bestM)
-  elseif days == 1 then
-    anchor = "tomorrow"
-  elseif days >= 7 then
-    anchor = "next " .. bestDay
-  else
-    anchor = bestDay
-  end
   local out = { rating = rating, word = SellTimes.WORDS[rating], betterBy = betterBy, duration = duration,
+    day = type(entry.sellDay) == "number" and SellTimes.FULL_DAYS[entry.sellDay] or nil,
     window = window, short = short, price = entry.price, sold = entry.sold, days = data.days,
     low = type(entry.low) == "number" and entry.low or nil,
     market = SellTimes.marketName(data.market), generated = data.generated }

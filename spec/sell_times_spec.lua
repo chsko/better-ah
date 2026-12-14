@@ -24,6 +24,48 @@ describe("SellTimes (#221)", function()
   end
   local WED_10 = MONDAY + 2 * 86400 + 10 * H -- weekday-hour 58
 
+  describe("buy (#469)", function()
+    -- Cheapest Tuesday 03:00 UTC (weekday-hour 27), lowest prices on Tuesdays, usually 5s 10c then.
+    local function buyData(entry)
+      return { version = 1, generated = WED_10, market = "/Normal/Horde", days = 26, items = { [765] = entry } }
+    end
+    local entry = { buy = 27, buyDay = 2, buyLow = 510 }
+
+    it("names the cheapest 3 hours, the weekday and the usual lowest price, in local time", function()
+      local b = SellTimes.buy(buyData(entry), 765, "/Normal/Horde", WED_10, 3600)
+      assert.equal("Tue 04:00-07:00", b.window)
+      assert.equal("Tuesday", b.day)
+      assert.equal(510, b.low)
+      assert.equal("Tue vs now", b.compareLabel)
+      assert.is_false(b.inWindow)
+    end)
+
+    it("says Now inside the window, and today's time later the same day", function()
+      local tue4 = MONDAY + 86400 + 4 * H
+      assert.equal("Now", SellTimes.buy(buyData(entry), 765, "/Normal/Horde", tue4, 3600).compareLabel)
+      local tue1 = MONDAY + 86400 + 1 * H
+      assert.equal("04:00 vs now", SellTimes.buy(buyData(entry), 765, "/Normal/Horde", tue1, 3600).compareLabel)
+    end)
+
+    it("is nil without buy fields, for another market or stale data", function()
+      assert.is_nil(SellTimes.buy(buyData({ sold = 1 }), 765, "/Normal/Horde", WED_10, 0))
+      assert.is_nil(SellTimes.buy(buyData(entry), 765, "/Normal/Alliance", WED_10, 0))
+      assert.is_nil(SellTimes.buy(buyData(entry), 765, "/Normal/Horde", WED_10 + 4 * 86400, 0))
+      assert.is_nil(SellTimes.buy(buyData(entry), 1, "/Normal/Horde", WED_10, 0))
+    end)
+
+    it("leaves an item with buy fields only as too few sales for a sell hint", function()
+      assert.same({ none = true }, SellTimes.hint(buyData(entry), 765, "/Normal/Horde", WED_10, 0))
+    end)
+  end)
+
+  it("gives the best weekday to sell when the data has one (#469)", function()
+    local d = data(hints(58, code(40, 0, 2)))
+    d.items[16204].sellDay = 7
+    assert.equal("Sunday", SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600).day)
+    assert.is_nil(SellTimes.hint(data(hints(58, code(40, 0, 2))), 16204, "/Normal/Horde", WED_10, 3600).day)
+  end)
+
   it("numbers weekday-hours from Monday 00:00 UTC like the companion app", function()
     assert.equal(0, SellTimes.weekHour(MONDAY))
     assert.equal(58, SellTimes.weekHour(WED_10 + 59 * 60))

@@ -81,6 +81,7 @@ function Frame:GetStringHeight()
 end
 function Frame:SetWordWrap(on) self.wordWrap = on end
 function Frame:SetJustifyH() end
+function Frame:SetJustifyV() end
 function Frame:Enable() self.enabled = true end
 function Frame:Disable() self.enabled = false end
 function Frame:IsEnabled() return self.enabled ~= false end

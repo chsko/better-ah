@@ -95,17 +95,38 @@ end
 -- Every find that could be bought now, best first (SnipeQueue.rank); passed ones are left out. quick: inside a
 -- click or notch, where sources skip any work that isn't needed to name the finds (#130).
 function Engine:finds(quick)
-  local all = {}
-  if not self.running then return all end
+  if not self.running then return {} end
+  -- The full list (pruned) is kept until the next refresh or for at most a second: the card, the status, the tabs
+  -- and the hold poll all read it, and building it with hundreds of finds waiting stuttered the game (#484).
+  -- A click or notch (quick) always builds its own.
+  local cache, now = self.findsCache, self:fineTime()
+  if not quick and cache and now - cache.at < Engine.FINDS_FOR and now >= cache.at then return cache.list end
+  local all, total = {}, 0
   for _, src in ipairs(self:sources()) do
-    for _, f in ipairs(src:engineFinds(quick)) do
+    -- A source with many finds hands over its best few and how many it has in all (the disenchant one, #484).
+    local list, count = src:engineFinds(quick)
+    local kept = 0
+    for _, f in ipairs(list) do
       if not self.passed[f.id] then
         f.src, f.kind = src, src.kind
         all[#all + 1] = f
+        kept = kept + 1
       end
     end
+    total = total + kept + math.max(0, (count or #list) - #list)
   end
-  return ns.SnipeQueue.rank(all)
+  self.findTotal = total
+  ns.SnipeQueue.rank(all)
+  if not quick then self.findsCache = { at = now, list = all } end
+  return all
+end
+
+-- Seconds a built find list is reused (#484).
+Engine.FINDS_FOR = 1
+
+-- Forgets the built find list: something changed what can be bought.
+function Engine:dirty()
+  self.findsCache = nil
 end
 
 function Engine:top()
@@ -191,6 +212,7 @@ function Engine:start()
   self.log, self.spent, self.passed, self.seen = {}, 0, {}, {}
   self.shownId, self.swappedAt, self.wantBuyAt, self.cardNote = nil, nil, nil, nil
   self.checkedAt, self.lastCheck, self.checkSeconds, self.held, self.topId = nil, nil, nil, nil, nil
+  self.topFind = nil
   for _, src in ipairs(self:sources()) do src:engineBegin(self.run, self) end
   self:say("Started sniping " .. self:ticked() .. ".")
   self:refresh()
@@ -201,6 +223,7 @@ end
 function Engine:stop(why)
   if not self.running then return end
   self.running, self.run = false, nil
+  self:dirty()
   self.message = why
   for _, src in ipairs(self:sources()) do src:engineEnd() end
   self:refresh()
@@ -297,7 +320,7 @@ function Engine:kindCounts()
     end
     counts[src.kind] = n
   end
-  for _, f in ipairs(self:finds(true)) do waiting[f.kind] = true end
+  for _, f in ipairs(self:finds()) do waiting[f.kind] = true end
   return counts, waiting
 end
 
@@ -324,6 +347,7 @@ end
 -- A source booked a buy: it counts toward the spend cap.
 function Engine:bought(copper, line)
   self.spent = self.spent + (tonumber(copper) or 0)
+  self:dirty()
   if line then self:say(line) end
 end
 
@@ -342,6 +366,7 @@ function Engine:buy(how)
   if top.src.engineStill then
     local still, note = top.src:engineStill(top)
     if not still then
+      self:dirty()
       self:watchTop()
       self.cardNote = note
       return self:refresh()
@@ -354,6 +379,7 @@ function Engine:buy(how)
   end
   self.cardNote = nil
   top.src:engineBuy(top, how)
+  self:dirty()
 end
 
 function Engine:pass()
@@ -371,13 +397,19 @@ function Engine:watchTop()
   local top = finds[1]
   local id = top and top.id
   if id == self.topId then return top end
-  local before = self.topId
-  self.topId = id
+  local before, beforeFind = self.topId, self.topFind
+  self.topId, self.topFind = id, top
   if not top then return nil end
   self.cardNote = nil
-  -- A new top while the one before still waits: a better find turned up under the pointer (#267).
-  for _, f in ipairs(finds) do
-    if before and f.id == before then self.swappedAt = self:fineTime() end
+  -- A new top while the one before still waits: a better find turned up under the pointer (#267). A source
+  -- that hands over only its best finds (#484) says itself whether the one before still waits.
+  local src = beforeFind and beforeFind.src
+  if src and src.engineHolds then
+    if src:engineHolds(beforeFind) and not self.passed[before] then self.swappedAt = self:fineTime() end
+  else
+    for _, f in ipairs(finds) do
+      if before and f.id == before then self.swappedAt = self:fineTime() end
+    end
   end
   if not self.seen[id] then
     self.seen[id] = true
@@ -400,6 +432,7 @@ end
 
 -- Redraws the window's snipe view (when it shows one) and the status line.
 function Engine:refresh()
+  self:dirty()
   -- The last ticked rule done, filled or unticked: the session ends now, not at the next check.
   if self.running and #self:rules() == 0 then
     return self:stop("Nothing ticked is left to check, so sniping stopped.")
@@ -531,8 +564,12 @@ function Engine:buildCard()
   self.spentText = spent
   local log = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   log:SetPoint("TOPLEFT", spent, "BOTTOMLEFT", 0, -6)
+  -- Down to just above the spend cap: the newest lines are on top, so the oldest are cut, never the settings
+  -- drawn over (#484).
+  log:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 0, Engine.SETTINGS_HEIGHT)
   log:SetWidth(width)
   log:SetJustifyH("LEFT")
+  log:SetJustifyV("TOP")
   log:SetSpacing(2)
   self.logText = log
   self:buildSettings(box, width)
@@ -565,6 +602,9 @@ function Engine:hoverItem(parent, item)
   f:SetScript("OnLeave", function() if env.GameTooltip then env.GameTooltip:Hide() end end)
   return f
 end
+
+-- The spend cap, gold to keep and sound rows at the bottom of the card's pane, with a gap above them.
+Engine.SETTINGS_HEIGHT = 80
 
 function Engine:buildSettings(box, width)
   local env = self.env
@@ -635,7 +675,8 @@ function Engine:showCard()
   self.shownId = top and top.id or nil
   if top then
     local shown = top.src:engineCard(top)
-    local more = #self:finds() - 1
+    local finds = self:finds()
+    local more = math.max(#finds, self.findTotal or 0) - 1
     self.cardLabel:SetText(color(c.kind, Engine.KINDS[top.kind] or "Next buy")
       .. (shown.what and color(c.dim, "  ·  " .. shown.what) or "")
       .. (more > 0 and color(c.dim, string.format("  ·  %d more", more)) or ""))

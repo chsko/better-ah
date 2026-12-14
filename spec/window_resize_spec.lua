@@ -5,10 +5,11 @@ local W = 1060
 local H = 578 -- the window's height at 1x (#359)
 
 -- The files that need the real client at load time.
--- SellTimes.lua, PriceHistory.lua, SnipeTimes.lua and ItemNames.lua are the optional data files the companion
--- app downloads (#220, #332, #414, #453).
+-- SellTimes.lua, PriceHistory.lua, SnipeTimes.lua, ItemNames.lua and VendorSell.lua are the optional data files
+-- the companion app downloads (#220, #332, #414, #453, #491).
 local CLIENT_ONLY = { ["Core/Init.lua"] = true, ["Core/Commands.lua"] = true, ["SellTimes.lua"] = true,
-  ["PriceHistory.lua"] = true, ["SnipeTimes.lua"] = true, ["ItemNames.lua"] = true }
+  ["PriceHistory.lua"] = true, ["SnipeTimes.lua"] = true, ["ItemNames.lua"] = true,
+  ["VendorSell.lua"] = true }
 
 -- Loads every addon file the .toc lists (but those), so this spec keeps up with
 -- new views, and installs the game adapters on the fake client.

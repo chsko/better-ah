@@ -67,6 +67,7 @@ describe("VendorFlipView (#493)", function()
     local card = v:engineCard(f)
     assert.same({ 14, 14 }, { card.qty.n, card.qty.max })
     assert.equal("Buy 14 for " .. ns.Money.format(3200), card.buy)
+    assert.matches("(" .. ns.Money.format(400) .. " each)", card.lines[2], 1, true) -- #530
     v:engineSetQty(f, 5)
     local five = v:engineFinds()[1]
     assert.same({ 5, 1000 }, { five.n, five.price })

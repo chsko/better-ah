@@ -7296,6 +7296,44 @@ describe("Crafting profit view (#426)", function()
     assert.equal(before + 4, #env.searches)
   end)
 
+  it("checks only the recipes the filters show, losing ones too, and dates prices by them (#528)", function()
+    local env, w, ns = setup()
+    env.date, env.time = os.date, os.time
+    env.now = os.time({ year = 2026, month = 12, day = 10, hour = 10 })
+    ns.recipes = ns.Crafting.new({})
+    ns.vendorPrices = ns.VendorPrices.new({})
+    ns.craftingSettings = { filters = { learned = true, profitable = true } }
+    ns.recipes:setProfession("Alt-6841", "Enchanting", {
+      salvager({ reagents = { { item = LNE, n = 1 } } }),
+      salvager({ id = 1002, name = "Lesser Eternal Wand", item = 249232, learned = false,
+        reagents = { { item = DUST, n = 3 } } }),
+    }, env.now)
+    ns.prices:recordScan("/1/Horde", env.now - 5 * 3600, {
+      { item = "i:" .. LNE, name = "Lesser Nether Essence", count = 1, buyout = 8000 },
+      { item = "i:" .. DUST, name = "Vision Dust", count = 1, buyout = 800 },
+      { item = "i:249232", name = "Lesser Eternal Wand", count = 1, buyout = 20000 },
+    })
+    -- The Salvager loses money at these prices: Profitable only hides it, but its prices are still checked.
+    env.listings[LNE] = { { unitPrice = 8800, quantity = 4 } }
+    env.listings[SALVAGER] = { { unitPrice = 5000, quantity = 2 } }
+    env.openAuctionHouse()
+    env.runTimers()
+    local before = #env.searches
+    sidebarButton(w, "crafting"):Click()
+    local v = w.craftingView
+    assert.matches("Checking prices: 1 of 2", v.status:GetText())
+    env.runTimers()
+    assert.equal(before + 2, #env.searches, "the learned Salvager and its essence, not the unlearned wand's")
+    assert.matches("Prices just now", v.status:GetText(), "the unlearned wand's old prices don't count")
+    assert.is_true(v.refreshButton:IsEnabled())
+    v.filters.learned = false
+    v:render()
+    assert.matches("Prices 5 h ago", v.status:GetText())
+    v.refreshButton:Click()
+    env.runTimers()
+    assert.equal(before + 6, #env.searches, "Refresh checks all four items shown now")
+  end)
+
   it("ends a running price check on close without working the list out again per answer (#436)", function()
     local env, w, ns = setup()
     env.date, env.time = os.date, os.time

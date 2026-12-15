@@ -21,19 +21,22 @@ function MailCollect.ticked(ticks, kind)
 end
 
 -- Does Collect take this row's mail at all? Not a Game Master's mail (Blizzard's Open All skips it too).
-function MailCollect.collects(row, ticks)
+-- goldOnly (Collect gold, #532): only a mail that still holds gold counts.
+function MailCollect.collects(row, ticks, goldOnly)
   local m = row.mail
-  return MailCollect.ticked(ticks, row.kind) and not m.isGM and ((m.money or 0) > 0 or (m.items or 0) > 0)
+  if not MailCollect.ticked(ticks, row.kind) or m.isGM then return false end
+  if goldOnly then return (m.money or 0) > 0 end
+  return (m.money or 0) > 0 or (m.items or 0) > 0
 end
 
--- What Collect would take now: { mails, gold, items }.
-function MailCollect.preview(rows, ticks)
+-- What Collect (or, with goldOnly, Collect gold) would take now: { mails, gold, items }.
+function MailCollect.preview(rows, ticks, goldOnly)
   local p = { mails = 0, gold = 0, items = 0 }
   for _, row in ipairs(rows) do
-    if MailCollect.collects(row, ticks) then
+    if MailCollect.collects(row, ticks, goldOnly) then
       p.mails = p.mails + 1
       p.gold = p.gold + (row.mail.money or 0)
-      p.items = p.items + (row.mail.items or 0)
+      if not goldOnly then p.items = p.items + (row.mail.items or 0) end
     end
   end
   return p
@@ -41,18 +44,18 @@ end
 
 -- The next single take, or nil once nothing is left to take: { take = "money" | "item", row, slot }.
 -- Each mail's money before its items; items from the last slot down, like Blizzard's Open All. state:
--- { bagsFull (no item takes, money still), failed (itemID -> true, after MAIL_FAILED), skipMoney
--- (moneyKey -> true: gold the game kept) }.
+-- { goldOnly (Collect gold, #532: money takes only), bagsFull (no item takes, money still), failed
+-- (itemID -> true, after MAIL_FAILED), skipMoney (moneyKey -> true: gold the game kept) }.
 function MailCollect.nextTake(rows, ticks, state)
   state = state or {}
-  local failed = state.failed or {}
+  local failed, goldOnly = state.failed or {}, state.goldOnly
   for _, row in ipairs(rows) do
-    if MailCollect.collects(row, ticks) then
+    if MailCollect.collects(row, ticks, goldOnly) then
       local m = row.mail
       if (m.money or 0) > 0 and not (state.skipMoney and state.skipMoney[MailCollect.moneyKey(m)]) then
         return { take = "money", row = row }
       end
-      if not state.bagsFull then
+      if not (state.bagsFull or goldOnly) then
         local slots = m.slots or {}
         for i = #slots, 1, -1 do
           local s = slots[i]
@@ -104,8 +107,16 @@ local PHRASES = {
   { "other", "%d other mail", "%d other mails" }, { "letter", "%d letter", "%d letters" },
 }
 
--- "Collected 31g 4s: 12 sold, 4 expired back, 2 bought." run: { money, kinds = { kind id -> mails } }.
+-- "Collected 31g 4s: 12 sold, 4 expired back, 2 bought." run: { money, kinds = { kind id -> mails }, goldOnly }.
+-- A Collect gold run (#532): "Collected gold only: 33g 3s from 13 mails. Items stay in the mail."
 function MailCollect.summary(run)
+  if run.goldOnly then
+    local n = 0
+    for _, c in pairs(run.kinds or {}) do n = n + c end
+    if (run.money or 0) == 0 then return "No gold collected." end
+    return string.format("Collected gold only: %s from %s. Items stay in the mail.", ns.Money.short(run.money),
+      n == 1 and "1 mail" or (n .. " mails"))
+  end
   local parts, total = {}, 0
   for _, p in ipairs(PHRASES) do
     local n = run.kinds and run.kinds[p[1]] or 0

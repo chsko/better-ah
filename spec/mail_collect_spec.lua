@@ -8,6 +8,14 @@ local SUBJECTS = { expired = "Auction expired: %s", sold = "Auction successful: 
 
 local function rows(mails) return Mailbox.rows(mails, SUBJECTS) end
 
+-- Fresh mails for a test that changes them (the other tests share INBOX's tables).
+local function copy(t)
+  if type(t) ~= "table" then return t end
+  local c = {}
+  for k, v in pairs(t) do c[k] = copy(v) end
+  return c
+end
+
 local INBOX = {
   { invoice = "seller", subject = "Auction successful: A", money = 100 },
   { subject = "Auction expired: B", items = 2, slots = { { slot = 1, itemID = 11 }, { slot = 3, itemID = 12 } } },
@@ -16,6 +24,9 @@ local INBOX = {
   { sender = "Gorvash", subject = "Mats", money = 50, items = 1, slots = { { slot = 1, itemID = 15 } } },
   { sender = "Blizzard", subject = "Gift", isGM = true, items = 1, slots = { { slot = 1, itemID = 16 } } },
 }
+
+-- INBOX as it starts: some tests below take its gold and items.
+local PRISTINE = copy(INBOX)
 
 describe("MailCollect.ticked", function()
   it("ticks every auction kind and other player mail, not letters, and never COD", function()
@@ -39,6 +50,22 @@ describe("MailCollect.preview", function()
   end)
 end)
 
+describe("MailCollect.preview gold only (#532)", function()
+  it("counts only the ticked mails that hold gold, and no items", function()
+    assert.are.same({ mails = 2, gold = 150, items = 0 }, MailCollect.preview(rows(INBOX), {}, true))
+    assert.are.same({ mails = 1, gold = 50, items = 0 }, MailCollect.preview(rows(INBOX), { sold = false }, true))
+  end)
+
+  it("says a mail whose gold is taken holds nothing more to collect gold from", function()
+    local r = rows(copy(PRISTINE))
+    assert.is_true(MailCollect.collects(r[5], {}, true))
+    assert.is_false(MailCollect.collects(r[2], {}, true), "items only")
+    r[5].mail.money = 0
+    assert.is_false(MailCollect.collects(r[5], {}, true))
+    assert.is_true(MailCollect.collects(r[5], {}), "Collect still takes its item")
+  end)
+end)
+
 describe("MailCollect.nextTake", function()
   it("takes each mail's money first, then its items from the last slot down", function()
     local r = rows(INBOX)
@@ -57,6 +84,17 @@ describe("MailCollect.nextTake", function()
     r[5].mail.money = 0
     assert.is_nil(MailCollect.nextTake(r, {}, { bagsFull = true }))
     assert.are.equal(3, MailCollect.itemsLeft(r, {}))
+  end)
+
+  it("takes only gold on a gold-only run, whatever room the bags have (#532)", function()
+    local r = rows(copy(PRISTINE))
+    local t = MailCollect.nextTake(r, {}, { goldOnly = true })
+    assert.are.same({ "money", 1 }, { t.take, t.row.index })
+    r[1].mail.money = 0
+    t = MailCollect.nextTake(r, {}, { goldOnly = true })
+    assert.are.same({ "money", 5 }, { t.take, t.row.index })
+    r[5].mail.money = 0
+    assert.is_nil(MailCollect.nextTake(r, {}, { goldOnly = true }))
   end)
 
   it("skips an item the game refused to hand over", function()
@@ -109,5 +147,13 @@ describe("MailCollect.summary", function()
     assert.are.equal("Collected 2 mails: 1 cancelled back, 1 other mail.",
       MailCollect.summary({ money = 0, kinds = { cancelled = 1, other = 1 } }))
     assert.are.equal("Nothing collected.", MailCollect.summary({ money = 0, kinds = {} }))
+  end)
+
+  it("says a gold-only run left the items in the mail (#532)", function()
+    assert.are.equal("Collected gold only: 33g 3s from 13 mails. Items stay in the mail.",
+      MailCollect.summary({ goldOnly = true, money = 330300, kinds = { sold = 12, other = 1 } }))
+    assert.are.equal("Collected gold only: 1g 50s from 1 mail. Items stay in the mail.",
+      MailCollect.summary({ goldOnly = true, money = 15000, kinds = { other = 1 } }))
+    assert.are.equal("No gold collected.", MailCollect.summary({ goldOnly = true, money = 0, kinds = {} }))
   end)
 end)

@@ -9,22 +9,31 @@ ns = ns or {}
 local MailboxWindow = {}
 MailboxWindow.__index = MailboxWindow
 
-local WIDTH, HEIGHT, DETAIL = 760, 470, 280
+-- 900 wide since #532, so long item names fit on one line; the extra width all went to the mail list.
+local WIDTH, HEIGHT, DETAIL = 900, 470, 280
 local TOP = -60
 local LIST_WIDTH = WIDTH - DETAIL - 40
-MailboxWindow.WIDTH, MailboxWindow.HEIGHT = WIDTH, HEIGHT
+MailboxWindow.WIDTH, MailboxWindow.HEIGHT, MailboxWindow.LIST_WIDTH = WIDTH, HEIGHT, LIST_WIDTH
 -- Rows the mail list shows: its own count, as the Mailbox kept its height when the AH window grew (#359).
 MailboxWindow.ROWS = 14
 -- Laid out for the rows' width beside the scroll bar.
 MailboxWindow.COLUMNS = {
-  { "Kind", 4, 58, "LEFT" }, { "Item or sender", 66, 186, "LEFT" }, { "Qty", 254, 30 }, { "Gold", 288, 80 },
-  { "Left", 372, 44 },
+  { "Kind", 4, 58, "LEFT" }, { "Item or sender", 66, 326, "LEFT" }, { "Qty", 394, 30 }, { "Gold", 428, 80 },
+  { "Left", 512, 44 },
 }
 MailboxWindow.EMPTY = "No mail."
 MailboxWindow.HINT = "click a row to open it"
 MailboxWindow.REPLY_TIP = "Opens a new mail to the sender, with Re: and the subject."
 MailboxWindow.COD_POPUP = "BETTERAH_MAIL_COD"
 local ICON, ICON_STEP, ICONS_PER_ROW = 28, 32, 8
+local GAP = 6 -- between two buttons that share a row
+MailboxWindow.TAKE_GOLD_TIP = "Takes only this mail's gold. Its items stay in the mail."
+MailboxWindow.COLLECT_GOLD_TIP = "Takes the gold from every ticked mail. Their items stay in the mail."
+
+-- The width of one of two buttons that share a row of the given width.
+function MailboxWindow.half(width)
+  return math.floor((width - GAP) / 2)
+end
 
 local function money(copper)
   return ns.Money.format(copper)
@@ -224,6 +233,10 @@ function MailboxWindow:buildLetter(parent)
     return b
   end
   self.takeButton = button("Take all", inner, 28, 12, 70, function() self:takeOpen() end)
+  -- Take gold (#532) shares the row with Take all: the open mail's gold only, its items stay.
+  self.takeGoldButton = button("Take gold", MailboxWindow.half(inner), 28, 12 + MailboxWindow.half(inner) + GAP, 70,
+    function() self:takeGoldOpen() end)
+  ns.Window.tooltip(env, self.takeGoldButton, "Take gold", MailboxWindow.TAKE_GOLD_TIP)
   local small = math.floor((inner - 10) / 3)
   self.replyButton = button("Reply", small, 22, 12, 42, function() self:replyOpen() end)
   ns.Window.tooltip(env, self.replyButton, "Reply", MailboxWindow.REPLY_TIP)
@@ -255,6 +268,7 @@ MailboxWindow.NEXT_BATCH = "Next mails in %s. The game allows one inbox refresh 
 MailboxWindow.REFRESHING = "Fetching the next mails..."
 MailboxWindow.NO_REFRESH = "The game didn't send the next mails. Close and reopen the mailbox to carry on."
 MailboxWindow.FETCH = "Fetch the next mails"
+MailboxWindow.GOLD_MORE = "%d more mails can't come in until some mails here are emptied."
 MailboxWindow.BLOCKED = "The mails shown hold nothing Collect takes, so the %d more can't come in. " ..
   "Take or delete some of them first."
 
@@ -339,6 +353,15 @@ function MailboxWindow:buildCollect(parent)
   b:SetPoint("BOTTOMLEFT", c, "BOTTOMLEFT", 12, 58)
   b:SetScript("OnClick", function() self:clickCollect() end)
   self.collectButton = b
+  -- Collect gold (#532) beside Collect: the gold from every ticked mail, the items stay.
+  local g = env.CreateFrame("Button", nil, c, "UIPanelButtonTemplate")
+  g:SetSize(MailboxWindow.half(inner), 28)
+  g:SetPoint("BOTTOMLEFT", c, "BOTTOMLEFT", 12 + MailboxWindow.half(inner) + GAP, 58)
+  g:SetScript("OnClick", function() self:clickCollect(true) end)
+  if ns.Window and ns.Window.tooltip then
+    ns.Window.tooltip(env, g, "Collect gold", MailboxWindow.COLLECT_GOLD_TIP)
+  end
+  self.collectGoldButton = g
   local last = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   last:SetPoint("BOTTOMLEFT", c, "BOTTOMLEFT", 12, 12)
   last:SetWidth(inner)
@@ -388,7 +411,8 @@ function MailboxWindow:sending()
   return self.sender ~= nil and self.sender:running()
 end
 
-function MailboxWindow:clickCollect()
+-- goldOnly: the Collect gold button (#532).
+function MailboxWindow:clickCollect(goldOnly)
   local c = self.collector
   if not c then return end
   if c:running() then
@@ -396,7 +420,7 @@ function MailboxWindow:clickCollect()
   elseif not self:sending() then -- Send all and Collect would share the game's MAIL_FAILED
     self.selected = nil
     self:commitKeepFree()
-    c:start(self:ticks(), self:keepFree())
+    c:start(self:ticks(), self:keepFree(), goldOnly)
   end
   self:render()
 end
@@ -408,6 +432,10 @@ function MailboxWindow:collected(run)
   if run.reason == "cancelled" then line = line .. " Stopped: the game cancelled collecting." end
   if run.reason == "blocked" then line = line .. " " .. string.format(MailboxWindow.BLOCKED, run.more or 0) end
   if run.reason == "norefresh" then line = line .. " " .. MailboxWindow.NO_REFRESH end
+  -- A Collect gold run that emptied no mail can't bring in the rest, which may hold gold too (#532).
+  if run.goldOnly and run.reason == "done" and (run.more or 0) > 0 then
+    line = line .. " " .. string.format(MailboxWindow.GOLD_MORE, run.more)
+  end
   if run.itemsLeft and run.itemsLeft > 0 then
     local left = MailboxWindow.items(run.itemsLeft)
     if run.keptFree then
@@ -442,7 +470,7 @@ function MailboxWindow:renderCollect(totals)
   local Collect, ticks = ns.MailCollect, self:ticks()
   local collecting = self.collector and self.collector:running()
   local run = self.collector and self.collector.run
-  self.collectTitle:SetText(collecting and "Collecting" or "Collect")
+  self.collectTitle:SetText(collecting and (run.goldOnly and "Collecting gold" or "Collecting") or "Collect")
   self.collectHint:SetText(collecting and MailboxWindow.COLLECTING_HINT or MailboxWindow.COLLECT_HINT)
   for _, row in ipairs(self.kindRows) do
     local t = totals[row.id]
@@ -488,10 +516,12 @@ function MailboxWindow:renderCollect(totals)
     self.collectProgress:SetText(done .. (run.money > 0 and ("  ·  |cff8fd0ff+" .. money(run.money) .. "|r") or ""))
     local left = run.bagsFull and Collect.itemsLeft(self.rows, ticks) or 0
     local notes = {}
-    if run.keptFree then
+    -- A Collect gold run takes no items, so bag room says nothing about it (#532).
+    local items = not run.goldOnly
+    if items and run.keptFree then
       notes[#notes + 1] = string.format(MailboxWindow.KEPT_FREE, MailboxWindow.slots(run.keptFree),
         MailboxWindow.items(left))
-    elseif run.bagsFull then
+    elseif items and run.bagsFull then
       notes[#notes + 1] = string.format(MailboxWindow.BAGS_FULL, MailboxWindow.items(left))
     end
     if run.waiting then
@@ -502,6 +532,7 @@ function MailboxWindow:renderCollect(totals)
     self.collectBags:SetText(table.concat(notes, "\n\n"))
     self.collectButton:SetText("Stop collecting")
     self.collectButton:SetEnabled(true)
+    self:layoutCollectButtons(false)
   else
     local n = preview.mails
     -- Nothing to take here, but mail waits beyond what is shown and there is room for it.
@@ -517,8 +548,20 @@ function MailboxWindow:renderCollect(totals)
         ("Collect " .. n .. " mails")))
     end
     self.collectButton:SetEnabled((n > 0 or fetch) and not blocked and self.collector ~= nil and not self:sending())
+    -- Collect gold (#532) beside it, unless Collect's button needs the whole row to say why it can't collect.
+    local gold = Collect.preview(self.rows, ticks, true)
+    self:layoutCollectButtons(not (fetch or blocked))
+    self.collectGoldButton:SetText(gold.mails > 0 and "Collect gold" or "No gold")
+    self.collectGoldButton:SetEnabled(gold.mails > 0 and self.collector ~= nil and not self:sending())
   end
   self.lastRunText:SetText(self.lastRun and ("Last run: " .. self.lastRun) or "")
+end
+
+-- Collect alone across the row (a run's Stop, or a line that needs the room), or beside Collect gold.
+function MailboxWindow:layoutCollectButtons(withGold)
+  local inner = DETAIL - 24
+  self.collectButton:SetWidth(withGold and MailboxWindow.half(inner) or inner)
+  self.collectGoldButton:SetShown(withGold)
 end
 
 function MailboxWindow:selectTab(id)
@@ -559,6 +602,16 @@ function MailboxWindow:takeOpen()
   if self:sending() or (self.collector and self.collector:running()) then return end
   self.taking = { mail = mail, keep = keep, steps = 0, unchanged = 0 }
   self:takeOpenStep()
+  self:render() -- Take gold greys while the paced Take all runs
+end
+
+-- Take gold (#532): the open mail's gold only. Never a COD's (its button is hidden there).
+function MailboxWindow:takeGoldOpen()
+  local mail = self.selected
+  if not mail or self.taking or (mail.cod or 0) > 0 or (mail.money or 0) <= 0 then return end
+  -- One take at a time: not while the last is unanswered, nor beside Send all's own mail commands.
+  if self.api:commandPending() or self:sending() then return end
+  self.api:takeMoney(mail.index)
 end
 
 MailboxWindow.TAKE_STEPS = 40 -- takes (not waits) before a Take all gives up
@@ -843,6 +896,12 @@ function MailboxWindow:renderLetter()
   local acts = ns.Mailbox.actions(mail)
   self.takeButton:SetText(acts.pay and ("Pay " .. money(acts.pay) .. " and take") or "Take all")
   self.takeButton:SetEnabled(acts.take or acts.pay ~= nil)
+  -- A COD's Pay button keeps the whole row; else Take all shares it with Take gold.
+  local cod = (mail.cod or 0) > 0
+  local inner = DETAIL - 24
+  self.takeButton:SetWidth(cod and inner or MailboxWindow.half(inner))
+  self.takeGoldButton:SetShown(not cod)
+  self.takeGoldButton:SetEnabled(not cod and (mail.money or 0) > 0 and not self.taking and not self:sending())
   self.replyButton:SetEnabled(acts.reply)
   self.returnButton:SetEnabled(acts.ret)
   self.deleteButton:SetEnabled(acts.delete)

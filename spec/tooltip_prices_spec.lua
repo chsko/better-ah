@@ -133,7 +133,7 @@ describe("TooltipPrices, best times to buy and sell (#470)", function()
   local ns = helper.load("BetterAH/Core/SellTimes.lua")
   helper.load("BetterAH/Core/TooltipPrices.lua", ns)
   local TooltipPrices = ns.TooltipPrices
-  local sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", day = "Thursday",
+  local sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", bestDays = "Mon-Thu (avoid Sat)",
     compareLabel = "Thu vs now",
     compare = "Price +9%, sales +34%", todo = "Wait until Thu 17:00", low = 798, today = "19:00-22:00" }
   local buy = { window = "Tue 03:00-06:00", day = "Tuesday", compareLabel = "Tue vs now", low = 510 }
@@ -149,7 +149,7 @@ describe("TooltipPrices, best times to buy and sell (#470)", function()
     local out = TooltipPrices.lines({ value = 797, bags = 174, stackable = true, paid = { unit = 574, units = 174 },
       current = current, now = 1000, sellTime = sell, buyTime = buy }, TooltipPrices.options({}))
     assert.same({ "Market value", "Min buyout", "You paid, average", "Profit now", "Sell", "Best this week",
-      "Best day", "Thu vs now", "Buy", "Best this week", "Best day", "Tue vs now", "Profit at best times", "Advice" },
+      "Best days", "Thu vs now", "Buy", "Best this week", "Best day", "Tue vs now", "Profit at best times", "Advice" },
       labels(out.rows))
     assert.equal(TooltipPrices.afterCut(797) - 510, out.rows[13].money)
     assert.equal("Wait until Thu 17:00", out.rows[14].text)

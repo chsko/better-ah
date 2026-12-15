@@ -160,6 +160,76 @@ function SellTimes.buy(data, id, market, now, offset)
     compareLabel = inWindow and "Now" or (anchor:sub(1, 1):upper() .. anchor:sub(2) .. " vs now") }
 end
 
+-- Lists weekday indexes (1 = Monday) as words: a run of three or more as "Mon to Thu" ("Mon-Thu" short),
+-- two as "Wed and Thu" ("Wed, Thu"), one as "Saturday" ("Sat"), others joined.
+local function dayList(list, short)
+  local names = SellTimes.DAYS
+  if #list == 1 then return short and names[list[1]] or SellTimes.FULL_DAYS[list[1]] end
+  local run = list[#list] - list[1] == #list - 1
+  if run and #list >= 3 then
+    return names[list[1]] .. (short and "-" or " to ") .. names[list[#list]]
+  end
+  local parts = {}
+  for i, d in ipairs(list) do parts[i] = names[d] end
+  if short then return table.concat(parts, ", ") end
+  return table.concat(parts, ", ", 1, #parts - 1) .. " and " .. parts[#parts]
+end
+
+SellTimes.FLAT_DAYS = "No weekday stands out right now."
+
+-- The best days to sell from the whole market (#534, mockup https://claude.ai/artifact/EbRa8Q6sWU5fAHMXiM2X1V),
+-- for item id: the companion pools every item's price by local weekday (trend removed), and herbs apart when
+-- they differ. nil without that data. Else { pct (7 percents, Monday first), herbs (true for the herbs'
+-- rule), days (how many days it spans), flat = true when no day stands out (under 2 points between the
+-- highest and lowest), or best and avoid (weekday lists: at least half the highest and 0.5%, at most half
+-- the lowest and -1.5%), cheaper (whole percent, the avoid days under the best), short ("Mon-Thu (avoid
+-- Sat)") and sentence }.
+function SellTimes.weekdays(data, id)
+  local w = type(data) == "table" and type(data.weekdays) == "table" and data.weekdays or nil
+  if not w then return nil end
+  local herb = false
+  if type(w.herbs) == "table" and type(w.herbItems) == "table" then
+    for _, h in ipairs(w.herbItems) do
+      if h == id then herb = true break end
+    end
+  end
+  local list = herb and w.herbs or w.all
+  if type(list) ~= "table" or #list ~= 7 then
+    herb, list = false, w.all
+    if type(list) ~= "table" or #list ~= 7 then return nil end
+  end
+  local out = { pct = {}, herbs = herb, days = tonumber(w.days) }
+  local top, bottom = -math.huge, math.huge
+  for d = 1, 7 do
+    local p = (tonumber(list[d]) or 0) / 10
+    out.pct[d] = p
+    top, bottom = math.max(top, p), math.min(bottom, p)
+  end
+  if top - bottom < 2 then
+    out.flat, out.sentence = true, SellTimes.FLAT_DAYS
+    return out
+  end
+  local best, avoid, sumBest, sumAvoid = {}, {}, 0, 0
+  for d, p in ipairs(out.pct) do
+    if p >= math.max(0.5, top / 2) then best[#best + 1], sumBest = d, sumBest + p end
+    if p <= math.min(-1.5, bottom / 2) then avoid[#avoid + 1], sumAvoid = d, sumAvoid + p end
+  end
+  if #best == 0 then
+    -- Under half a percent at best: the highest day alone.
+    for d, p in ipairs(out.pct) do if p == top then best[1], sumBest = d, p break end end
+  end
+  out.best, out.avoid = best, avoid
+  local label = herb and "Best days for herbs: " or "Best days: "
+  out.sentence = label .. dayList(best) .. "."
+  out.short = dayList(best, true)
+  if #avoid > 0 then
+    out.cheaper = math.floor(sumBest / #best - sumAvoid / #avoid + 0.5)
+    out.sentence = out.sentence .. string.format(" Avoid %s, usually about %d%% cheaper.", dayList(avoid), out.cheaper)
+    out.short = out.short .. " (avoid " .. dayList(avoid, true) .. ")"
+  end
+  return out
+end
+
 -- data:   ns.SellTimesData (or nil)
 -- id:     the item ID (a number)
 -- market: the current market key; data for another market says nothing about this one
@@ -174,8 +244,9 @@ end
 --   sentence) and lead (its coloured start), better and advice (the parts of its tail), compareLabel and
 --   compare (the tooltip's "Thu vs now" row, nil in the best window) and todo (its Advice row), low
 --   (lowest listed unit price in the best window, copper, #380; nil in older data files), price and sold
---   (estimated sale price and item-wide units, both counting cancelled listings), days, market (name), day
---   (the weekday that sells best on average, "Thursday", #469; nil in older data files).
+--   (estimated sale price and item-wide units, both counting cancelled listings), days, market (name),
+--   bestDays (the whole market's best days, "Mon-Thu (avoid Sat)", #534; nil without them or when no day
+--   stands out).
 function SellTimes.hint(data, id, market, now, offset)
   local entry = entryOf(data, id, market, now)
   if entry == nil then return nil end
@@ -192,10 +263,11 @@ function SellTimes.hint(data, id, market, now, offset)
   local duration = SellTimes.DURATIONS[advice]
   local window, short = SellTimes.window(best, offset)
   local out = { rating = rating, word = SellTimes.WORDS[rating], betterBy = betterBy, duration = duration,
-    day = type(entry.sellDay) == "number" and SellTimes.FULL_DAYS[entry.sellDay] or nil,
     window = window, short = short, price = entry.price, sold = entry.sold, days = data.days,
     low = type(entry.low) == "number" and entry.low or nil,
     market = SellTimes.marketName(data.market), generated = data.generated }
+  local week = SellTimes.weekdays(data, id)
+  out.bestDays = week and week.short
   -- Today's best 3 hours (#263): dayBest holds one UTC weekday-hour per day, Monday first, with days
   -- as the companion cut them (data.utcOffset hours east of UTC: Oslo). Shown in the player's local time.
   local dayOffset = type(data.utcOffset) == "number" and data.utcOffset * 3600 or offsetNow
@@ -274,10 +346,10 @@ end
 -- The Best time to sell chart (#503): how good each local hour of the day and each local weekday is to sell,
 -- with the same score as Best this week (1 in the best window, 100 / (100 + betterBy) elsewhere, 0 with no
 -- sales expected), averaged over the week's hours that fall on it. Arguments as for hint. Returns nil without
--- a usable hint, else { hours = 24 and days = 7 bars (index 1 = 00:00 and Monday, local time) of { score,
--- price (the usual lowest listing then, about: the best window's low over the hour's price split, nil without
--- either), sales (percent against the best hours, nil without a split) }, best (the best window's local start
--- hour), bestDay (1 = Monday, or nil), window, day }.
+-- a usable hint, else { hours = 24 bars (index 1 = 00:00, local time) of { score, price (the usual lowest
+-- listing then, about: the best window's low over the hour's price split, nil without either), sales (percent
+-- against the best hours, nil without a split) }, best (the best window's local start hour), window, nowHour,
+-- nowLabel, weekdays (SellTimes.weekdays: the whole market's best days, #534, or nil) }.
 function SellTimes.chart(data, id, market, now, offset)
   local h = SellTimes.hint(data, id, market, now, offset)
   if not h or h.none then return nil end
@@ -291,18 +363,17 @@ function SellTimes.chart(data, id, market, now, offset)
     for i = 1, n do out[i] = { score = 0, n = 0, price = 0, pn = 0, sales = 0, sn = 0 } end
     return out
   end
-  local hours, days = bars(24), bars(7)
+  local hours = bars(24)
   local low = type(entry.low) == "number" and entry.low > 0 and entry.low or nil
   for w = 0, SellTimes.WEEK - 1 do
     local _, _, betterBy = SellTimes.decode(codes[w + 1])
     local score = betterBy and 100 / (100 + betterBy) or 0
     local price, sales = SellTimes.decodeSplit(split and split[w + 1])
     local lw = math.floor((w * 3600 + off) / 3600) % SellTimes.WEEK
-    for _, b in ipairs({ hours[lw % 24 + 1], days[math.floor(lw / 24) + 1] }) do
-      b.score, b.n = b.score + score, b.n + 1
-      if price and low then b.price, b.pn = b.price + low * 100 / price, b.pn + 1 end
-      if sales then b.sales, b.sn = b.sales + 100 * 100 / sales, b.sn + 1 end
-    end
+    local b = hours[lw % 24 + 1]
+    b.score, b.n = b.score + score, b.n + 1
+    if price and low then b.price, b.pn = b.price + low * 100 / price, b.pn + 1 end
+    if sales then b.sales, b.sn = b.sales + 100 * 100 / sales, b.sn + 1 end
   end
   local function finish(list)
     for i, b in ipairs(list) do
@@ -312,22 +383,15 @@ function SellTimes.chart(data, id, market, now, offset)
     end
     return list
   end
-  hours, days = finish(hours), finish(days)
+  hours = finish(hours)
   -- The gold hours start where the line's window does (its offset is the one at the window's start, across a
-  -- daylight saving change); the gold day is the tallest local day bar, ties to the earliest, so it always
-  -- matches the bars (the companion's sellDay is an Oslo day), and none when no day stands out there.
+  -- daylight saving change). Days come from the whole market (#534): no single item has the weeks to show its own.
   local best = tonumber(h.window:match("(%d%d):")) or math.floor((entry.best * 3600 + off) / 3600) % 24
-  local bestDay
-  if type(entry.sellDay) == "number" then
-    bestDay = 1
-    for d = 2, 7 do if days[d].score > days[bestDay].score then bestDay = d end end
-  end
   -- Now on the local clock (#513), for the chart's marker and the verdict's "(Mon 22:00)".
   -- From now's UTC hour, as the bars bucket hours, so a half-hour zone marks the bar the verdict rates.
   local nowWeek = math.floor((SellTimes.weekHour(now) * 3600 + off) / 3600) % SellTimes.WEEK
   local nowHour = nowWeek % 24
-  return { hours = hours, days = days, best = best, bestDay = bestDay, window = h.window,
-    day = bestDay and SellTimes.FULL_DAYS[bestDay] or nil, nowHour = nowHour,
+  return { hours = hours, best = best, window = h.window, weekdays = SellTimes.weekdays(data, id), nowHour = nowHour,
     nowLabel = string.format("%s %02d:00", SellTimes.FULL_DAYS[math.floor(nowWeek / 24) + 1]:sub(1, 3), nowHour) }
 end
 

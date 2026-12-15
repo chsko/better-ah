@@ -300,6 +300,17 @@ local MAILS = {
 }
 
 describe("Mailbox window", function()
+  it("is 900 wide, the extra room going to the item or sender column (#532)", function()
+    local _, ns = setup({ mails = MAILS })
+    assert.are.equal(900, ns.MailboxWindow.WIDTH)
+    assert.are.equal(580, ns.MailboxWindow.LIST_WIDTH)
+    local cols = ns.MailboxWindow.COLUMNS
+    assert.are.equal("Item or sender", cols[2][1])
+    assert.are.equal(326, cols[2][3])
+    local last = cols[#cols]
+    assert.is_true(last[2] + last[3] <= ns.MailboxWindow.LIST_WIDTH - 20, "the last column clears the scroll bar")
+  end)
+
   it("shows instead of Blizzard's mail frame when a mailbox opens", function()
     local env, _, w = setup({ mails = MAILS })
     env.openMailbox()
@@ -414,7 +425,7 @@ describe("Mailbox window", function()
     local env, ns, w = setup({ mails = MAILS })
     env.openMailbox()
     w.frame:ClearAllPoints()
-    w.frame:SetPoint("TOPLEFT", env.UIParent, "BOTTOMLEFT", 300, 500)
+    w.frame:SetPoint("TOPLEFT", env.UIParent, "BOTTOMLEFT", 200, 500)
     w.frame:SetScale(1.2)
     w.frame.scripts.OnDragStop(w.frame)
     ns.db.mailWindow.scale = 1.2
@@ -426,7 +437,7 @@ describe("Mailbox window", function()
     -- The client shows the grip with the window, which puts it back (UI/WindowResize.lua).
     w.resize.grip.scripts.OnShow(w.resize.grip)
     assert.is_true(math.abs(w.frame:GetScale() - 1.2) < 0.001)
-    assert.is_true(math.abs(w.frame:GetLeft() * 1.2 - 360) < 1)
+    assert.is_true(math.abs(w.frame:GetLeft() * 1.2 - 240) < 1)
   end)
 
   it("counts what the inbox holds per kind, and mail that expires soon", function()
@@ -543,6 +554,37 @@ describe("Mailbox window: an open mail", function()
     w.takeButton:Click()
     assert.are.same({ { "loot", 1 } }, env.mailCalls)
     assert.are.equal(0, env.mails[1].money)
+  end)
+
+  it("takes only the gold with Take gold and leaves the attachments (#532)", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", money = 15000,
+      attachments = { { "Linen Cloth", 20 }, { "Wool Cloth", 5 } }, items = 2 } }, 1)
+    assert.is_true(w.takeGoldButton:IsShown())
+    assert.is_true(w.takeGoldButton:IsEnabled())
+    w.takeGoldButton:Click()
+    assert.are.same({ { "money", 1 } }, env.mailCalls)
+    assert.are.equal(2, env.mails[1].items)
+    assert.is_false(w.takeGoldButton:IsEnabled(), "no gold left to take")
+  end)
+
+  it("greys Take gold while a paced Take all runs", function()
+    local env, _, w = open({ { sender = "Gorvash", subject = "Mats", money = 15000, items = 3,
+      attachments = { { "Linen Cloth", 20 }, { "Wool Cloth", 5 }, { "Silk Cloth", 10 } } } }, 1,
+      { settings = { keepFree = 2 }, free = 3 })
+    w.takeButton:Click()
+    assert.is_false(w.takeGoldButton:IsEnabled())
+    w.takeGoldButton:Click()
+    assert.are.same({ { "money", 1 } }, env.mailCalls, "no second gold take")
+  end)
+
+  it("greys Take gold on a mail without gold, and hides it on a COD", function()
+    local _, _, w = open({ { sender = "Gorvash", subject = "Mats", items = 1, attachments = { { "Linen Cloth", 20 } } },
+      { sender = "Krugg", subject = "Black Lotus", cod = 40000, items = 1,
+        attachments = { { "Black Lotus", 1 } } } }, 1)
+    assert.is_false(w.takeGoldButton:IsEnabled())
+    w.listRows[1].button:Click()
+    w.listRows[2].button:Click()
+    assert.is_false(w.takeGoldButton:IsShown())
   end)
 
   it("keeps the bag slots the player keeps free on Take all: the gold and only the items that fit", function()
@@ -840,6 +882,40 @@ describe("Mailbox window: Collect", function()
     assert.are.equal("Nothing to collect", w.collectButton:GetText())
   end)
 
+  it("takes only the gold with Collect gold and leaves every item in the mail (#532)", function()
+    local env, _, w = collect()
+    assert.are.equal("Collect gold", w.collectGoldButton:GetText())
+    assert.is_true(w.collectGoldButton:IsEnabled())
+    w.collectGoldButton:Click()
+    assert.are.equal("Stop collecting", w.collectButton:GetText())
+    runAll(env, w)
+    assert.are.same({ { "money", 1 }, { "money", 4 } }, env.mailCalls)
+    assert.are.equal(1, env.mails[4].items, "Gorvash's mail keeps its item")
+    local line = "Collected gold only: 1g 35s from 2 mails. Items stay in the mail."
+    assert.truthy(w.lastRunText:GetText():find(line, 1, true), w.lastRunText:GetText())
+    assert.truthy(env.chat[1]:find(line, 1, true))
+    assert.are.equal("No gold", w.collectGoldButton:GetText())
+    assert.is_false(w.collectGoldButton:IsEnabled())
+    assert.are.equal("Collect 2 mails", w.collectButton:GetText(), "Collect still takes the items")
+  end)
+
+  it("says nothing about bag room while Collect gold runs with full bags", function()
+    local env, _, w = collect({ free = 0 })
+    w.collectGoldButton:Click()
+    assert.are.equal("Collecting gold", w.collectTitle:GetText())
+    assert.falsy(w.collectBags:GetText():find("Bags full", 1, true))
+    runAll(env, w)
+    assert.falsy(w.lastRunText:GetText():find("Bags full", 1, true))
+  end)
+
+  it("hides Collect gold while a run is going", function()
+    local env, _, w = collect()
+    w.collectButton:Click()
+    assert.is_false(w.collectGoldButton:IsShown())
+    runAll(env, w)
+    assert.is_true(w.collectGoldButton:IsShown())
+  end)
+
   it("keeps taking gold once the bags are full, and says how many items stay in the mail", function()
     local env, _, w = collect({ free = 0 })
     w.collectButton:Click()
@@ -1113,6 +1189,23 @@ describe("Mailbox window: Collect past the 50 mails the game shows", function()
       env.runTimers(1)
     end
   end
+
+  it("says the mails beyond the 50 can't come in when Collect gold empties none of them (#532)", function()
+    local mails = {}
+    for i = 1, 50 do
+      mails[i] = { sender = "P" .. i, subject = "Mats", money = 100, items = 1, attachments = { { "Linen Cloth", 1 } } }
+    end
+    local env, _, w = setup({ mails = mails })
+    for i = 1, 5 do env.waiting[i] = sold(50 + i) end
+    env.openMailbox()
+    w.collectGoldButton:Click()
+    run(env, w, 400)
+    assert.is_false(w.collector:running())
+    assert.are.equal(50, #env.mailCalls)
+    local text = w.lastRunText:GetText()
+    assert.truthy(text:find("Collected gold only: 50s 0c from 50 mails.", 1, true), text)
+    assert.truthy(text:find("5 more mails can't come in until some mails here are emptied.", 1, true), text)
+  end)
 
   it("says how many more mails wait beyond the ones shown", function()
     local _, _, w = big(50, 18)

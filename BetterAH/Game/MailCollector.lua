@@ -48,16 +48,18 @@ function MailCollector:rows()
 end
 
 -- ticks: the player's Collect ticks (kind id -> true/false). keepFree: bag slots to leave free (#288), 0 if nil.
-function MailCollector:start(ticks, keepFree)
+-- goldOnly: Collect gold (#532), which takes the gold and leaves every item in the mail.
+function MailCollector:start(ticks, keepFree, goldOnly)
   if self:running() then return end
   self.ticks = ticks or {}
   self.keepFree = keepFree or 0
   self.run = { running = true, money = 0, kinds = {}, done = 0, failed = {}, skipMoney = {}, stuck = 0,
-    refused = 0, batchGone = 0 }
+    refused = 0, batchGone = 0, goldOnly = goldOnly and true or nil }
   -- Mail waiting beyond what is shown, with room for it: worth one refresh even before anything is taken.
   if self.api:moreWaiting() > 0 and (self.api.shown or 0) < MailCollector.SHOWN then self.run.batchGone = 1 end
   self.api:setOpeningAll(true)
-  if logging() then log("Collect start: keep %d free, bags %s free, %s shown, %d more", self.keepFree,
+  if logging() then log("Collect%s start: keep %d free, bags %s free, %s shown, %d more",
+    goldOnly and " gold" or "", self.keepFree,
     tostring(self.api:freeSlots()), tostring(self.api.shown), self.api:moreWaiting()) end
   self:step()
 end
@@ -91,7 +93,8 @@ function MailCollector:finish()
   if run.reason ~= "closed" and self.api.open then ok, rows = pcall(self.rows, self) end
   if ok then
     self:settle(rows)
-    run.itemsLeft = ns.MailCollect.itemsLeft(rows, self.ticks)
+    -- A Collect gold run leaves the items on purpose: its summary already says so.
+    if not run.goldOnly then run.itemsLeft = ns.MailCollect.itemsLeft(rows, self.ticks) end
   end
   run.summary = ns.MailCollect.summary(run)
   log("Collect end (%s): %s items left, bags %s free%s. %s", tostring(run.reason), tostring(run.itemsLeft),
@@ -197,7 +200,7 @@ function MailCollector:settle(rows)
     end
   end
   if gone then run.batchGone = run.batchGone + 1 end
-  if gone or (now and changed and not ns.MailCollect.collects(now, self.ticks)) then
+  if gone or (now and changed and not ns.MailCollect.collects(now, self.ticks, run.goldOnly)) then
     run.kinds[last.kind] = (run.kinds[last.kind] or 0) + 1
     run.done = run.done + 1
   end
@@ -233,7 +236,8 @@ function MailCollector:step()
     if run.more == 0 then return self:stop("done") end
     -- The rest only comes in as room is made: with no mail gone from this batch, no refresh helps. With full
     -- bags that is what the end line says (items stay in the mail); else the mails shown are all to keep.
-    if run.batchGone == 0 then return self:stop(run.bagsFull and "done" or "blocked") end
+    -- A Collect gold run is done once the gold is: the mails it leaves hold items it isn't after.
+    if run.batchGone == 0 then return self:stop((run.bagsFull or run.goldOnly) and "done" or "blocked") end
     return self:waitForRefresh()
   end
   local m = t.row.mail

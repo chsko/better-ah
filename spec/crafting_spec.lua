@@ -257,6 +257,36 @@ describe("Crafting", function()
     end)
   end)
 
+  describe("checkScope (#528)", function()
+    local rows = {
+      { name = "Arcane Salvager", char = "Alt-1", profession = "Enchanting", profit = 1500, seen = 300 },
+      { name = "Mender's Shoes", char = "Alt-1", profession = "Leatherworking", profit = 17000, seen = 500 },
+      { name = "Lesser Eternal Wand", char = "Alt-1", profession = "Enchanting", profit = -3100, seen = 200 },
+      { name = "Unpriced", char = "Alt-1", profession = "Enchanting" },
+      { name = "Unlearned", char = "Alt-1", profession = "Enchanting", learned = false, profit = 900, seen = 100 },
+    }
+    local function names(list)
+      local out = {}
+      for _, r in ipairs(list) do out[#out + 1] = r.name end
+      return out
+    end
+
+    it("keeps the recipes the filters show, losing and unpriced ones too, in list order", function()
+      assert.same({ "Mender's Shoes", "Arcane Salvager", "Lesser Eternal Wand", "Unpriced" },
+        names(Crafting.checkScope(rows, { profitable = true, learned = true })))
+      assert.same({ "Arcane Salvager", "Lesser Eternal Wand", "Unpriced" },
+        names(Crafting.checkScope(rows, { profession = "Enchanting", learned = true, search = "" })))
+      assert.equal(5, #Crafting.checkScope(rows, {}))
+    end)
+
+    it("gives the oldest price time among the rows, nil without one", function()
+      assert.equal(200, Crafting.oldest(Crafting.checkScope(rows, { learned = true })))
+      assert.equal(100, Crafting.oldest(rows))
+      assert.is_nil(Crafting.oldest({ rows[4] }))
+      assert.is_nil(Crafting.oldest({}))
+    end)
+  end)
+
   describe("savedFilters (#490)", function()
     it("keeps the saved ticks and drop-downs, cleans broken values and drops the search text", function()
       local settings = { filters = { profitable = true, learned = "yes", profession = "Enchanting", char = 5,

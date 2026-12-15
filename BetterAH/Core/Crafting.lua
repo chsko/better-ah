@@ -261,6 +261,22 @@ function Crafting.filter(rows, f)
   return out
 end
 
+-- The recipes a price check covers (#528): those the filters show, in the order shown, except that Profitable
+-- only is ignored, so a recipe that has no price yet or loses money now can still be priced and come back.
+function Crafting.checkScope(rows, f)
+  f = f or {}
+  return Crafting.filter(rows, { profession = f.profession, char = f.char, learned = f.learned, search = f.search })
+end
+
+-- The oldest price time (row.seen) among rows, or nil when none has one: what "Prices N ago" says (#528).
+function Crafting.oldest(rows)
+  local oldest
+  for _, r in ipairs(rows or {}) do
+    if r.seen and (not oldest or r.seen < oldest) then oldest = r.seen end
+  end
+  return oldest
+end
+
 -- The items to look up for a price check (#426): every crafted item and reagent of recipes once, in order,
 -- as { item = id }, and the disenchant materials of each crafted item (matsOf(item) gives their IDs, or nil),
 -- since a disenchant value is priced from them. skipOf(id) true leaves an item out: vendor reagents (their

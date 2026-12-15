@@ -115,7 +115,7 @@ function CraftingView:productOf(priceOf, sellOf)
   end
 end
 
--- Every stored recipe with its numbers, and the oldest price time among their items.
+-- Every stored recipe with its numbers, each with the oldest price time among its items (row.seen, #528).
 -- A function that answers each argument once and keeps the answer (nil included), for one pass of data().
 local function memo(fn)
   local seen, none = {}, {}
@@ -171,10 +171,10 @@ function CraftingView:data()
   local productOf = self:productOf(priceOf, sellOf)
   local timingOf = self:timingOf(now)
   self.priceOf = priceOf
-  local rows, oldest = {}, nil
-  local function saw(id)
+  local rows = {}
+  local function saw(r, id)
     local c = currentOf(id)
-    if c and c.seen and not vendorOf(id) and (not oldest or c.seen < oldest) then oldest = c.seen end
+    if c and c.seen and not vendorOf(id) and (not r.seen or c.seen < r.seen) then r.seen = c.seen end
   end
   for _, r in ipairs(self:book():list()) do
     local n = ns.Crafting.row(r, priceOf, productOf)
@@ -193,14 +193,14 @@ function CraftingView:data()
       sellLowOf = function(id) local hint = timingOf(id) return hint and not hint.none and hint.low or nil end,
       sale = r.sale, saleSource = r.saleSource, est = r.est }) or nil
     if r.saleSource == "de" then
-      for _, m in ipairs(self:matsOf(r.item) or {}) do saw(m) end
+      for _, m in ipairs(self:matsOf(r.item) or {}) do saw(r, m) end
     else
-      saw(r.item)
+      saw(r, r.item)
     end
-    for _, g in ipairs(r.reagents) do saw(g.item) end
+    for _, g in ipairs(r.reagents) do saw(r, g.item) end
     rows[#rows + 1] = r
   end
-  return rows, oldest, vendorOf
+  return rows, vendorOf
 end
 
 function CraftingView:build(f, x, y, width, height)
@@ -282,8 +282,8 @@ function CraftingView:build(f, x, y, width, height)
   refresh:SetScript("OnClick", function() self:checkPrices() end)
   -- Its tooltip says why it is greyed out, so it must answer the mouse while disabled.
   if refresh.SetMotionScriptsWhileDisabled then refresh:SetMotionScriptsWhileDisabled(true) end
-  ns.Window.tooltip(env, refresh, "Refresh", "Check the auction house's prices of every reagent and crafted "
-    .. "item now. Needs the auction house open.")
+  ns.Window.tooltip(env, refresh, "Refresh", "Check the auction house's prices of the reagents and crafted "
+    .. "items of the recipes shown, losing ones too. Needs the auction house open; greyed out while a check runs.")
   self.refreshButton = refresh
 
   local list = env.CreateFrame("Frame", nil, panel)
@@ -498,20 +498,27 @@ end
 -- price check answering): filtering, scrolling and selecting reuse them.
 function CraftingView:cached()
   if self.dirty or not self.cache then
-    local rows, oldest = self:data()
-    self.cache, self.dirty = { rows = rows, oldest = oldest }, false
+    self.cache, self.dirty = { rows = (self:data()) }, false
   end
-  return self.cache.rows, self.cache.oldest
+  return self.cache.rows
 end
 
--- Looks up reagents and crafted items on the auction house (as Investments' Refresh, #411): with maxAge
--- only those whose price is older; without, all of them.
+-- The recipes a price check covers and "Prices N ago" describes (#528): those the filters and search show,
+-- losing and unpriced ones too, in the order listed.
+function CraftingView:scope()
+  local f = self.filters
+  return ns.Crafting.checkScope(self:cached(), { profession = f.profession, char = f.char, learned = f.learned,
+    search = self.search })
+end
+
+-- Looks up the reagents and crafted items of the recipes shown (as Investments' Refresh, #411; scope #528):
+-- with maxAge only those whose price is older; without, all of them.
 function CraftingView:checkPrices(maxAge)
   local api = self:searchAPI()
   if self.checking or not api then return end
   local _, currentOf, vendorOf = self:sources()
   self.checkedAt = self.checkedAt or {}
-  local items = ns.Crafting.toCheck(self:book():list(), function(id)
+  local items = ns.Crafting.toCheck(self:scope(), function(id)
     local c = currentOf(id)
     local seen, checked = c and c.seen, self.checkedAt[id]
     if checked and (not seen or checked > seen) then return checked end
@@ -590,7 +597,7 @@ end
 
 function CraftingView:render()
   if not self.panel then return end
-  local all, oldest = self:cached()
+  local all = self:cached()
   local now = self:now()
   local f = self.filters
   ns.Crafting.clearMissing(f, all)
@@ -629,18 +636,20 @@ function CraftingView:render()
   end
   if not selected then self.selected = nil end
 
+  local scope = self:scope()
+  local oldest = ns.Crafting.oldest(scope)
   local check, parts = self.checking, {}
   if check then
     parts[1] = color(dim, string.format("Checking prices: %d of %d", math.min(check.done + 1, check.total),
       check.total))
   elseif self.checkNote then
     parts[1] = color(CraftingView.COLORS.warn, self.checkNote.short)
-  elseif oldest then
+  elseif oldest then -- the recipes a check covers (#528), so it matches what Refresh looks up
     parts[1] = color(dim, "Prices " .. ns.Time.ago(oldest, now))
   end
   if #all > 0 then parts[#parts + 1] = color(dim, string.format("%d of %d recipes shown.", #list, #all)) end
   self.status:SetText(table.concat(parts, ". "))
-  self.refreshButton:SetEnabled(self:searchAPI() ~= nil and not self.checking and #all > 0)
+  self.refreshButton:SetEnabled(self:searchAPI() ~= nil and not self.checking and #scope > 0)
   self.footer:SetText(self.checkNote and "Some prices weren't checked. Press Refresh to try again."
     or CraftingView.FOOTER)
   self.empty:SetShown(#list == 0)

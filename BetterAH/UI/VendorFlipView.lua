@@ -606,7 +606,9 @@ function View:engineCard(find)
       qty = { n = find.n, max = look and (look.limit or look.pays) or find.n,
         label = string.format("Buy how many (%d pay)", look and look.pays or find.n) }, lines = {
         color(col.dim, "Buyout: ") .. money(find.price) .. color(col.dim, string.format(" (%d)", find.n)),
-        color(col.dim, "Vendor pays: ") .. money(c.vendor * find.n),
+        -- For the whole quantity, with the price each so it doesn't read as a unit price (#530).
+        color(col.dim, "Vendor pays: ") .. money(c.vendor * find.n)
+          .. (find.n > 1 and color(col.dim, " (" .. money(c.vendor) .. " each)") or ""),
         color(col.dim, "Profit %: ") .. color(col.good, string.format("+%d%%", math.floor(pct or 0))),
       } }
   end

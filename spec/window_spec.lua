@@ -2851,7 +2851,8 @@ describe("Window", function()
       ns.SellTimesData = { version = 1, generated = env.now, market = "/1/Horde", days = 26, items = {
         [2589] = { sold = 40, price = 1000, low = 1000, best = 163, sellDay = 7,
           hints = { 163, code(50, 2), 1, code(0, 0), 4, code(50, 2) },
-          split = { 163, 125 * 10000 + 150, 1, 100 * 10000 + 100, 4, 125 * 10000 + 150 } } } }
+          split = { 163, 125 * 10000 + 150, 1, 100 * 10000 + 100, 4, 125 * 10000 + 150 } } },
+        weekdays = { days = 31, items = 160, all = { 13, 12, 9, 8, -7, -24, -11 } } }
       env.openAuctionHouse()
       env.runTimers()
       w.postView.rows[1].button:Click()
@@ -2859,10 +2860,14 @@ describe("Window", function()
       assert.is_true(chart:frame():IsShown())
       -- How now rates, at the local time, and the week's best hours, all in the chart (#513).
       assert.matches("^|c%x+Average now %(%a%a%a %d%d:00%)%.|r Best: |c%x+Sun 19:00%-22:00|r%. ", chart.line:GetText())
-      assert.equal("Your local time, last 26 days. Hover a bar for its usual price.", chart.caption:GetText())
+      assert.equal("Hours: this item, your local time, last 26 days. Days: the whole auction house, Oslo days, "
+        .. "last 31 days. Hover a bar for its usual price.", chart.caption:GetText())
       assert.is_true(chart.nowTick:IsShown(), "now marked on the hour bars")
-      assert.is_true(chart.dayBars[7].tex:IsShown())
-      assert.is_false(chart.dayNote:IsShown())
+      -- The whole market's best days (#534).
+      assert.equal("Best days: Mon to Thu. Avoid Saturday, usually about 3% cheaper.", chart.daySentence:GetText())
+      assert.equal("-2%", chart.dayPcts[6]:GetText())
+      assert.equal("+1%", chart.dayPcts[1]:GetText())
+      assert.same({ 1, 0.6, 0.18 }, chart.dayPcts[6].textColor, "orange: avoid")
       assert.is_false(chart.rows[1].left:IsShown(), "nothing paid: no profit rows")
       assert.is_false(w.postView.sellTimeLine:IsShown(), "the chart says it all: no line over the profile")
       assert.is_true(w.postView.sumHeight >= chart:frame():GetHeight(), "the scroll area makes room for it")
@@ -2879,12 +2884,13 @@ describe("Window", function()
       assert.equal("05:00-06:00", tip[1])
       assert.equal("Lowest listing usually about 8s 0c each.", tip[2])
       assert.equal("Sales -33% against the best hours.", tip[3])
-      ns.SellTimesData.items[2589].sellDay = false
+      ns.SellTimesData.weekdays = nil
       w.postView.rows[2].button:Click()
       w.postView.rows[1].button:Click()
-      assert.is_true(chart.dayNote:IsShown(), "no day stands out: says so (#513)")
-      assert.equal("Weekdays: no day stands out.", chart.dayNote:GetText())
-      assert.is_false(chart.dayBars[7].tex:IsShown())
+      assert.is_false(chart.daySentence:IsShown(), "no market days: no week row")
+      assert.is_false(chart.dayLabels[1]:IsShown())
+      assert.equal("Hours: this item, your local time, last 26 days. Hover a bar for its usual price.",
+        chart.caption:GetText())
       ns.SellTimesData = nil
       w.postView.rows[2].button:Click()
       assert.is_false(chart:frame():IsShown(), "no data: no chart")
@@ -6284,7 +6290,8 @@ describe("Resizable detail panel (#236)", function()
         t = env.now - 3600 })
       ns.SellTimesData = { version = 1, generated = env.now, market = "/1/Horde", days = 26,
         items = { [3356] = { sold = 40, price = 3500, best = 163, low = 3400, sellDay = 7,
-          hints = { 168, 2 * 16 + 2 * 4 + 2 }, buy = 27, buyDay = 2, buyLow = 2000 } } }
+          hints = { 168, 2 * 16 + 2 * 4 + 2 }, buy = 27, buyDay = 2, buyLow = 2000 } },
+        weekdays = { days = 31, items = 160, all = { 13, 12, 9, 8, -7, -24, -11 } } }
       v:render()
       v.rows[1].button:Click()
       local body = w.detailBody:GetText()
@@ -6296,7 +6303,7 @@ describe("Resizable detail panel (#236)", function()
       assert.is_nil(body:find("Left is worth", 1, true), "Profit now stands in for it")
       assert.is_nil(body:find("\n\n\n", 1, true), "no double gaps")
       assert.matches("\n|c%x+Sell|r\n", body)
-      assert.matches("Best day: |rSunday", body)
+      assert.matches("Best days: |rMon%-Thu %(avoid Sat%)", body)
       assert.matches("\n|c%x+Buy|r\n", body)
       assert.matches("Best day: |rTuesday", body)
       local atBest = ns.TooltipPrices.round(ns.Outlook.afterCut(3399 * 80) - 2000 * 80)

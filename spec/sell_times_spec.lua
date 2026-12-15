@@ -35,26 +35,22 @@ describe("SellTimes (#221)", function()
       return d
     end
 
-    it("scores every local hour and weekday like Best this week, with the best hours and day", function()
+    it("scores every local hour like Best this week, with the best hours", function()
       local c = SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, 3600)
       assert.equal(20, c.best, "Sunday 19:00 UTC is 20:00 local")
-      assert.equal(7, c.bestDay)
       assert.equal("Sun 20:00-23:00", c.window)
-      assert.equal("Sunday", c.day)
       local other = 100 / 150
       assert.near((6 * other + 1) / 7, c.hours[21].score, 1e-9, "20:00 local: six weekdays at betterBy 50")
       assert.near(other, c.hours[5].score, 1e-9)
-      assert.near((23 * other + 1) / 24, c.days[7].score, 1e-9)
-      assert.near(other, c.days[3].score, 1e-9)
+      assert.is_nil(c.weekdays, "no market days in the file: none")
+      assert.equal(9, SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, -10 * 3600).best)
     end)
 
-    it("golds the tallest local day, so it matches the bars far from Oslo time, and the line's hours", function()
-      local c = SellTimes.chart(chartData(), 16204, "/Normal/Horde", WED_10, -10 * 3600)
-      assert.equal("Sun 09:00-12:00", c.window)
-      assert.equal(9, c.best)
-      assert.equal(7, c.bestDay)
-      assert.equal("Sunday", c.day)
-      for d = 1, 6 do assert.is_true(c.days[d].score <= c.days[7].score) end
+    it("carries the whole market's best days (#534)", function()
+      local d = chartData()
+      d.weekdays = { days = 31, items = 160, all = { 13, 12, 9, 8, -7, -24, -11 } }
+      local c = SellTimes.chart(d, 16204, "/Normal/Horde", WED_10, 3600)
+      assert.equal("Best days: Mon to Thu. Avoid Saturday, usually about 3% cheaper.", c.weekdays.sentence)
     end)
 
     it("estimates each bar's usual lowest listing and sales against the best hours from the split", function()
@@ -84,7 +80,6 @@ describe("SellTimes (#221)", function()
       c = SellTimes.chart(chartData({ split = false, sellDay = false }), 16204, "/Normal/Horde", WED_10, 0)
       assert.is_nil(c.hours[5].price)
       assert.is_nil(c.hours[5].sales)
-      assert.is_nil(c.bestDay)
       assert.is_nil(SellTimes.chart(chartData({ hints = false }), 16204, "/Normal/Horde", WED_10, 0))
       assert.is_nil(SellTimes.chart(chartData(), 16204, "/Normal/Alliance", WED_10, 0))
     end)
@@ -131,11 +126,59 @@ describe("SellTimes (#221)", function()
     end)
   end)
 
-  it("gives the best weekday to sell when the data has one (#469)", function()
+  it("gives the whole market's best days, not the item's own (#534)", function()
     local d = data(hints(58, code(40, 0, 2)))
     d.items[16204].sellDay = 7
-    assert.equal("Sunday", SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600).day)
-    assert.is_nil(SellTimes.hint(data(hints(58, code(40, 0, 2))), 16204, "/Normal/Horde", WED_10, 3600).day)
+    assert.is_nil(SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600).bestDays, "no market days: none")
+    d.weekdays = { days = 31, items = 160, all = { 13, 12, 9, 8, -7, -24, -11 } }
+    assert.equal("Mon-Thu (avoid Sat)", SellTimes.hint(d, 16204, "/Normal/Horde", WED_10, 3600).bestDays)
+  end)
+
+  describe("weekdays (#534)", function()
+    local market = { 13, 12, 9, 8, -7, -24, -11 }
+    local herbs = { -10, -6, 53, 58, 11, -63, -43 }
+    local function file(extra)
+      local d = { weekdays = { days = 31, items = 160, all = market } }
+      for k, v in pairs(extra or {}) do d.weekdays[k] = v end
+      return d
+    end
+
+    it("names the best days and the days to avoid, with how much cheaper they usually are", function()
+      local w = SellTimes.weekdays(file(), 16204)
+      assert.same({ 1, 2, 3, 4 }, w.best, "at least half the highest")
+      assert.same({ 6 }, w.avoid, "Sunday's -1.1% is under the 1.5% to avoid")
+      assert.equal(3, w.cheaper, "1.05% over -2.4%")
+      assert.equal(-2.4, w.pct[6])
+      assert.equal(31, w.days)
+      assert.is_false(w.herbs)
+      assert.equal("Mon-Thu (avoid Sat)", w.short)
+    end)
+
+    it("gives herbs their own rule when the file has one", function()
+      local d = file({ herbs = herbs, herbItems = { 765, 13463 } })
+      local w = SellTimes.weekdays(d, 13463)
+      assert.is_true(w.herbs)
+      assert.equal("Best days for herbs: Wed and Thu. Avoid Sat and Sun, usually about 11% cheaper.", w.sentence)
+      assert.equal("Wed, Thu (avoid Sat, Sun)", w.short)
+      assert.is_false(SellTimes.weekdays(d, 16204).herbs)
+    end)
+
+    it("says when no day stands out, and gives nil without the data", function()
+      local w = SellTimes.weekdays(file({ all = { 5, 3, 0, -2, -6, -4, 4 } }), 16204)
+      assert.is_true(w.flat)
+      assert.equal("No weekday stands out right now.", w.sentence)
+      assert.is_nil(w.short)
+      assert.is_nil(SellTimes.weekdays({}, 16204))
+      assert.is_nil(SellTimes.weekdays(nil, 16204))
+      assert.is_nil(SellTimes.weekdays(file({ all = { 1, 2 } }), 16204))
+    end)
+
+    it("words a single day and days apart", function()
+      assert.equal("Best days: Monday. Avoid Wed and Fri, usually about 5% cheaper.",
+        SellTimes.weekdays(file({ all = { 30, 0, -20, 10, -20, 0, 0 } }), 1).sentence)
+      assert.equal("Best days: Mon, Wed and Fri.",
+        SellTimes.weekdays(file({ all = { 10, -5, 10, -5, 10, -10, -10 } }), 1).sentence)
+    end)
   end)
 
   it("numbers weekday-hours from Monday 00:00 UTC like the companion app", function()

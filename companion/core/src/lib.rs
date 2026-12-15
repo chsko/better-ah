@@ -20,6 +20,7 @@ pub mod snipe;
 pub mod stats;
 pub mod summary;
 pub mod tz;
+pub mod weekdays;
 
 pub use infer::{infer, Inference, Sale};
 pub use snapshot::{Listing, Snapshot, TimeLeft};

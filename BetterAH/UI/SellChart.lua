@@ -1,22 +1,23 @@
 -- The Best time to sell chart (#503, mockup https://claude.ai/artifact/LSJsznA8tAqNMAyVKJrffd; clearer #513,
 -- mockup https://claude.ai/artifact/6PVApXqtXCGnvV19cjM19T): the sniper's Best time to buy chart
 -- (DisenchantView:buildBestTime) turned around for selling. A title, the profit rows, how now rates against the
--- best window, 24 hour bars with now marked and 7 weekday bars (or a note when no day stands out) with the best
--- ones in gold, and a caption. Hovering a bar shows its usual lowest listing, about, and its sales against the
--- best hours. Data from SellTimes.chart.
+-- best window, 24 hour bars with now marked and the best ones in gold, the whole market's best days (#534,
+-- mockup https://claude.ai/artifact/EbRa8Q6sWU5fAHMXiM2X1V) and a caption. Hovering a bar shows its usual
+-- lowest listing, about, and its sales against the best hours. Data from SellTimes.chart.
 local _, ns = ...
 
 local SellChart = {}
 SellChart.__index = SellChart
 
 SellChart.ROW = 16 -- a profit row's height (#513)
-SellChart.HOUR_MAX, SellChart.DAY_MAX = 42, 30 -- the tallest hour and day bar
+SellChart.HOUR_MAX = 42 -- the tallest hour bar
 SellChart.BAR_COLOR = { 0.42, 0.35, 0.16 }
 SellChart.BEST_COLOR = { 1, 0.82, 0 }
 SellChart.NOW_COLOR = { 1, 1, 1 }
 SellChart.DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
-SellChart.FULL_DAYS = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" }
-SellChart.FLAT_DAYS = "Weekdays: no day stands out."
+SellChart.GOOD_COLOR = { 0.24, 0.88, 0.29 } -- a best day (#534)
+SellChart.AVOID_COLOR = { 1, 0.6, 0.18 } -- a day to avoid
+SellChart.PLAIN_COLOR = { 0.62, 0.62, 0.62 }
 SellChart.RATING_COLORS = { [0] = "|cff3ce04a", "|cff3ce04a", "|cffffd100", "|cffff8a3a" } -- the tooltip's
 
 -- The verdict line (#513) for an Outlook.chartLine: the rating coloured, the window in gold. "" for nil.
@@ -95,17 +96,17 @@ function SellChart.new(env, parent, width)
     return list
   end
   self.hourBars = bars(24, function(f, i)
-    self:showTip(f, string.format("%02d:00-%02d:00", i - 1, i % 24), "hours", i)
+    self:showTip(f, string.format("%02d:00-%02d:00", i - 1, i % 24), i)
   end)
-  self.dayBars = bars(7, function(f, i) self:showTip(f, SellChart.FULL_DAYS[i], "days", i) end)
-  self.dayLabels = {}
+  -- The whole market's best days (#534): a sentence, then the week with each day's usual price difference.
+  self.daySentence = text("GameFontHighlightSmall")
+  if self.daySentence.SetWordWrap then self.daySentence:SetWordWrap(true) end
+  self.dayLabels, self.dayPcts = {}, {}
   for d = 1, 7 do
-    self.dayLabels[d] = text("GameFontDisableSmall", "CENTER")
+    self.dayLabels[d] = text("GameFontNormalSmall", "CENTER")
     self.dayLabels[d]:SetText(SellChart.DAY_NAMES[d])
+    self.dayPcts[d] = text("GameFontHighlightSmall", "CENTER")
   end
-  -- When the companion found no weekday that stands out, it says so instead of drawing flat day bars.
-  self.dayNote = text("GameFontHighlightSmall")
-  self.dayNote:SetText(SellChart.FLAT_DAYS)
   self.caption = text("GameFontDisableSmall")
   if self.caption.SetWordWrap then self.caption:SetWordWrap(true) end
   self:setWidth(width)
@@ -174,23 +175,15 @@ function SellChart:layout()
     place(l, math.min((i - 1) * 6 * (barW + 2), W - 20), base - 4, 20)
   end
   y = base - 20
-  if self.flatDays then
-    place(self.dayNote, 0, y, W)
-    y = y - height(self.dayNote) - 6
-  else
-    local dayBase = y - SellChart.DAY_MAX
-    local dayW = (W - 6 * 6) / 7
-    for d, b in ipairs(self.dayBars) do
-      local x = (d - 1) * (dayW + 6)
-      b.tex:ClearAllPoints()
-      b.tex:SetPoint("BOTTOMLEFT", block, "TOPLEFT", x, dayBase)
-      b.tex:SetWidth(dayW)
-      b.hit:ClearAllPoints()
-      b.hit:SetPoint("BOTTOMLEFT", block, "TOPLEFT", x, dayBase)
-      b.hit:SetSize(dayW, SellChart.DAY_MAX)
-      place(self.dayLabels[d], x, dayBase - 2, dayW)
+  if self.hasDays then
+    place(self.daySentence, 0, y, W)
+    y = y - height(self.daySentence) - 4
+    local dayW = W / 7
+    for d = 1, 7 do
+      place(self.dayLabels[d], (d - 1) * dayW, y, dayW)
+      place(self.dayPcts[d], (d - 1) * dayW, y - 13, dayW)
     end
-    y = dayBase - 18
+    y = y - 32
   end
   place(self.caption, 0, y, W)
   -- As tall as the caption wraps to, so its last line is never past the scroll area's end.
@@ -199,12 +192,12 @@ function SellChart:layout()
   return total
 end
 
-function SellChart:showTip(f, title, list, i)
+function SellChart:showTip(f, title, i)
   local tip, c = self.env.GameTooltip, self.chart
   if not (tip and c) then return end
   tip:SetOwner(f, "ANCHOR_RIGHT")
   tip:SetText(title, 1, 1, 1)
-  for _, l in ipairs(SellChart.barLines(c[list][i], ns.Money.format)) do tip:AddLine(l, nil, nil, nil, true) end
+  for _, l in ipairs(SellChart.barLines(c.hours[i], ns.Money.format)) do tip:AddLine(l, nil, nil, nil, true) end
   tip:Show()
 end
 
@@ -241,23 +234,31 @@ function SellChart:render(chart, days, extra)
   self.nowHour = chart.nowHour
   self.nowTick:SetShown(chart.nowHour ~= nil)
   self.nowLabel:SetShown(chart.nowHour ~= nil)
-  -- No best day: say so instead of seven bars that look alike (#513).
-  self.flatDays = chart.bestDay == nil
-  self.dayNote:SetShown(self.flatDays)
-  for d, b in ipairs(self.dayBars) do
-    b.tex:SetShown(not self.flatDays)
-    b.hit:SetShown(not self.flatDays)
-    self.dayLabels[d]:SetShown(not self.flatDays)
+  -- The whole market's best days (#534), or nothing without them.
+  local week = chart.weekdays
+  self.hasDays = week ~= nil
+  self.daySentence:SetShown(self.hasDays)
+  for d = 1, 7 do
+    self.dayLabels[d]:SetShown(self.hasDays)
+    self.dayPcts[d]:SetShown(self.hasDays)
   end
-  if not self.flatDays then
-    heights(chart.days, self.dayBars, SellChart.DAY_MAX, function(d) return d == chart.bestDay end)
-    for d, l in ipairs(self.dayLabels) do
-      local col = d == chart.bestDay and SellChart.BEST_COLOR or { 0.62, 0.62, 0.62 }
-      l:SetTextColor(col[1], col[2], col[3])
+  if week then
+    self.daySentence:SetText(week.sentence)
+    local role = {}
+    for _, d in ipairs(week.best or {}) do role[d] = SellChart.GOOD_COLOR end
+    for _, d in ipairs(week.avoid or {}) do role[d] = SellChart.AVOID_COLOR end
+    for d = 1, 7 do
+      local col = role[d] or SellChart.PLAIN_COLOR
+      local p = math.floor(week.pct[d] + 0.5)
+      self.dayLabels[d]:SetTextColor(col[1], col[2], col[3])
+      self.dayPcts[d]:SetTextColor(col[1], col[2], col[3])
+      self.dayPcts[d]:SetText((p > 0 and "+" or "") .. p .. "%")
     end
   end
-  local span = days and (", last " .. (days == 1 and "day" or (days .. " days"))) or ""
-  self.caption:SetText("Your local time" .. span .. ". Hover a bar for its usual price.")
+  local function last(n) return n and (", last " .. (n == 1 and "day" or (n .. " days"))) or "" end
+  self.caption:SetText("Hours: this item, your local time" .. last(days) .. "."
+    .. (week and (" Days: the whole auction house, Oslo days" .. last(week.days) .. ".") or "")
+    .. " Hover a bar for its usual price.")
   return self:layout()
 end
 

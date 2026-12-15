@@ -79,7 +79,7 @@ describe("Outlook.timingRows (#470)", function()
   local ns = helper.load("BetterAH/Core/SellTimes.lua")
   local Outlook = ns.Outlook
   local now = 1000000
-  local sell = { window = "Thu 17:00-20:00", day = "Thursday", compareLabel = "Thu vs now",
+  local sell = { window = "Thu 17:00-20:00", bestDays = "Mon-Thu (avoid Sat)", compareLabel = "Thu vs now",
     compare = "Price +9%, sales +34%", todo = "Wait until Thu 17:00", low = 798 }
   local buy = { window = "Tue 03:00-06:00", day = "Tuesday", compareLabel = "Tue vs now", low = 510 }
   local fresh = { listed = true, lowest = 544, seen = now - 240 }
@@ -94,7 +94,8 @@ describe("Outlook.timingRows (#470)", function()
 
   it("lists sell and buy timing, profit at best times and the sell advice for a held item (mockup B)", function()
     local rows = Outlook.timingRows({ sell = sell, buy = buy, current = fresh, now = now, units = 1, held = true })
-    assert.same({ "Sell", "Best this week=Thu 17:00-20:00", "Best day=Thursday", "Thu vs now=Price +9%, sales +34%",
+    assert.same({ "Sell", "Best this week=Thu 17:00-20:00", "Best days=Mon-Thu (avoid Sat)",
+      "Thu vs now=Price +9%, sales +34%",
       "Buy", "Best this week=Tue 03:00-06:00", "Best day=Tuesday", "Tue vs now=Price -6%",
       "Profit at best times=" .. (Outlook.afterCut(797) - 510), "Advice=Wait until Thu 17:00" }, flat(rows))
     assert.is_true(rows[9].sign)
@@ -147,7 +148,7 @@ describe("Outlook.postLine (#471, #506)", function()
   local ns = helper.load("BetterAH/Core/SellTimes.lua")
   local Outlook = ns.Outlook
   local now = 1000000
-  local sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", day = "Saturday", duration = 0,
+  local sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", bestDays = "Mon-Thu", duration = 0,
     advice = "wait until then", low = 598 }
   local fresh = { listed = true, lowest = 544, seen = now - 240 }
 
@@ -155,7 +156,11 @@ describe("Outlook.postLine (#471, #506)", function()
     local line = Outlook.postLine({ sell = sell, now = now })
     assert.equal("Average now.", line.lead)
     assert.equal(2, line.rating)
-    assert.equal(" Best this week: Thu 17:00-20:00 (best day Saturday). Wait until then.", line.rest)
+    assert.equal(" Best this week: Thu 17:00-20:00 (best days Mon-Thu). Wait until then.", line.rest)
+    local avoid = Outlook.postLine({ sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", duration = 0,
+      advice = "wait until then", bestDays = "Mon-Thu (avoid Sat)" }, now = now })
+    assert.equal(" Best this week: Thu 17:00-20:00 (best days Mon-Thu, avoid Sat). Wait until then.", avoid.rest,
+      "no brackets in brackets")
     assert.is_nil(line.profitNow)
     assert.is_nil(line.ifSold, "no cost: no profit")
     assert.equal(597, line.ifSoldPrice, "but the price and time, for the snipe sum (#513)")
@@ -176,9 +181,9 @@ describe("Outlook.postLine (#471, #506)", function()
     line = Outlook.postLine({ sell = { rating = 0, word = "Best", window = "Thu 17:00-20:00", duration = 2,
       advice = "post 2h now", low = 598 }, now = now, cost = 500 })
     assert.equal("now", line.ifSoldAt, "inside the best hours: if sold now")
-    line = Outlook.postLine({ sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", day = "Thursday",
-      duration = 0, advice = "wait until then" }, now = now })
-    assert.equal(" Best this week: Thu 17:00-20:00. Wait until then.", line.rest, "no best day on the window's day")
+    line = Outlook.postLine({ sell = { rating = 2, word = "Average", window = "Thu 17:00-20:00", duration = 0,
+      advice = "wait until then" }, now = now })
+    assert.equal(" Best this week: Thu 17:00-20:00. Wait until then.", line.rest, "no market days: none")
     line = Outlook.postLine({ sell = { rating = 1, word = "Good", window = "Thu 17:00-20:00", duration = 2,
       advice = "or post 2h now" }, now = now })
     assert.equal(" Best this week: Thu 17:00-20:00. Posting 2h now is fine too.", line.rest)

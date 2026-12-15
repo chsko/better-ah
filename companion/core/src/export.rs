@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use crate::rank::{rank_local, Advice, Hint, Rating};
 use crate::stats::Stats;
 use crate::tz::oslo_offset;
+use crate::weekdays::{is_herb, weekdays};
 
 /// Format version of both outputs.
 pub const VERSION: u32 = 1;
@@ -169,6 +170,7 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "-- split: run lengths like hints, code = price * 10000 + sales: the best window as a percentage\n-- of the next 3 hours (100 = same), 0 = no sales expected now.");
     let _ = writeln!(out, "-- sold, price: units estimated sold over the whole data window and the estimated sale price in\n-- the best window's first hour (both count cancelled listings); low: the best window's\n-- lowest listed unit price (copper, 0 = never listed), what a post then undercuts.");
     let _ = writeln!(out, "-- sellDay: Oslo weekday (1 = Monday) that sells best on average; false = none (#469).\n-- buy, buyDay, buyLow: when it is cheapest to buy (#469): start of the cheapest 3 listed hours\n-- (UTC weekday-hour), the Oslo weekday with the lowest prices (1 = Monday, false = none stands out) and the usual lowest\n-- listed unit price in those hours. Items with only these fields have too few sales for hints.");
+    let _ = writeln!(out, "-- weekdays: the whole market's best days to sell (#534): per Oslo weekday, Monday first, tenths\n-- of a percent above an item's average price (trend removed); herbs too when they differ.");
     let _ = writeln!(out, "local _, ns = ...");
     let _ = writeln!(out, "ns.SellTimesData = {{");
     let _ = writeln!(out, "  version = {VERSION},");
@@ -176,6 +178,7 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "  market = {},", lua_string(market));
     let _ = writeln!(out, "  days = {},", days_covered(stats, now));
     let _ = writeln!(out, "  utcOffset = {offset},");
+    write_weekdays(&mut out, stats, offset);
     let _ = writeln!(out, "  items = {{");
     for (item, rows) in &stats.items {
         let r = rank_local(rows, first, hour_of(now), offset);
@@ -220,6 +223,40 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
     let _ = writeln!(out, "  }},");
     let _ = writeln!(out, "}}");
     out
+}
+
+/// The market's best days to sell (#534): `weekdays = { days, items, all = { Monday first, tenths
+/// of a percent above an item's average }, herbs = { ... }, herbItems = { ... } }`; nothing with
+/// too little data.
+fn write_weekdays(out: &mut String, stats: &Stats, offset: i32) {
+    let Some(w) = weekdays(stats, offset) else {
+        return;
+    };
+    let tenths = |p: &[f64; 7]| {
+        p.iter()
+            .map(|v| format!("{}", (v * 10.0).round() as i64))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let _ = writeln!(
+        out,
+        "  weekdays = {{ days = {}, items = {}, all = {{ {} }},",
+        w.days,
+        w.all.items,
+        tenths(&w.all.pct)
+    );
+    if let Some(h) = &w.herbs {
+        let _ = writeln!(out, "    herbs = {{ {} }}, herbItems = {{", tenths(&h.pct));
+        let herbs: Vec<u32> = stats
+            .items
+            .keys()
+            .copied()
+            .filter(|&i| is_herb(stats, i))
+            .collect();
+        write_codes(out, &herbs);
+        let _ = writeln!(out, "    }},");
+    }
+    let _ = writeln!(out, "  }},");
 }
 
 /// Writes codes as Lua list items, wrapped before 118 columns.

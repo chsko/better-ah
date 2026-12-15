@@ -72,7 +72,7 @@ local function bestProfit(st, buy, units)
 end
 
 -- The timing rows every screen shows (spec #467, mockup https://claude.ai/artifact/Wb2A9opwtoXRjuMFGaMPQL),
--- in this order: a "Sell" heading with Best this week, Best day and "<Thu> vs now"; a "Buy" heading with the
+-- in this order: a "Sell" heading with Best this week, Best days (#534) and "<Thu> vs now"; a "Buy" heading with the
 -- same for buying; Profit at best times; Advice. a = {
 --   sell     SellTimes.hint(...) (nil or { none = true } leaves the sell rows out)
 --   buy      SellTimes.buy(...) or nil (leaves the buy rows out)
@@ -100,7 +100,8 @@ function Outlook.timingRows(a)
   if st then
     rows[#rows + 1] = { line = "Sell", heading = true }
     rows[#rows + 1] = { label = "Best this week", text = st.window }
-    if st.day then rows[#rows + 1] = { label = "Best day", text = st.day } end
+    -- The whole market's best days (#534): no single item has the weeks to show its own.
+    if st.bestDays then rows[#rows + 1] = { label = "Best days", text = st.bestDays } end
     if st.compare then
       rows[#rows + 1] = { label = st.compareLabel, text = st.compare }
     elseif st.rating == 0 then
@@ -163,8 +164,9 @@ function Outlook.postLine(a)
   elseif st and st.window then
     out.rating = st.rating
     local advice = adviceSentence(st)
-    -- The best day only when it isn't the window's own weekday, to keep the line short.
-    local day = st.day and st.day:sub(1, 3) ~= st.window:sub(1, 3) and (" (best day " .. st.day .. ")") or ""
+    -- The whole market's best days (#534).
+    local days = st.bestDays and st.bestDays:gsub(" %(avoid ", ", avoid "):gsub("%)$", "")
+    local day = days and (" (best days " .. days .. ")") or ""
     local week = "Best this week: " .. st.window .. day .. "."
     if st.rating == 0 then
       out.lead, out.rest = "Best time now.", " These are the week's best hours."

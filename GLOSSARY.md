@@ -47,6 +47,12 @@ _Avoid_: forecast, prediction
 When an item sells best on a market, by weekday and hour: estimated sales, typical price, min price and supply over a rolling 30 days, from Blizzard's hourly export (ADR 0006). Sales are estimated, since the export has no sales: a listing gone before its time ran out counts as sold.
 _Avoid_: best time (on its own), sales history
 
+**Best days**:
+The weekdays the whole market sells for most, and the ones to avoid, from every item's daily lowest listed price
+with the trend removed, pooled over items (#534). Herbs get their own when they differ. Not per item: no single
+item has enough weeks of data to pick its own day.
+_Avoid_: best day (of one item)
+
 **Companion app**:
 `better-ah-companion`, the Rust app outside the game that collects sell times on GitHub Actions and syncs them to the addon (ADR 0006).
 _Avoid_: desktop app, helper

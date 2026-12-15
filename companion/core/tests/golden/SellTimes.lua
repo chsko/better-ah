@@ -12,6 +12,8 @@
 -- buy, buyDay, buyLow: when it is cheapest to buy (#469): start of the cheapest 3 listed hours
 -- (UTC weekday-hour), the Oslo weekday with the lowest prices (1 = Monday, false = none stands out) and the usual lowest
 -- listed unit price in those hours. Items with only these fields have too few sales for hints.
+-- weekdays: the whole market's best days to sell (#534): per Oslo weekday, Monday first, tenths
+-- of a percent above an item's average price (trend removed); herbs too when they differ.
 local _, ns = ...
 ns.SellTimesData = {
   version = 1,

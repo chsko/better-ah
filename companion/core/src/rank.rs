@@ -620,6 +620,7 @@ mod tests {
             gold: unit * u64::from(sold),
             min_price: unit,
             supply: 5,
+            p10: 0,
         }
     }
 
@@ -645,6 +646,7 @@ mod tests {
                 gold: 0,
                 min_price: base,
                 supply: 5,
+                p10: 0,
             })
             .collect();
         out.extend(rows);
@@ -963,6 +965,7 @@ mod tests {
             gold: 0,
             min_price: 1_000_000,
             supply: 1,
+            p10: 0,
         });
         rows.sort_by_key(|r| r.hour);
         let r = rank(&rows, MONDAY, now());
@@ -1028,6 +1031,7 @@ mod tests {
             gold: 0,
             min_price: 700,
             supply: 12,
+            p10: 0,
         }];
         let r = rank(&rows, MONDAY, now());
         assert_eq!(r.cells[5].min_price, 700);

@@ -104,6 +104,7 @@ pub fn rows_from_history(body: &Value) -> Vec<HourRow> {
                 gold: 0,
                 min_price: price,
                 supply: qty,
+                p10: 0,
             }),
         }
     }
@@ -239,6 +240,7 @@ mod tests {
             gold: u64::from(sold) * min_price,
             min_price,
             supply: 1,
+            p10: 0,
         }
     }
 

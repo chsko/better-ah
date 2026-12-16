@@ -14,33 +14,54 @@ pub const VERSION: u32 = 1;
 /// One item in one UTC hour (hours since the Unix epoch).
 ///
 /// `sold` and `gold` are estimated sales in that hour (gold in copper). `min_price` is the
-/// lowest unit price seen in that hour (0: not listed) and `supply` the units listed at the
-/// last export of that hour. Stored as a JSON array to keep the file small.
+/// lowest unit price in that hour (0: not listed) and `supply` the units listed. `p10` is the
+/// 10th-percentile unit price from forever-ah.com's market table (#537), 0 when unknown. When
+/// it is set, `min_price` and `supply` came from forever-ah too and the Blizzard export no
+/// longer touches them; else they are the lowest price seen and the supply at the last export
+/// of that hour. Stored as a JSON array to keep the file small: five numbers while `p10` is 0
+/// (also the older format), else six.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "(u32, u32, u64, u64, u32)", into = "(u32, u32, u64, u64, u32)")]
+#[serde(from = "RowRepr", into = "RowRepr")]
 pub struct HourRow {
     pub hour: u32,
     pub sold: u32,
     pub gold: u64,
     pub min_price: u64,
     pub supply: u32,
+    pub p10: u64,
 }
 
-impl From<(u32, u32, u64, u64, u32)> for HourRow {
-    fn from((hour, sold, gold, min_price, supply): (u32, u32, u64, u64, u32)) -> Self {
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RowRepr {
+    Six(u32, u32, u64, u64, u32, u64),
+    Five(u32, u32, u64, u64, u32),
+}
+
+impl From<RowRepr> for HourRow {
+    fn from(r: RowRepr) -> Self {
+        let (hour, sold, gold, min_price, supply, p10) = match r {
+            RowRepr::Six(a, b, c, d, e, f) => (a, b, c, d, e, f),
+            RowRepr::Five(a, b, c, d, e) => (a, b, c, d, e, 0),
+        };
         HourRow {
             hour,
             sold,
             gold,
             min_price,
             supply,
+            p10,
         }
     }
 }
 
-impl From<HourRow> for (u32, u32, u64, u64, u32) {
+impl From<HourRow> for RowRepr {
     fn from(r: HourRow) -> Self {
-        (r.hour, r.sold, r.gold, r.min_price, r.supply)
+        if r.p10 == 0 {
+            RowRepr::Five(r.hour, r.sold, r.gold, r.min_price, r.supply)
+        } else {
+            RowRepr::Six(r.hour, r.sold, r.gold, r.min_price, r.supply, r.p10)
+        }
     }
 }
 
@@ -73,6 +94,9 @@ pub struct Stats {
     /// Every item is backfilled: later runs skip the backfill.
     #[serde(default)]
     pub backfill_finished: bool,
+    /// `as_of` of the latest forever-ah market table applied (#537).
+    #[serde(default)]
+    pub last_market: Option<i64>,
 }
 
 /// What applying one export did.
@@ -122,6 +146,10 @@ impl Stats {
         }
         for (&item, &(min_price, supply)) in &seen {
             let row = self.row(item, next_hour);
+            if row.p10 > 0 {
+                // forever-ah already gave this hour's prices (#537).
+                continue;
+            }
             row.min_price = if row.min_price == 0 {
                 min_price
             } else {
@@ -132,7 +160,7 @@ impl Stats {
         // Items listed earlier this hour but gone now: their supply is 0.
         for (item, rows) in self.items.iter_mut() {
             if let Some(last) = rows.last_mut() {
-                if last.hour == next_hour && !seen.contains_key(item) {
+                if last.hour == next_hour && last.p10 == 0 && !seen.contains_key(item) {
                     last.supply = 0;
                 }
             }
@@ -223,7 +251,7 @@ impl Stats {
             .collect()
     }
 
-    fn row(&mut self, item: u32, hour: u32) -> &mut HourRow {
+    pub(crate) fn row(&mut self, item: u32, hour: u32) -> &mut HourRow {
         let rows = self.items.entry(item).or_default();
         let at = match rows.binary_search_by_key(&hour, |r| r.hour) {
             Ok(i) => i,
@@ -326,7 +354,8 @@ mod tests {
                 sold: 0,
                 gold: 0,
                 min_price: 400,
-                supply: 3
+                supply: 3,
+                p10: 0
             }]
         );
         assert_eq!(s.collecting_since, Some(T0));
@@ -475,5 +504,48 @@ mod tests {
         assert!(text.contains(&format!("[{},0,0,500,1]", hour_of(T0))));
         let back: Stats = serde_json::from_str(&text).unwrap();
         assert_eq!(back, s);
+    }
+
+    #[test]
+    fn rows_with_p10_keep_six_numbers_and_old_rows_load() {
+        let row = HourRow {
+            hour: 9,
+            sold: 1,
+            gold: 2,
+            min_price: 3,
+            supply: 4,
+            p10: 5,
+        };
+        let text = serde_json::to_string(&row).unwrap();
+        assert_eq!(text, "[9,1,2,3,4,5]");
+        assert_eq!(serde_json::from_str::<HourRow>(&text).unwrap(), row);
+        let old: HourRow = serde_json::from_str("[9,1,2,3,4]").unwrap();
+        assert_eq!(old, HourRow { p10: 0, ..row });
+        let stats: Stats = serde_json::from_str(
+            r#"{"version":1,"collecting_since":null,"last_export":null,"items":{},"names":{}}"#,
+        )
+        .unwrap();
+        assert_eq!(stats.last_market, None);
+    }
+
+    #[test]
+    fn blizzard_export_leaves_an_hour_forever_ah_priced_alone() {
+        let mut s = Stats::new();
+        let a = snap(T0 + 60, vec![l(1, 720, 5, 300, TimeLeft::Long)]);
+        s.apply(None, &a);
+        let hour = hour_of(T0);
+        let row = s.row(720, hour);
+        (row.min_price, row.p10, row.supply) = (95, 99, 40);
+        s.row(721, hour).p10 = 10;
+        s.row(721, hour).min_price = 10;
+        s.row(721, hour).supply = 7;
+        // Cheaper Blizzard listing later in the hour, and 721 gone from it: no change to either.
+        let b = snap(T0 + 1800, vec![l(1, 720, 5, 20, TimeLeft::Long)]);
+        s.apply(Some(&a), &b);
+        assert_eq!(
+            (rows(&s, 720)[0].min_price, rows(&s, 720)[0].supply),
+            (95, 40)
+        );
+        assert_eq!(rows(&s, 721)[0].supply, 7);
     }
 }

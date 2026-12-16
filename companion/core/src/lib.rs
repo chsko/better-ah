@@ -11,6 +11,7 @@ pub mod history;
 pub mod infer;
 pub mod items;
 pub mod ledger;
+pub mod market;
 pub mod pages;
 pub mod prices;
 pub mod rank;

@@ -7,6 +7,10 @@ function M.load(path, ns)
   if not ns.Outlook and path ~= "BetterAH/Core/Outlook.lua" then
     assert(loadfile("BetterAH/Core/Outlook.lua"))("BetterAH", ns)
   end
+  -- Core/Slices.lua (#549) loads near the top too: the auction API reads full scans with it.
+  if not ns.Slices and path ~= "BetterAH/Core/Slices.lua" then
+    assert(loadfile("BetterAH/Core/Slices.lua"))("BetterAH", ns)
+  end
   local chunk = assert(loadfile(path))
   chunk("BetterAH", ns)
   return ns

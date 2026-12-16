@@ -243,14 +243,14 @@ function DebugHooks.install(env, addon)
     add("scan", "%s (last request %s by %s)", opts and opts.listen and "reading another addon's full scan"
       or "full scan asked for", last and (tostring(self:now() - last) .. "s ago") or "unknown", tostring(by or "?"))
     local ended = false
-    local ok, why = original(self, function(listings, info)
+    local ok, why = original(self, function(listings, info, ...)
       ended = true
       if listings then
         add("scan", "full scan: %d listings, %s", #listings, info)
       else
         add("scan", "full scan failed: %s", tostring(info))
       end
-      return onDone(listings, info)
+      return onDone(listings, info, ...)
     end, opts)
     if not ok and not ended then add("scan", "full scan not started: %s", tostring(why)) end
     return ok, why

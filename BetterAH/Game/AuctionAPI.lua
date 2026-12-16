@@ -20,6 +20,15 @@ AuctionAPI.ANSWER_GAP = 60
 -- How often the replicate list is checked directly, in case the update event never comes.
 AuctionAPI.POLL = 1
 
+-- Listings read per slice (#549): the replicate list (200k-430k listings) is read a few milliseconds
+-- per frame (ns.Slices), not in one frame, which froze the game for seconds.
+AuctionAPI.READ_SLICE = 250
+-- Listings' worth of price recording per slice (PriceDB scan recorder).
+AuctionAPI.RECORD_SLICE = 500
+-- Seconds an answer may take to read and record. Past it (a Lua error stopped the work), the scan is
+-- ended, so it can't block every later scan until a reload.
+AuctionAPI.READ_LIMIT = 180
+
 -- Auction house events watched during a scan, only to report what the client did when a
 -- scan fails. Unknown events are skipped (RegisterEvent errors on them).
 AuctionAPI.TRACE_EVENTS = {
@@ -215,8 +224,11 @@ function AuctionAPI:now()
   return try(self.env.GetServerTime) or try(self.env.time) or 0
 end
 
--- Starts a full scan. onDone(listings, info) gets listings plus
--- { listings, incomplete, skipped, seconds } on success, or (nil, message) on failure.
+-- Starts a full scan. onDone(listings, info, release) gets listings plus
+-- { listings, incomplete, skipped, seconds, frames } on success, or (nil, message) on failure. The
+-- answer is read over several frames (#549); the scan counts as running (self.pending) until then.
+-- When onDone returns true the scan keeps running until it calls release(): for work on the
+-- listings that also takes several frames.
 -- Returns true when the scan started, or false and a message.
 -- opts.listen: don't ask; read the answer to another addon's request, which has just come.
 function AuctionAPI:scan(onDone, opts)
@@ -261,7 +273,7 @@ function AuctionAPI:scan(onDone, opts)
   if self.env.C_Timer then
     self:poll(pending)
     self.env.C_Timer.After(AuctionAPI.TIMEOUT, function()
-      if self.pending == pending then
+      if self.pending == pending and not pending.reading then
         self:finish(nil, "No reply from the auction house after " .. AuctionAPI.TIMEOUT
           .. " seconds. The server answers one full scan per 15 minutes per account, for all addons. "
           .. self:diagnosis(pending))
@@ -289,7 +301,7 @@ end
 -- same for two polls in a row.
 function AuctionAPI:poll(pending)
   self.env.C_Timer.After(AuctionAPI.POLL, function()
-    if self.pending ~= pending then return end
+    if self.pending ~= pending or pending.reading then return end
     local n = try(self.env.C_AuctionHouse.GetNumReplicateItems) or 0
     if n > 0 and n ~= pending.before and n == pending.lastCount then
       pending.stable = pending.stable + 1
@@ -304,63 +316,130 @@ end
 
 function AuctionAPI:finish(listings, info)
   local pending = self.pending
+  if pending and pending.job then pending.job:cancel() end
   self.pending = nil
   for _, event in ipairs(AuctionAPI.TRACE_EVENTS) do
     -- REPLICATE_ITEM_LIST_UPDATE stays registered (another addon's answers).
     if event ~= "REPLICATE_ITEM_LIST_UPDATE" then pcall(self.events.UnregisterEvent, self.events, event) end
   end
-  if pending and pending.onDone then pending.onDone(listings, info) end
+  if not (pending and pending.onDone) then return end
+  -- A failure ends the scan here. An answer stays running until released: nothing else may start (or
+  -- read this answer again) while it is recorded.
+  if not listings then return pending.onDone(listings, info) end
+  pending.held = true
+  self.pending = pending
+  local released = false
+  local function release()
+    if released then return end
+    released = true
+    if self.pending == pending then self.pending = nil end
+    -- Item data loads fire the update event long after the answer; that is not a new answer.
+    self.store.answeredAt = self:now()
+  end
+  pending.release = release
+  if pending.onDone(listings, info, release) ~= true then release() end
 end
 
+-- The answer came: read it over several frames, then hand it over.
 function AuctionAPI:complete(via)
+  local pending = self.pending
   self.store.answeredAt = self:now()
-  local listings, info = self:readReplicate()
-  info.seconds = self:now() - self.pending.started
-  info.via = via
-  self:finish(listings, info)
+  pending.reading = true
+  local seconds = self:now() - pending.started
+  local reader = self:replicateReader()
+  local timer = self.env.C_Timer
+  if timer and timer.After then
+    timer.After(AuctionAPI.READ_LIMIT, function()
+      if self.pending ~= pending then return end
+      if pending.release then return pending.release() end
+      self:finish(nil, "Reading the full scan stopped. Next scan in 15 minutes.")
+    end)
+  end
+  pending.job = ns.Slices.run(self.env, function()
+    if self.pending ~= pending then return true end
+    return reader:step(AuctionAPI.READ_SLICE)
+  end, function()
+    if self.pending ~= pending then return end
+    if reader.failed then return self:finish(nil, reader.failed) end
+    local info = reader.info
+    info.seconds, info.via, info.frames = seconds, via, pending.job and pending.job.frames or 1
+    self:finish(reader.listings, info)
+  end)
 end
 
--- Reads the replicate list. Indices start at 0. The return order follows
--- C_AuctionHouse.GetReplicateItemInfo; the self-test shows a sample to confirm it in Forever.
-function AuctionAPI:readReplicate()
+-- Reads the replicate list a slice at a time: reader:step(limit) reads up to limit listings and
+-- returns true when it is done (reader.listings, reader.info), or failed (reader.failed: why).
+-- Indices start at 0. The return order follows C_AuctionHouse.GetReplicateItemInfo; the self-test
+-- shows a sample to confirm it in Forever. A list that changes size while it is read (a new answer,
+-- or the client dropped it) fails: its indices no longer mean the same listings.
+local Reader = {}
+Reader.__index = Reader
+
+function AuctionAPI:replicateReader()
   local C = self.env.C_AuctionHouse
-  local listings, incomplete, skipped = {}, 0, 0
-  local n = try(C.GetNumReplicateItems) or 0
-  for i = 0, n - 1 do
+  return setmetatable({ api = self, C = C, n = try(C.GetNumReplicateItems) or 0, i = 0, listings = {},
+    requested = {}, info = { listings = 0, incomplete = 0, skipped = 0 } }, Reader)
+end
+
+function Reader:step(limit)
+  local C, info, listings, requested = self.C, self.info, self.listings, self.requested
+  if (try(C.GetNumReplicateItems) or 0) ~= self.n then
+    self.failed = "The full scan's answer changed while it was read. Next scan in 15 minutes."
+    return true
+  end
+  local items = self.api.env.C_Item
+  local load = items and items.RequestLoadItemDataByID
+  local i, last = self.i, math.min(self.n, self.i + limit)
+  while i < last do
     local ok, name, _, count, quality, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID, hasAllInfo =
       pcall(C.GetReplicateItemInfo, i)
+    i = i + 1
     if ok and itemID then
       listings[#listings + 1] = {
         item = "i:" .. tostring(itemID), name = nonEmpty(name), count = count, buyout = buyout,
         owner = nonEmpty(owner), quality = quality,
       }
       if not hasAllInfo then
-        incomplete = incomplete + 1
-        -- Ask the client to load the item, so the next scan or the Prices view has its name.
-        local items = self.env.C_Item
-        if items and items.RequestLoadItemDataByID then pcall(items.RequestLoadItemDataByID, itemID) end
+        info.incomplete = info.incomplete + 1
+        -- Ask the client to load the item, so the next scan or the Prices view has its name. Once per
+        -- item: a scan has ~140k such listings of a few thousand items, and each load fires an event.
+        if load and not requested[itemID] then
+          requested[itemID] = true
+          pcall(load, itemID)
+        end
       end
     else
-      skipped = skipped + 1
+      info.skipped = info.skipped + 1
+      -- The client may drop the list when the auction house closes: a partial read is no full scan.
+      if not self.api.open then
+        self.failed = "The auction house closed while the full scan was read. Next scan in 15 minutes."
+        return true
+      end
     end
   end
-  return listings, { listings = #listings, incomplete = incomplete, skipped = skipped }
+  self.i = i
+  info.listings = #listings
+  return i >= self.n
 end
 
 function AuctionAPI:onEvent(event, ...)
   if event == "REPLICATE_ITEM_LIST_UPDATE" and not self.pending then
     return self:onUnaskedAnswer()
   end
+  local busy = self.pending and (self.pending.reading or self.pending.held)
   if event == "AUCTION_HOUSE_SHOW" then
     self.open = true
     return
   elseif event == "AUCTION_HOUSE_CLOSED" then
     self.open = false
-    if self.pending then self:finish(nil, "The auction house closed before the scan finished.") end
+    -- An answer being read is already here: reading it goes on (#549).
+    if self.pending and not busy then self:finish(nil, "The auction house closed before the scan finished.") end
     return
   end
   local pending = self.pending
-  if not pending then return end
+  -- Events while the answer is read (item data loading fires the update event thousands of times)
+  -- are not a new answer.
+  if not pending or busy then return end
   if not pending.seen[event] then
     pending.order[#pending.order + 1] = event
     -- Keep the first text argument (for example a UI error message) to tell events apart.
@@ -391,35 +470,45 @@ function AuctionAPI:onUnaskedAnswer()
 end
 
 -- Runs a scan of the current market into the price database and keeps a report for the
--- self-test. onDone(ok, message) is called when it ends. opts as for AuctionAPI:scan.
+-- self-test. onDone(ok, message) is called when it ends. opts as for AuctionAPI:scan. The listings
+-- are recorded over several frames (#549); the scan counts as running until they are.
 function AuctionAPI.scanIntoPrices(addon, onDone, opts)
   local api = addon.auctionAPI
   local key, why = AuctionAPI.currentMarket(api.env)
   if not key then return false, why end
-  local started, refused = api:scan(function(listings, info)
+  local started, refused = api:scan(function(listings, info, release)
     if not listings then
       addon.lastScanReport = { ok = false, detail = info }
       return onDone(false, "Scan failed. " .. info)
     end
-    -- Many listings arrive without a name (the item isn't in the client's cache yet); name what we can.
-    local looked = {}
-    for _, l in ipairs(listings) do
-      if not l.name and l.item ~= nil then
-        if looked[l.item] == nil then looked[l.item] = api:itemName(l.item) or false end
-        l.name = looked[l.item] or nil
+    -- Many listings arrive without a name (the item isn't in the client's cache yet); name what we can,
+    -- once per item.
+    local recorder = addon.prices:scanRecorder(key, api:now(), listings, {
+      nameOf = function(item) return api:itemName(item) end,
+    })
+    local job
+    job = ns.Slices.run(api.env, function() return recorder:step(AuctionAPI.RECORD_SLICE) end, function()
+      local items, first = recorder.items, listings[1]
+      local name = first and (first.name or api:itemName(first.item))
+      addon.lastScanReport = {
+        ok = true,
+        detail = string.format("%d listings, %d items, %d without full info, %d unreadable, %ds via %s, "
+          .. "read in %d frames, recorded in %d frames; first: %s",
+          info.listings, items, info.incomplete, info.skipped, info.seconds, info.via or "?",
+          info.frames or 1, job and job.frames or 1,
+          first and string.format("%s x%s for %s", tostring(name or first.item), tostring(first.count),
+            tostring(first.buyout)) or "none"),
+      }
+      -- The views redraw on the next frame, not in the one the last slice used.
+      local function done()
+        release()
+        onDone(true, string.format("%s %d listings of %d items in %d seconds.",
+          opts and opts.listen and "Read another addon's full scan:" or "Scanned", info.listings, items, info.seconds))
       end
-    end
-    local items = addon.prices:recordScan(key, api:now(), listings)
-    local first = listings[1]
-    addon.lastScanReport = {
-      ok = true,
-      detail = string.format("%d listings, %d items, %d without full info, %d unreadable, %ds via %s; first: %s",
-        info.listings, items, info.incomplete, info.skipped, info.seconds, info.via or "?",
-        first and string.format("%s x%s for %s", tostring(first.name or first.item), tostring(first.count),
-          tostring(first.buyout)) or "none"),
-    }
-    onDone(true, string.format("%s %d listings of %d items in %d seconds.",
-      opts and opts.listen and "Read another addon's full scan:" or "Scanned", info.listings, items, info.seconds))
+      local timer = api.env.C_Timer
+      if timer and timer.After then timer.After(0, done) else done() end
+    end, { later = true })
+    return true
   end, opts)
   -- A refusal comes back here only (not through onDone): the self-test still shows it.
   if not started then addon.lastScanReport = { ok = false, detail = refused } end

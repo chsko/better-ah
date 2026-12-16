@@ -113,7 +113,8 @@ describe("AuctionAPI", function()
     env.runTimers()
     local r = check(ns, env, "Full scan")
     assert.equal("pass", r.status)
-    assert.equal("1 listings, 1 items, 0 without full info, 0 unreadable, 0s via event; "
+    assert.equal("1 listings, 1 items, 0 without full info, 0 unreadable, 0s via event, "
+      .. "read in 1 frames, recorded in 1 frames; "
       .. "first: Linen Cloth x20 for 4000",
       r.detail)
     assert.equal("pass", check(ns, env, "Market key").status)
@@ -152,6 +153,143 @@ describe("AuctionAPI", function()
     assert.is_nil(api.pending)
     assert.equal("fail", check(ns, env, "Full scan").status)
     assert.is_true(api:scan(function() end), "a new scan can start after a timeout")
+  end)
+
+  describe("a big answer is read over several frames, not in one (#549)", function()
+    -- 3,000 listings of 30 items: without debugprofilestop a frame reads 4 slices of 250.
+    local function big(env)
+      env.replicateSilent = true
+      env.auctions = {}
+      for i = 1, 3000 do
+        local id = 2000 + i % 30
+        env.auctions[i] = { name = i <= 30 and ("Item " .. id) or nil, count = 1, buyout = 100 + i % 7,
+          itemID = id, hasAllInfo = i <= 30 }
+      end
+    end
+
+    local function answer(env)
+      env.replicateReady = true
+      env.fire("REPLICATE_ITEM_LIST_UPDATE")
+    end
+
+    it("stays running until every listing is read and recorded", function()
+      local env, api, ns = setup()
+      big(env)
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message } end)
+      answer(env)
+      assert.is_nil(result, "the first frame reads 1,000 listings, not all 3,000")
+      assert.is_not_nil(api.pending)
+      assert.equal(false, (api:scan(function() end)), "nothing else starts meanwhile")
+      assert.is_nil(ns.prices:lastScan("/1/Horde"))
+      env.runTimers()
+      assert.same({ true, "Scanned 3000 listings of 30 items in 0 seconds." }, result)
+      assert.is_nil(api.pending)
+      assert.matches("read in 3 frames", ns.lastScanReport.detail, 1, true)
+      assert.equal(30, #ns.prices:items("/1/Horde"))
+    end)
+
+    it("ignores the update events that come while it reads", function()
+      local env, _, ns = setup()
+      big(env)
+      local results = 0
+      ns.AuctionAPI.scanIntoPrices(ns, function() results = results + 1 end)
+      answer(env)
+      answer(env)
+      env.runTimers()
+      answer(env)
+      env.runTimers()
+      assert.equal(1, results)
+    end)
+
+    it("asks the client to load each item once, not each listing", function()
+      local env, _, ns = setup()
+      big(env)
+      local asked = 0
+      env.C_Item.RequestLoadItemDataByID = function() asked = asked + 1 end
+      ns.AuctionAPI.scanIntoPrices(ns, function() end)
+      answer(env)
+      env.runTimers()
+      assert.equal(30, asked)
+    end)
+
+    it("finishes reading an answer that came before the auction house closed", function()
+      local env, _, ns = setup()
+      big(env)
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message } end)
+      answer(env)
+      env.fire("AUCTION_HOUSE_CLOSED")
+      env.runTimers()
+      assert.is_true(result[1])
+      assert.equal(30, #ns.prices:items("/1/Horde"))
+    end)
+
+    it("ends held when it fails, so the views show the failure, not a running scan", function()
+      local env, api, ns = setup()
+      env.replicateSilent = true
+      local pendingInCallback
+      ns.AuctionAPI.scanIntoPrices(ns, function() pendingInCallback = api.pending end)
+      env.runTimers(ns.AuctionAPI.TIMEOUT)
+      assert.is_nil(pendingInCallback)
+    end)
+
+    it("fails a read that loses listings after the auction house closed", function()
+      local env, api, ns = setup()
+      big(env)
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message } end)
+      answer(env)
+      env.fire("AUCTION_HOUSE_CLOSED")
+      env.C_AuctionHouse.GetReplicateItemInfo = function() return nil end
+      env.runTimers()
+      assert.same({ false, "Scan failed. The auction house closed while the full scan was read. "
+        .. "Next scan in 15 minutes." }, result)
+      assert.is_nil(api.pending)
+    end)
+
+    it("frees the scan after READ_LIMIT when an error stopped the work", function()
+      local env, api, ns = setup()
+      big(env)
+      ns.AuctionAPI.scanIntoPrices(ns, function() end)
+      local step = ns.prices.scanRecorder
+      ns.prices.scanRecorder = function(...)
+        local r = step(...)
+        r.step = function() error("boom") end
+        return r
+      end
+      answer(env)
+      assert.is_false(pcall(env.runTimers), "the recording slice throws")
+      assert.is_not_nil(api.pending, "held")
+      env.runTimers(ns.AuctionAPI.READ_LIMIT)
+      assert.is_nil(api.pending)
+      assert.is_true((api:scan(function() end)))
+    end)
+
+    it("dates the answer from when it was recorded, so late update events aren't a new answer", function()
+      local env, api, ns = setup()
+      big(env)
+      ns.AuctionAPI.scanIntoPrices(ns, function() end)
+      answer(env)
+      env.now = env.now + 100
+      env.runTimers()
+      local _, _, answeredAt = api:lastAsk()
+      assert.equal(env.now, answeredAt)
+    end)
+
+    it("fails when the list changes size while it is read", function()
+      local env, api, ns = setup()
+      big(env)
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message } end)
+      answer(env)
+      env.auctions[#env.auctions + 1] = { name = "Linen Cloth", count = 1, buyout = 5, itemID = 2589 }
+      env.runTimers()
+      assert.same({ false, "Scan failed. The full scan's answer changed while it was read. Next scan in 15 minutes." },
+        result)
+      assert.is_nil(api.pending)
+      assert.is_nil(ns.prices:lastScan("/1/Horde"))
+    end)
   end)
 
   it("reads the replicate list once it stops growing when the update event never comes", function()
@@ -208,6 +346,7 @@ describe("AuctionAPI", function()
     assert.is_nil(ns.prices:lastScan("/1/Horde"))
     env.auctions = { { name = "Linen Cloth", count = 20, buyout = 4000, itemID = 2589 } }
     env.fire("REPLICATE_ITEM_LIST_UPDATE")
+    env.runTimers()
     assert.is_true(result[1], "the real answer still counts")
     assert.is_nil(api.pending)
   end)

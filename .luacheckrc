@@ -11,7 +11,7 @@ read_globals = {
   "CreateFrame", "GetBuildInfo", "UnitName", "UnitNameUnmodified", "Constants", "C_Container", "GetRealmName", "GetNormalizedRealmName", "UnitGUID", "UnitFactionGroup",
   "GetCurrentRegionName",
   "C_GameRules", "Enum", "C_Seasons", "C_Realm", "GetServerTime", "GetItemInfo", "GetItemInfoInstant", "GetMoney", "ItemLocation", "AUCTION_DURATION_ONE", "AUCTION_DURATION_TWO", "AUCTION_DURATION_THREE",
-  "C_AuctionHouse", "C_Timer", "C_Item", "C_Map",
+  "C_AuctionHouse", "C_Timer", "C_Item", "C_Map", "debugprofilestop",
   "QueryAuctionItems", "GetNumAuctionItems", "GetAuctionItemInfo", "GetAuctionItemLink",
   "CanSendAuctionQuery", "PostAuction", "StartAuction", "CancelAuction", "PlaceAuctionBid",
   "ClickAuctionSellItemButton", "GetAuctionSellItemInfo", "CalculateAuctionDeposit", "GetOwnerAuctionItems",

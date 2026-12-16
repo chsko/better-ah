@@ -20,6 +20,7 @@ Core/DebugLog.lua
 Core/Money.lua
 Core/Outlook.lua
 Core/Time.lua
+Core/Slices.lua
 Core/SellTimes.lua
 Core/SnipeTimes.lua
 Core/ItemNames.lua

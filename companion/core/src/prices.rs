@@ -220,6 +220,7 @@ mod tests {
                 p10: 99,
                 quantity: 40,
             }],
+            ..crate::market::MarketTable::default()
         };
         assert_eq!(
             market_json(&table, "eu-114"),

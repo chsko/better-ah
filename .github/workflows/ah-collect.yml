@@ -86,8 +86,9 @@ jobs:
             --pages-url "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}" \
             $PUBLISH
 
+      # save_cache: a run that published nothing but read part of forever-ah's market table (#543).
       - uses: actions/cache/save@v4
-        if: steps.collect.outputs.changed == 'true'
+        if: steps.collect.outputs.changed == 'true' || steps.collect.outputs.save_cache == 'true'
         with:
           path: ah-cache
           key: ah-state-${{ github.run_id }}-${{ github.run_attempt }}

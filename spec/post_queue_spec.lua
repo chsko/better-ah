@@ -32,6 +32,20 @@ describe("PostQueue", function()
     assert.is_nil(q:nextPost())
   end)
 
+  it("raises the floor to break-even on what the player paid (#547)", function()
+    local settings = ns.Posting.Settings.new({})
+    local q = ns.PostQueue.new({ settings = settings, key = "/1/Horde", marketValue = function() return 1000 end,
+      paid = function(e) return e.item == "i:1" and 900 or nil, "bought" end })
+    q:setEntries({ { item = "i:1", name = "Apple", have = 5 }, { item = "i:2", name = "Bread", have = 5 } })
+    q:setListings("i:1", { { unit = 920, count = 20 } })
+    q:setListings("i:2", { { unit = 920, count = 20 } })
+    local apple, bread = q:rows()[1], q:rows()[2]
+    assert.same({ 900, "bought", 948, "paid", "below-floor" },
+      { apple.paid, apple.paidFrom, apple.plan.floor, apple.plan.floorBy, apple.plan.reason })
+    assert.same({ 800, "value", "post" }, { bread.plan.floor, bread.plan.floorBy, bread.plan.action },
+      "nothing paid: the market-value floor")
+  end)
+
   it("hands each item's own auctions to the price plan (#132)", function()
     local settings = ns.Posting.Settings.new({})
     local asked

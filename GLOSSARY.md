@@ -60,8 +60,13 @@ _Avoid_: desktop app, helper
 ## Selling
 
 **Floor price**:
-The lowest price you are willing to sell an item for. Defaults to 80% of market value.
+The lowest price you are willing to sell an item for. Defaults to 80% of market value (for a disenchant
+material, the floor rule for all mats), raised to the break-even when what you paid is higher (#547).
 _Avoid_: minimum price, min
+
+**Break-even**:
+The least price per unit that gets back what you paid after the auction house's 5% cut (what you paid ÷ 0.95).
+The deposit isn't in it: the auction house returns it with the sale.
 
 **Undercut**:
 Listing 1 copper below the cheapest competing listing (one that isn't yours). With no competing listing, the item is listed at its market value.

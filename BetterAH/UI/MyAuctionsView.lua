@@ -476,9 +476,12 @@ function MyAuctionsView:plan(row)
   local settings, key = self.addon.posting, self:market()
   local post = self.window.postView
   local rule = post and post.matFloor and post:matFloor(a.item)
+  local id = tonumber(tostring(a.item or ""):match("(%d+)"))
+  local paid = post and post.paidFor and id and post:paidFor({ item = a.item, itemID = id, have = a.quantity or 1 })
   return ns.Posting.plan({
     have = a.quantity or 1, listings = check.listings, marketValue = self:marketValue(a.item),
     floor = settings and key and settings:floor(key, a.item), ruleFloor = rule and rule.floor,
+    costFloor = ns.Posting.breakEven(paid),
     commodity = check.commodity, step = ns.PostingAPI and ns.PostingAPI.priceStep(self.env) or 1,
   })
 end

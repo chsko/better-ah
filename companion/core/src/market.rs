@@ -40,22 +40,64 @@ pub struct MarketPage {
     pub rows: Vec<MarketRow>,
 }
 
-/// The whole table of one snapshot, as kept in the cache between runs.
+/// The table of one snapshot, as kept in the cache between runs. forever-ah answers a page in
+/// 12-14 s, so reading all ~37 takes about 8 minutes: a run reads what fits and the next one
+/// carries on at `next` (#543).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketTable {
     pub as_of: i64,
     pub rows: Vec<MarketRow>,
+    /// Rows in the whole table, from its first page.
+    #[serde(default)]
+    pub total: u32,
+    /// The offset of the next page to read; 0 for an empty table.
+    #[serde(default)]
+    pub next: u32,
 }
 
-/// Parses one page. `None` when the body has no usable `as_of` or `rows` (an error body such
-/// as `{"error": "server busy, try again"}`). Rows without an item id, a time or a positive
+/// The table a run starts from: the partial one the last run kept, unless its snapshot was
+/// already applied (`after`, [`Stats::last_market`]); else an empty one.
+pub fn resume(partial: Option<MarketTable>, after: Option<i64>) -> MarketTable {
+    partial
+        .filter(|t| after.is_none_or(|a| t.as_of > a))
+        .unwrap_or_default()
+}
+
+impl MarketTable {
+    /// Every page is read.
+    pub fn complete(&self) -> bool {
+        self.next > 0 && self.next >= self.total
+    }
+
+    /// Adds `page`, read at `offset`. The first page starts the table over; a page of another
+    /// snapshot (or at an offset the table isn't at) empties it, and false says to start over
+    /// at offset 0.
+    pub fn add(&mut self, offset: u32, page: MarketPage) -> bool {
+        if offset == 0 {
+            *self = MarketTable {
+                as_of: page.as_of,
+                rows: page.rows,
+                total: page.total,
+                next: PAGE_SIZE,
+            };
+            return true;
+        }
+        if page.as_of != self.as_of || offset != self.next {
+            *self = MarketTable::default();
+            return false;
+        }
+        self.rows.extend(page.rows);
+        self.next = offset + PAGE_SIZE;
+        true
+    }
+}
+
+/// Parses one page. `None` when the body has no usable `as_of`, `total` or `rows` (an error
+/// body such as `{"error": "server busy, try again"}`). Rows without an item id, a time or a positive
 /// lowest price are skipped; a missing p10 falls back to the lowest price.
 pub fn parse_page(body: &Value) -> Option<MarketPage> {
     let as_of = parse_utc(body.get("as_of")?.as_str()?)?;
-    let total = body
-        .get("total")
-        .and_then(Value::as_u64)
-        .map_or(0, |t| u32::try_from(t).unwrap_or(u32::MAX));
+    let total = u32::try_from(body.get("total")?.as_u64()?).ok()?;
     let rows = body
         .get("rows")?
         .as_array()?
@@ -84,13 +126,6 @@ pub fn parse_page(body: &Value) -> Option<MarketPage> {
         })
         .collect();
     Some(MarketPage { as_of, total, rows })
-}
-
-/// The `offset` of every page to read for `total` rows (`page` is ignored by the API).
-pub fn offsets(total: u32) -> Vec<u32> {
-    (0..total.div_ceil(PAGE_SIZE).max(1))
-        .map(|i| i * PAGE_SIZE)
-        .collect()
 }
 
 impl Stats {
@@ -168,8 +203,6 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(offsets(p.total), vec![0, 200, 400]);
-        assert_eq!(offsets(0), vec![0]);
     }
 
     #[test]
@@ -181,7 +214,60 @@ mod tests {
     }
 
     fn table(as_of: i64, rows: Vec<MarketRow>) -> MarketTable {
-        MarketTable { as_of, rows }
+        MarketTable {
+            as_of,
+            rows,
+            ..MarketTable::default()
+        }
+    }
+
+    fn page_of(as_of: i64, total: u32, item: u32) -> MarketPage {
+        MarketPage {
+            as_of,
+            total,
+            rows: vec![MarketRow {
+                item,
+                at: as_of,
+                min: 1,
+                p10: 1,
+                quantity: 1,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_table_is_read_across_runs_and_restarts_on_a_new_snapshot() {
+        let mut t = MarketTable::default();
+        assert!(!t.complete());
+        assert!(t.add(0, page_of(AS_OF, 450, 1)));
+        assert!(t.add(200, page_of(AS_OF, 450, 2)));
+        // The run stops here; the cache keeps it.
+        let mut t: MarketTable = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!((t.next, t.complete()), (400, false));
+        assert!(t.add(400, page_of(AS_OF, 450, 3)));
+        assert!(t.complete());
+        assert_eq!(t.rows.iter().map(|r| r.item).collect::<Vec<_>>(), [1, 2, 3]);
+        // A newer snapshot mid-way: start over.
+        let mut u = MarketTable::default();
+        u.add(0, page_of(AS_OF, 450, 1));
+        assert!(!u.add(200, page_of(AS_OF + 3600, 450, 2)));
+        assert_eq!(u, MarketTable::default());
+        // A page at an offset the table isn't at: start over too.
+        let mut w = MarketTable::default();
+        w.add(0, page_of(AS_OF, 450, 1));
+        assert!(!w.add(400, page_of(AS_OF, 450, 3)));
+        // Resuming: a partial of a snapshot already applied is dropped.
+        assert_eq!(resume(Some(t.clone()), Some(AS_OF - 1)), t);
+        assert_eq!(resume(Some(t.clone()), None), t);
+        assert_eq!(resume(Some(t), Some(AS_OF)), MarketTable::default());
+        assert_eq!(resume(None, None), MarketTable::default());
+        // An empty table is complete after its one page.
+        let mut e = MarketTable::default();
+        e.add(0, page_of(AS_OF, 0, 1));
+        assert!(e.complete());
+        // Old cache files (no total/next) load as not complete.
+        let old: MarketTable = serde_json::from_str(r#"{"as_of":1,"rows":[]}"#).unwrap();
+        assert!(!old.complete());
     }
 
     #[test]

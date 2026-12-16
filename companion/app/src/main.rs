@@ -42,9 +42,8 @@ const BACKFILL_UNTIL: Duration = Duration::from_secs(9 * 60);
 /// Forever AH asks for about one request a second.
 const BACKFILL_PACE: Duration = Duration::from_millis(1100);
 const FOREVER_AH: &str = "https://forever-ah.com";
-/// Reading forever-ah's market table (#537) gives up this long after the run started, so a slow
-/// forever-ah can't push the run past the job's limit; the next run tries again.
-const MARKET_UNTIL: Duration = Duration::from_secs(4 * 60);
+/// Longest time a run reads forever-ah's market table (#537, #543); the next run carries on.
+const MARKET_TIME: Duration = Duration::from_secs(5 * 60);
 /// The cached market table feeds `prices.json` while it is at most this much older than the
 /// Blizzard export (seconds); after that the export's own prices are used.
 const MARKET_RECENT: i64 = 2 * 3600;
@@ -205,7 +204,10 @@ impl Collect {
         // (and prices for the hours forever-ah has not covered).
         let market_path = self.cache.join("market.json.gz");
         let mut market: Option<MarketTable> = read_gz_json(&market_path).unwrap_or(None);
-        let fresh = self.market_table(stats.last_market, started);
+        let fresh = self.market_table(
+            stats.last_market,
+            &self.cache.join("market-partial.json.gz"),
+        );
         let market_changed = fresh.is_some();
         if let Some(table) = fresh {
             println!(
@@ -431,29 +433,41 @@ impl Collect {
         done > 0 || finished
     }
 
-    /// forever-ah's whole market table when its snapshot is newer than `after` (#537). `None`
-    /// when it is not, when no house is set, or when any page fails: a partial table is never
-    /// applied, so the next run tries again.
-    fn market_table(&self, after: Option<i64>, started: std::time::Instant) -> Option<MarketTable> {
+    /// forever-ah's whole market table when its snapshot is newer than `after` (#537) and this
+    /// run read its last page. Pages come slowly (12-14 s each), so a run reads for at most
+    /// [`MARKET_TIME`] and keeps the partial table in `partial_path` for the next run to carry
+    /// on (#543). `None` when there is nothing new, no house is set, or the table isn't complete.
+    fn market_table(&self, after: Option<i64>, partial_path: &Path) -> Option<MarketTable> {
         if self.forever_ah_house.is_empty() {
             return None;
         }
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(45))
             .build();
-        let mut table = MarketTable::default();
-        let mut total = 0;
-        let mut offsets = vec![0];
-        let mut page = 0;
+        let mut table = bah_core::market::resume(read_gz_json(partial_path).unwrap_or(None), after);
+        // Keeps what this run read for the next one; even a run that publishes nothing must then
+        // save the cache.
+        let keep = |table: &MarketTable| {
+            println!(
+                "forever-ah market: {} of {} rows read, next run carries on",
+                table.next, table.total
+            );
+            match fs::create_dir_all(&self.cache)
+                .map_err(|e| e.to_string())
+                .and_then(|()| write_gz_json(partial_path, table))
+            {
+                Ok(()) => set_output("save_cache", "true"),
+                Err(e) => println!("forever-ah market: can't keep the partial table: {e}"),
+            }
+        };
+        let mut restarted = false;
+        let begun = std::time::Instant::now();
         let mut tries = 0;
         let mut last: Option<std::time::Instant> = None;
-        while page < offsets.len() {
-            if started.elapsed() > MARKET_UNTIL {
-                println!(
-                    "forever-ah market: out of time at page {}, next run",
-                    page + 1
-                );
+        while !table.complete() {
+            if begun.elapsed() > MARKET_TIME {
+                keep(&table);
                 return None;
             }
             if let Some(t) = last {
@@ -462,11 +476,11 @@ impl Collect {
                 }
             }
             last = Some(std::time::Instant::now());
+            let offset = table.next;
             let url = format!(
-                "{FOREVER_AH}/v1/houses/{}/market?limit={}&offset={}",
+                "{FOREVER_AH}/v1/houses/{}/market?limit={}&offset={offset}",
                 self.forever_ah_house,
                 bah_core::market::PAGE_SIZE,
-                offsets[page]
             );
             let got = match agent.get(&url).call() {
                 Ok(resp) => resp
@@ -474,42 +488,43 @@ impl Collect {
                     .ok()
                     .and_then(|b| bah_core::market::parse_page(&b)),
                 Err(e) => {
-                    println!("forever-ah market page {}: {}", page + 1, status_only(&e));
+                    println!("forever-ah market offset {offset}: {}", status_only(&e));
                     None
                 }
             };
             let Some(got) = got else {
-                // "server busy" comes back as a body without rows: wait and retry the page a few times.
+                // "server busy" comes back as a body without rows: wait and retry a few times.
                 tries += 1;
                 if tries > 5 {
-                    println!("forever-ah market: giving up at page {}", page + 1);
+                    println!("forever-ah market: giving up at offset {offset}");
+                    keep(&table);
                     return None;
                 }
                 std::thread::sleep(Duration::from_secs(3));
                 continue;
             };
-            if page == 0 {
-                if after.is_some_and(|t| got.as_of <= t) {
-                    println!("forever-ah market: no new snapshot");
-                    return None;
-                }
-                table.as_of = got.as_of;
-                total = got.total;
-                offsets = bah_core::market::offsets(total);
-            } else if got.as_of != table.as_of {
-                // A new snapshot landed while paging: the pages don't fit together.
-                println!("forever-ah market: snapshot changed while reading, next run");
+            tries = 0;
+            if after.is_some_and(|t| got.as_of <= t) {
+                println!("forever-ah market: no new snapshot");
                 return None;
             }
-            table.rows.extend(got.rows);
-            page += 1;
-            tries = 0;
+            if !table.add(offset, got) {
+                // Once per run: a cached older first page could otherwise make it loop.
+                if restarted {
+                    println!("forever-ah market: snapshot changed again, next run");
+                    return None;
+                }
+                restarted = true;
+                println!("forever-ah market: new snapshot while reading, starting over");
+            }
         }
+        let _ = fs::remove_file(partial_path);
         let distinct: std::collections::BTreeSet<u32> = table.rows.iter().map(|r| r.item).collect();
-        if distinct.len() != total as usize {
+        if distinct.len() != table.total as usize {
             println!(
-                "forever-ah market: {} distinct items of {total} (paging by name shifted)",
-                distinct.len()
+                "forever-ah market: {} distinct items of {} (paging by name shifted)",
+                distinct.len(),
+                table.total
             );
         }
         Some(table)

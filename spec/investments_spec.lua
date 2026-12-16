@@ -516,4 +516,24 @@ describe("Investments price checks (#411)", function()
     assert.equal(100, Investments.oldestSeen({ { seen = 300 }, {}, { seen = 100 } }))
     assert.is_nil(Investments.oldestSeen({ {} }))
   end)
+
+  it("adds up profit as sell now - cut - cost + realized over every kind of row (#545)", function()
+    local function make(n, cost)
+      return { n = n, cost = cost, sales = {}, used = 0, low = 1000, high = 2000 }
+    end
+    local positions = {
+      Investments.position(make(10, 100), 150, 0),            -- priced
+      Investments.position(make(10, 100), nil, 0),            -- unpriced
+      Investments.position(make(0, 0), nil, 0),               -- still buying
+      Investments.position(make(10, 100), nil, 0, 120, true), -- market value, est.
+    }
+    local t = Investments.totals(positions)
+    assert.equal(t.profit, t.gross - t.cut - t.pricedCost + t.realized)
+    assert.equal(2, t.priced)
+    assert.equal(1, t.unpriced)
+    assert.is_true(t.est)
+    local p = positions[1]
+    assert.same({ 149, 1490, 75 }, { p.sell, p.gross, p.cut })
+    assert.equal(p.unrealized, p.gross - p.cut - p.cost)
+  end)
 end)

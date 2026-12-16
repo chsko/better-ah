@@ -224,7 +224,10 @@ function Investments.position(inv, price, now, sell, est)
   sell = tonumber(sell)
   if not sell and price then sell, est = math.max(1, math.floor(price) - 1), false end
   if sell then
+    -- The sum shown as math (#545): gross = left x sell, minus the cut, minus cost = unrealized.
+    p.sell, p.gross = sell, left * sell
     p.worth = ns.Outlook.afterCut(left * sell)
+    p.cut = p.gross - p.worth
     p.est = est and left > 0 or nil
     p.unrealized = p.worth - p.cost
     p.profit = p.realized + p.unrealized
@@ -372,13 +375,20 @@ end
 -- and unpriced = how many had none.
 -- profit = every position's realized profit plus the unrealized profit of those with a price.
 function Investments.totals(positions)
-  local t = { cost = 0, worth = 0, profit = 0, unpriced = 0, realized = 0 }
+  -- gross, cut and pricedCost are over the priced rows only, so gross - cut - pricedCost + realized = profit.
+  -- priced counts the rows with units left and a price.
+  local t = { cost = 0, worth = 0, profit = 0, unpriced = 0, realized = 0, gross = 0, cut = 0, pricedCost = 0,
+    priced = 0 }
   for _, p in ipairs(positions) do
     t.cost = t.cost + p.cost
     t.realized = t.realized + (p.realized or 0)
     t.profit = t.profit + (p.realized or 0)
     if p.worth then
       t.worth = t.worth + p.worth
+      t.gross = t.gross + (p.gross or p.worth)
+      t.cut = t.cut + (p.cut or 0)
+      t.pricedCost = t.pricedCost + p.cost
+      if p.left > 0 then t.priced = t.priced + 1 end
       t.profit = t.profit + p.unrealized
       if p.est then t.est = true end
     elseif p.left > 0 then

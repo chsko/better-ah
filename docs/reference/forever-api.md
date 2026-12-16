@@ -64,6 +64,7 @@ spec that stubs one of these passes while the game fails: fake the `C_` call ins
 Globals that **do** exist and are safe: `GetMoney`, `GetServerTime`, `GetTime`, `UnitGUID`, `UnitFactionGroup`,
 `UnitName` (may be secret on other units), `hooksecurefunc`, `ChatEdit_InsertLink`, `IsShiftKeyDown`, `GetCursorPosition`,
 `issecretvalue`, `C_Timer`, `C_GameRules`, `C_Container`, `C_Item`, `C_Mail` and every mail global listed below.
+`debugprofilestop` (milliseconds, in the dump; Core/Slices.lua times its per-frame budget with it, #549) is there too.
 
 Check a name yourself (run from the repo with the dump downloaded next to it):
 

@@ -21,6 +21,8 @@ local function marketData(self, key, create)
 end
 
 local MarketValue = function() return ns.MarketValue end
+-- Records one item's point (below, with recordPoints).
+local recordPoint
 PriceDB.HISTORY_DAYS = 30
 PriceDB.MAX_PRICE = 2 ^ 31 - 1 -- the most copper a character can hold; imports above it are refused
 
@@ -32,33 +34,76 @@ PriceDB.MAX_PRICE = 2 ^ 31 - 1 -- the most copper a character can hold; imports 
 -- With some = true the listings are a scan of only some items (the materials scan): each one counts
 -- like a full scan of that item, but the market's lastScan stays.
 function PriceDB:recordScan(key, time, listings, some)
-  local seen, order = {}, {}
-  for _, l in ipairs(listings) do
-    local count = tonumber(l.count) or 0
-    if l.item ~= nil and count > 0 then
-      local entry = seen[l.item]
-      if not entry then
-        entry = { quantity = 0, listings = {} }
-        seen[l.item] = entry
-        order[#order + 1] = l.item
+  local recorder = self:scanRecorder(key, time, listings, { some = some })
+  while not recorder:step(math.huge) do end
+  return recorder.items
+end
+
+-- The same as recordScan, a slice at a time (#549): a full scan has 200k-430k listings, too many
+-- for one frame. recorder:step(limit) does about limit listings' worth of work and returns true once
+-- the scan is recorded; recorder.items is then the number of items. Nothing else may change
+-- listings until then. opts.some: as recordScan's; opts.nameOf(item): a name for an item none of
+-- whose listings had one (asked once per item).
+local Recorder = {}
+Recorder.__index = Recorder
+
+function PriceDB:scanRecorder(key, time, listings, opts)
+  return setmetatable({ db = self, key = key, time = time, listings = listings, some = opts and opts.some,
+    nameOf = opts and opts.nameOf, seen = {}, order = {}, i = 0, j = 0, phase = "group" }, Recorder)
+end
+
+function Recorder:step(limit)
+  local work = 0
+  if self.phase == "group" then
+    local listings, seen, order = self.listings, self.seen, self.order
+    local i, n = self.i, #listings
+    while i < n and work < limit do
+      i = i + 1
+      work = work + 1
+      local l = listings[i]
+      local count = tonumber(l.count) or 0
+      if l.item ~= nil and count > 0 then
+        local entry = seen[l.item]
+        if not entry then
+          entry = { quantity = 0, listings = {} }
+          seen[l.item] = entry
+          order[#order + 1] = l.item
+        end
+        if not entry.name and l.name and l.name ~= "" then entry.name = l.name end
+        entry.quantity = entry.quantity + count
+        entry.listings[#entry.listings + 1] = { count = count, buyout = tonumber(l.buyout) or 0 }
       end
-      if not entry.name and l.name and l.name ~= "" then entry.name = l.name end
-      entry.quantity = entry.quantity + count
-      entry.listings[#entry.listings + 1] = { count = count, buyout = tonumber(l.buyout) or 0 }
     end
+    self.i = i
+    if i < n then return false end
+    self.phase = "value"
+    self.data = marketData(self.db, self.key, true)
+    self.day = MarketValue().day(self.time)
   end
-  local points = {}
-  for _, item in ipairs(order) do
+  local order, seen, source = self.order, self.seen, self.some and "itemscan" or "scan"
+  local j = self.j
+  while j < #order and work < limit do
+    j = j + 1
+    local item = order[j]
     local entry = seen[item]
+    seen[item] = nil
+    work = work + #entry.listings
+    if not entry.name and self.nameOf then entry.name = self.nameOf(item) end
     local value, info = MarketValue().scanValue(entry.listings)
-    points[item] = {
+    recordPoint(self.data, self.day, self.time, item, {
       name = entry.name, value = value, lowest = info and info.lowest, quantity = entry.quantity,
       listings = #entry.listings, units = info and info.units, used = info and info.used,
       dropped = info and info.dropped,
-    }
+    }, source)
   end
-  self:recordPoints(key, time, points, some and "itemscan" or "scan")
-  return #order
+  self.j = j
+  if j < #order then return false end
+  if not self.items then
+    if source == "scan" then self.data.lastScan = self.time end
+    self.data.updated = (self.data.updated or 0) + 1
+    self.items = #order
+  end
+  return true
 end
 
 -- Records what one item's search found right now (the Post view looks up each item it posts), as
@@ -162,26 +207,28 @@ end
 -- of the same day). A scan also updates the item's lowest buyout, quantity and seen time, and keeps
 -- how its value was worked out; a search (recordSearch) keeps only how its value was worked out; an
 -- import only notes the day it came in.
+function recordPoint(data, day, time, item, p, source)
+  local e = data.items[item]
+  if not e then
+    e = {}
+    data.items[item] = e
+  end
+  if p.name and p.name ~= "" then e.name = p.name end
+  if source == "scan" or source == "itemscan" then
+    e.lowest, e.quantity, e.listings, e.seen = p.lowest, p.quantity, p.listings, time
+    if p.value then e.scan = string.format("%d:%d:%d:%d", day, p.units or 0, p.used or 0, p.dropped or 0) end
+  elseif source == "search" then
+    if p.value then e.search = string.format("%d:%d:%d:%d", day, p.units or 0, p.used or 0, p.dropped or 0) end
+  elseif p.value and (not e.imported or day > e.imported) then
+    e.imported = day
+  end
+  if p.value then addToHistory(e, day, p.value) end
+end
+
 function PriceDB:recordPoints(key, time, points, source)
   local data = marketData(self, key, true)
   local day = MarketValue().day(time)
-  for item, p in pairs(points) do
-    local e = data.items[item]
-    if not e then
-      e = {}
-      data.items[item] = e
-    end
-    if p.name and p.name ~= "" then e.name = p.name end
-    if source == "scan" or source == "itemscan" then
-      e.lowest, e.quantity, e.listings, e.seen = p.lowest, p.quantity, p.listings, time
-      if p.value then e.scan = string.format("%d:%d:%d:%d", day, p.units or 0, p.used or 0, p.dropped or 0) end
-    elseif source == "search" then
-      if p.value then e.search = string.format("%d:%d:%d:%d", day, p.units or 0, p.used or 0, p.dropped or 0) end
-    elseif p.value and (not e.imported or day > e.imported) then
-      e.imported = day
-    end
-    if p.value then addToHistory(e, day, p.value) end
-  end
+  for item, p in pairs(points) do recordPoint(data, day, time, item, p, source) end
   if source == "scan" then data.lastScan = time end
   data.updated = (data.updated or 0) + 1
 end

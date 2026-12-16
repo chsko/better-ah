@@ -257,10 +257,14 @@ mod tests {
         let mut fah = plain.clone();
         fah.items.insert(2681, rows(99));
         let now = AS_OF + 60;
+        let before_values = |t: String| t[..t.find("  valuesAt").unwrap()].to_string();
         assert_eq!(
-            crate::history::lua_data(&plain, now, "eu-114"),
-            crate::history::lua_data(&fah, now, "eu-114")
+            before_values(crate::history::lua_data(&plain, now, "eu-114")),
+            before_values(crate::history::lua_data(&fah, now, "eu-114"))
         );
+        // Market value (#538) needs p10.
+        assert!(crate::history::lua_data(&fah, now, "eu-114").contains("    [2681] = 99,"));
+        assert!(!crate::history::lua_data(&plain, now, "eu-114").contains("    [2681] = 99,"));
         let lua = crate::export::lua_data(&fah, now, "eu-114");
         assert_eq!(crate::export::lua_data(&plain, now, "eu-114"), lua);
         assert!(crate::history::lua_data(&fah, now, "eu-114").contains("[2681]"));

@@ -21,6 +21,7 @@ pub mod snipe;
 pub mod stats;
 pub mod summary;
 pub mod tz;
+pub mod value;
 pub mod weekdays;
 
 pub use infer::{infer, Inference, Sale};

@@ -20,6 +20,10 @@
 //!   booked to it); `supply` 0 with a price means it was listed earlier in the hour and gone
 //!   by the hour's last export.
 //!
+//! * `values[id]`: the item's market value in copper (#538, [`crate::value`]): weighted median
+//!   of forever-ah's daily 10th-percentile price over 14 days, computed at `valuesAt`. Items
+//!   with fewer than 3 such days are left out.
+//!
 //! Prices are capped at 2^31 - 1 copper (the most a character can hold), so every number
 //! fits Lua 5.1's `tonumber(s, 36)` even where it is 32-bit.
 
@@ -187,6 +191,15 @@ pub fn lua_data(stats: &Stats, now: i64, market: &str) -> String {
             continue;
         }
         let _ = writeln!(out, "    [{item}] = {{ \"{d}\", \"{h}\" }},");
+    }
+    let _ = writeln!(out, "  }},");
+    // Market value per item (#538, [`crate::value`]), from forever-ah's daily p10.
+    let _ = writeln!(out, "  valuesAt = {now},");
+    let _ = writeln!(out, "  values = {{");
+    for (item, rows) in &stats.items {
+        if let Some(v) = crate::value::market_value(rows, now) {
+            let _ = writeln!(out, "    [{item}] = {},", v.min(MAX_PRICE));
+        }
     }
     let _ = writeln!(out, "  }},");
     let _ = writeln!(out, "}}");

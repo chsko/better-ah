@@ -663,6 +663,14 @@ describe("Window", function()
       assert.matches("Scanned before Better AH kept price history", text, 1, true)
     end)
 
+    it("says a market value comes from forever-ah (#539)", function()
+      local _, _, ns = setup()
+      local text = ns.Window.detailText({ item = "i:1", seen = 1, lowest = 195 }, 100,
+        { source = "forever-ah", at = 1 }, {}, 1)
+      assert.matches("From forever-ah.com", text, 1, true)
+      assert.is_nil(text:find("Smoothed over", 1, true))
+    end)
+
     it("shows what a green item disenchants into, and what that's worth here", function()
       local env, w, ns = setup()
       ns.prices:importPrices("/1/Horde", env.now, { ["i:16204"] = { value = 200 }, ["i:16203"] = { value = 1000 } })

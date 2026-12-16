@@ -192,12 +192,36 @@ function PriceDB:version(key)
   return data and data.updated or 0
 end
 
--- An item's market value on a market at time now, or nil. The second value explains it:
+-- How old the companion's market values (#539) may be before the addon's own are used instead.
+PriceDB.COMPANION_FRESH = 2 * 86400
+
+-- The companion's market value of an item (#538, #539): forever-ah.com's daily 10th-percentile
+-- price, weighted median over 14 days, from PriceHistory.lua (ns.PriceHistoryData). nil when the
+-- file is missing, for another market, older than COMPANION_FRESH, or has no value for the item.
+function PriceDB.companionValue(data, key, item, now)
+  if type(data) ~= "table" or data.version ~= 1 or data.market ~= key or type(data.values) ~= "table" then
+    return nil
+  end
+  local at = data.valuesAt
+  if type(at) ~= "number" or type(now) ~= "number" or math.abs(now - at) > PriceDB.COMPANION_FRESH then
+    return nil
+  end
+  local id = type(item) == "string" and tonumber(item:match("^i:(%d+)$")) or tonumber(item)
+  local value = id and data.values[id]
+  if type(value) ~= "number" or value <= 0 then return nil end
+  return value, at
+end
+
+-- An item's market value on a market at time now, or nil. When the companion's file has a fresh
+-- value for the item (#539) that is it, with info { source = "forever-ah", at = when it was
+-- worked out }. Else the addon's own value from scans; the second value explains it:
 --   { days, oldest } from MarketValue.smooth, plus
 --   scan = { day, units, used, dropped } for the item's latest scan with buyouts, if any,
 --   search = the same for its latest search in the Post view (recordSearch), if any, and
 --   imported = the day of its latest imported price, if any.
 function PriceDB:marketValue(key, item, now)
+  local companion, at = PriceDB.companionValue(self.companion or ns.PriceHistoryData, key, item, now)
+  if companion then return companion, { source = "forever-ah", at = at } end
   local data = marketData(self, key)
   local e = data and data.items[item]
   if not (e and e.hist) then return nil end
@@ -328,7 +352,7 @@ function PriceDB:items(key, nameOf, now)
     end
     local copy = {
       item = item, name = name, lowest = e.lowest, quantity = e.quantity, listings = e.listings, seen = e.seen,
-      value = now and e.hist and MarketValue().smooth(decodeHistory(e.hist), now) or nil,
+      value = now and (self:marketValue(key, item, now)) or nil,
     }
     out[#out + 1] = copy
     sortKey[copy] = name and name:lower()

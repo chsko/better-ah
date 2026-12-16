@@ -698,7 +698,10 @@ function Window.detailText(item, value, info, history, now)
     add("Quantity listed: " .. tostring(item.quantity or 0))
   end
   add("")
-  if value then
+  if value and info.source == "forever-ah" then
+    add("From forever-ah.com: the middle of each day's 10th-percentile price over the last 14 days,"
+      .. " with recent days counting most.")
+  elseif value then
     local scan, search = info.scan, info.search
     if scan and today - scan.day < ns.MarketValue.DAYS then
       add(string.format("Scan %s: the average of the cheapest %d of %d listed, %s.", when(scan.day), scan.used,

@@ -334,4 +334,59 @@ describe("PriceDB lookups (#410)", function()
     assert.same({ lowest = 500, quantity = 10, seen = 100, listed = true }, db:current(K, "i:1"))
     assert.equal(before, db:version(K))
   end)
+
+  describe("companion market value (#539)", function()
+    local A, B = "/1/Horde", "/1/Alliance"
+    local DAY = 86400
+    local now = 1797422400
+    local function companion(over)
+      local data = { version = 1, market = A, valuesAt = now - 3600, values = { [2681] = 100 } }
+      for k, v in pairs(over or {}) do data[k] = v end
+      return data
+    end
+    -- Roasted Boar Meat: one 39g scan poisoned the own value.
+    local function poisoned()
+      local db = PriceDB.new({})
+      db:recordScan(A, now - 6 * DAY, { { item = "i:2681", name = "Roasted Boar Meat", count = 1, buyout = 390000 } })
+      db:recordScan(A, now - 600, { { item = "i:2681", name = "Roasted Boar Meat", count = 20, buyout = 1900 } })
+      return db
+    end
+
+    it("wins over the own value while fresh", function()
+      local db = poisoned()
+      assert.is_true(db:marketValue(A, "i:2681", now) > 10000, "own value is poisoned")
+      db.companion = companion()
+      local value, info = db:marketValue(A, "i:2681", now)
+      assert.equal(100, value)
+      assert.same({ source = "forever-ah", at = now - 3600 }, info)
+      assert.equal(100, db:items(A, nil, now)[1].value, "the prices list agrees")
+    end)
+
+    it("falls back to the own value when stale, for another market, or missing the item", function()
+      local db = poisoned()
+      local own = db:marketValue(A, "i:2681", now)
+      for _, data in ipairs({
+        companion({ valuesAt = now - 3 * DAY }), companion({ market = B }), companion({ values = {} }),
+        companion({ values = "x" }), companion({ valuesAt = "x" }), companion({ values = { [2681] = 0 } }),
+        companion({ version = 2 }),
+      }) do
+        db.companion = data
+        assert.equal(own, (db:marketValue(A, "i:2681", now)))
+      end
+    end)
+
+    it("lets Crafting price the product at its real listing again", function()
+      local Crafting = helper.load("BetterAH/Core/Crafting.lua").Crafting
+      local db = poisoned()
+      local priceOf = function()
+        return Crafting.priceOf(function(id) return (db:marketValue(A, id, now)) end,
+          function(id) return db:current(A, id) end)
+      end
+      assert.is_nil((priceOf()("i:2681")), "95c looks like a troll next to the poisoned value")
+      db.companion = companion()
+      local each, source = priceOf()("i:2681")
+      assert.equal(95, each)
+      assert.equal("ah", source)
+    end)
+  end)
 end)

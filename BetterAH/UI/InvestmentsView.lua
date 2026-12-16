@@ -25,7 +25,7 @@ InvestmentsView.TOP_ROWS = 30
 InvestmentsView.ROWS = 19 -- one fewer than other lists, for the totals line
 InvestmentsView.REFRESH_WIDTH = 80 -- as Post's Refresh (#378)
 -- One line at the narrowest list (#488), like the 92-character footers before #468.
-InvestmentsView.FOOTER = "Now = cheapest listing. Worth posts 1c under it, after the 5% cut; est. = market value."
+InvestmentsView.FOOTER = "Now = cheapest listing. Sell now = 1c under it; the AH keeps 5%. est. = market value."
 InvestmentsView.FORM_WIDTH = 216 -- fits the narrowest detail pane (DetailPane.MIN 240)
 InvestmentsView.COLORS = { up = "ff1eff00", down = "ffff4040", dim = "ff9d9d9d", head = "ffffd100",
   low = "ffffcc33", high = "ff1eff00", sellby = "ffff9933", buying = "ff8fd0ff" }
@@ -796,12 +796,28 @@ function InvestmentsView:render()
     elseif oldest then
       parts[1] = color(InvestmentsView.COLORS.dim, "Prices " .. ns.Time.ago(oldest, now))
     end
-    parts[#parts + 1] = "Cost " .. money(t.cost)
-    local priced = t.unpriced < #list
+    -- Profit as math (#545): profit = Sell now - cut - cost (+ realized), over the rows with a price. The
+    -- answer comes right after the short price status, so a long line that gets cut off loses only the
+    -- breakdown's end.
+    local priced = t.priced > 0
     local est = t.est and " est." or ""
-    if priced then parts[#parts + 1] = "Worth now " .. money(t.worth) .. est end
-    -- Unpriced rows add only what they sold; with no price at all, that is all the profit known.
-    if priced or t.realized ~= 0 then parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit) .. est end
+    local sum = {}
+    if priced then
+      sum[1] = "sell now " .. money(t.gross) .. est
+      sum[2] = "- cut " .. money(t.cut)
+      sum[3] = "- cost " .. money(t.pricedCost)
+    end
+    if t.realized ~= 0 then
+      sum[#sum + 1] = (t.realized > 0 and "+ realized " or "- realized ") .. money(math.abs(t.realized))
+    end
+    if #sum > 0 then
+      local unpriced = priced and t.unpriced > 0
+        and color(InvestmentsView.COLORS.dim, string.format(" (%d unpriced)", t.unpriced)) or ""
+      parts[#parts + 1] = "Profit " .. InvestmentsView.signed(t.profit) .. " = " .. table.concat(sum, " ")
+        .. unpriced
+    else
+      parts[#parts + 1] = "Cost " .. money(t.cost)
+    end
     self.totals:SetText(table.concat(parts, "   "))
   end
   local picking = self.editing ~= nil and self.editing.buysName ~= nil
@@ -898,7 +914,15 @@ function InvestmentsView:renderDetail(selected, now)
     local ago = selected.seen and color(c.dim, ", " .. ns.Time.ago(selected.seen, now)) or ""
     kv("Cheapest now", selected.price and (money(selected.price) .. ago)
       or ("none in your latest scan" .. (selected.value and (", market value " .. money(selected.value)) or "")))
-    kv("Profit now", InvestmentsView.signed(p.unrealized) .. (p.unrealized and est or ""))
+    if p.gross then
+      -- Profit now as math (#545), as Post's snipe target sum does it.
+      kv(string.format("Sell %d x %s", p.left, money(p.sell)), money(p.gross) .. est)
+      kv("- 5% auction house cut", "-" .. money(p.cut))
+      kv(string.format("- What you paid (%s each)", money(inv.cost)), "-" .. money(p.cost))
+      kv("= Profit now", InvestmentsView.signed(p.unrealized) .. est)
+    else
+      kv("Profit now", InvestmentsView.signed(p.unrealized))
+    end
     self:addOutlook(add, kv, selected, now)
   end
   -- The whole investment's profit, when it says more than Profit now: after sales, or with nothing left.

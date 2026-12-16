@@ -3417,6 +3417,26 @@ describe("Window", function()
         text(300, 200, 100))
     end)
 
+    it("shows the floor's math when what you paid counts (#547)", function()
+      local _, _, ns = postSetup()
+      local row = { state = "skipped", have = 29, paid = 17000, matFloor = nil,
+        plan = { action = "skip", reason = "below-floor", price = 16252, floor = 17895, floorBy = "paid" } }
+      local text = ns.PostView.detailText(row, nil, 20498, 1)
+      assert.matches("below your floor of 1g 78s 95c %(break%-even on what you paid%)", text)
+      assert.matches("What you paid: 1g 70s 0c each\n%+ the 5%% auction house cut %(divided by 0.95%)\n"
+        .. "= Break%-even: 1g 78s 95c", text)
+      assert.matches("Market%-value floor: 1g 63s 99c %(80%% of the 2g 4s 98c market value%)", text)
+      assert.matches("Break%-even is higher, so it is your floor%.", text)
+      row.paidFrom = "snipe"
+      assert.matches("Snipe cost: 1g 70s 0c each", ns.PostView.detailText(row, nil, 20498, 1))
+      row.paid = 12000
+      assert.matches("The market%-value floor is higher", ns.PostView.detailText(row, nil, 20498, 1))
+      assert.is_nil(ns.PostView.detailText(row, 5000, 20498, 1):find("What you paid", 1, true),
+        "your own floor: no math")
+      row.paid = nil
+      assert.is_nil(ns.PostView.detailText(row, nil, 20498, 1):find("What you paid", 1, true), "gathered")
+    end)
+
     it("explains the price and saves a posting profile from the detail panel", function()
       local env, w, ns = postSetup()
       env.openAuctionHouse()

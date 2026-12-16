@@ -105,10 +105,15 @@ function PostView.matFloorSource(mf)
     money(mf.marketValue))
 end
 
-local function floorSource(ownFloor, marketValue, matFloor)
-  if ownFloor then return "your own floor" end
+local function marketFloorSource(marketValue, matFloor)
   if matFloor then return PostView.matFloorSource(matFloor) end
   return string.format("%d%% of the %s market value", ns.Posting.FLOOR_SHARE * 100, money(marketValue))
+end
+
+local function floorSource(ownFloor, marketValue, matFloor, floorBy)
+  if ownFloor then return "your own floor" end
+  if floorBy == "paid" then return "break-even on what you paid" end
+  return marketFloorSource(marketValue, matFloor)
 end
 
 -- The essence swap comparison for the detail panel (#234): both totals and which earns more.
@@ -200,6 +205,30 @@ function PostView.targetSum(outlook, later)
   return sum
 end
 
+-- The floor's math when what the player paid counts (#547): what they paid, over the 5% cut, is the
+-- break-even, set beside the market-value floor; the higher one is the floor. nil without a cost, or with
+-- their own floor.
+function PostView.floorMath(row, ownFloor, marketValue)
+  local paid = tonumber(row.paid)
+  if ownFloor or not paid or paid <= 0 then return nil end
+  local even = ns.Posting.breakEven(paid)
+  local lines = {
+    string.format("%s: %s each", row.paidFrom == "snipe" and "Snipe cost" or "What you paid", money(paid)),
+    "+ the 5% auction house cut (divided by 0.95)",
+    string.format("= Break-even: %s", money(even)),
+  }
+  local value = ns.Posting.floor(marketValue, nil, row.matFloor and row.matFloor.floor)
+  if not value then return nil end
+  do
+    lines[#lines + 1] = string.format("Market-value floor: %s (%s)", money(value),
+      marketFloorSource(marketValue, row.matFloor))
+    lines[#lines + 1] = even > value and "Break-even is higher, so it is your floor."
+      or "The market-value floor is higher, so it is your floor."
+  end
+  lines[#lines + 1] = "The deposit comes back when it sells, so it isn't added."
+  return lines
+end
+
 -- The detail panel text for a row. ownFloor and marketValue explain where the floor came from; step is
 -- the client's price step (100 when prices go in whole silver).
 function PostView.detailText(row, ownFloor, marketValue, step)
@@ -227,8 +256,14 @@ function PostView.detailText(row, ownFloor, marketValue, step)
   elseif plan.reason == "below-floor" then
     add(string.format("Posting under the cheapest other listing would take it to %s, below your floor of %s (%s), "
       .. "so it stays in your bags.", money(plan.price), money(plan.floor),
-      floorSource(ownFloor, marketValue, row.matFloor)))
-    local c = not ownFloor and row.matFloor and row.matFloor.convert
+      floorSource(ownFloor, marketValue, row.matFloor, plan.floorBy)))
+    local fm = PostView.floorMath(row, ownFloor, marketValue)
+    if fm then
+      add("")
+      for _, l in ipairs(fm) do add(l) end
+    end
+    -- Combining doesn't help when what was paid sets the floor (#547).
+    local c = not ownFloor and plan.floorBy ~= "paid" and row.matFloor and row.matFloor.convert
     if c and c.ratio < 1 and (row.have or 0) >= 3 and not row.swap then
       add("")
       add(string.format("Combine them in threes into %s instead.", matName(c.id)))
@@ -249,7 +284,13 @@ function PostView.detailText(row, ownFloor, marketValue, step)
     else
       add(string.format("Nobody else is selling this, so it posts at %s.", money(plan.price)))
     end
-    add(string.format("Your floor is %s (%s).", money(plan.floor), floorSource(ownFloor, marketValue, row.matFloor)))
+    add(string.format("Your floor is %s (%s).", money(plan.floor),
+      floorSource(ownFloor, marketValue, row.matFloor, plan.floorBy)))
+    local fm = PostView.floorMath(row, ownFloor, marketValue)
+    if fm then
+      add("")
+      for _, l in ipairs(fm) do add(l) end
+    end
     if row.state == "ready" then
       add("")
       local total = row.have - plan.remainder
@@ -691,7 +732,8 @@ function PostView:buildEditor()
   self.floorButton = button("Set floor", 80, -112, 84, function() self:saveFloor() end)
   ns.Window.tooltip(env, self.floorButton, "Set floor",
     "The lowest price per item you'll sell for on this market, like 20s or 1g 5s. Leave it empty to use "
-    .. "80% of market value, or for a disenchant material the floor rule for all mats.")
+    .. "80% of market value (for a disenchant material the floor rule for all mats), raised to break-even on "
+    .. "what you paid.")
   self:buildSellTime(box)
   self:buildRuleEditor()
   self.editorStatus = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -1090,6 +1132,25 @@ function PostView:outlook(row)
     listed, function(id) return self:marketValue("i:" .. id) end)
 end
 
+-- What the player paid per unit for the units of entry in the bags (#547), and where from: their Better AH
+-- purchases of the item ("bought"), else the snipe cost of the sniped mats among them ("snipe"), as Post's
+-- profit line counts it (#506; the green's cost shared out by the mats' market value). nil when neither is
+-- on record (gathered or looted).
+function PostView:paidFor(entry)
+  local addon, id = self.addon, entry and entry.itemID
+  if not id then return nil end
+  local have = math.max(1, entry.have or 1)
+  local paid = addon.purchases and addon.purchases:paid("i:" .. id, nil, have)
+  if paid then return paid.unit, "bought" end
+  local held = ns.MatFloors and ns.MatFloors.material(entry.item) and ns.SnipeProfit and self:snipeHeld()
+  if not held then return nil end
+  local listed = 0
+  for _, a in ipairs(self:ownAuctions(entry) or {}) do listed = listed + (a.quantity or 0) end
+  local o = ns.SnipeProfit.outlook(held, id, have, 1, listed, function(i) return self:marketValue("i:" .. i) end)
+  if o and o.units > 0 then return math.floor(o.paid / o.units + 0.5), "snipe" end
+  return nil
+end
+
 -- Called when the view is shown: a fresh queue for this visit, then look up each item.
 function PostView:open()
   local key, parts = self:market()
@@ -1104,6 +1165,7 @@ function PostView:open()
     settings = self.addon.posting, key = key, step = api and ns.PostingAPI.priceStep(self.env) or 1,
     marketValue = function(item) return self:marketValue(item) end,
     matFloor = function(item) return self:matFloor(item) end,
+    paid = function(entry) return self:paidFor(entry) end,
     ownAuctions = function(entry) return self:ownAuctions(entry) end,
     listed = function(entry) return self:listed(entry) end,
     now = function() return self:now() end,
@@ -1394,8 +1456,8 @@ function PostView:saveFloor()
     self:dropConfirm()
     self.floorInput:ClearFocus()
     self.floorInput:SetText(copper > 0 and ns.Money.format(copper) or "")
-    local back = ns.MatFloors and ns.MatFloors.material(row.item) and "the floor rule for all mats"
-      or "80% of market value"
+    local back = (ns.MatFloors and ns.MatFloors.material(row.item) and "the floor rule for all mats"
+      or "80% of market value") .. " or break-even"
     self.editorStatus:SetText(copper == 0 and "Floor set back to " .. back .. "."
       or "Floor set to " .. ns.Money.format(copper) .. ".")
   else

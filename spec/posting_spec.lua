@@ -13,7 +13,7 @@ describe("Posting", function()
     local p = plan({ have = 60, marketValue = 1000, listings = {
       { unit = 1200, count = 20 }, { unit = 950, count = 5 }, { unit = 990, count = 20 },
     } })
-    assert.same({ action = "post", price = 949, floor = 800, undercut = 950, duration = 2,
+    assert.same({ action = "post", price = 949, floor = 800, floorBy = "value", undercut = 950, duration = 2,
       quantity = 60, posts = 1, remainder = 0 }, p)
   end)
 
@@ -85,7 +85,7 @@ describe("Posting", function()
 
   it("skips an item when the undercut would go below the floor price, and says why", function()
     local p = plan({ have = 20, marketValue = 1000, listings = { { unit = 700, count = 20 } } })
-    assert.same({ action = "skip", reason = "below-floor", price = 699, floor = 800 }, p)
+    assert.same({ action = "skip", reason = "below-floor", price = 699, floor = 800, floorBy = "value" }, p)
     assert.equal("post", plan({ have = 20, marketValue = 1000, listings = { { unit = 801, count = 1 } } }).action,
       "exactly at the floor still posts")
     local own = plan({ have = 20, marketValue = 1000, floor = 500, listings = { { unit = 700, count = 20 } } })
@@ -101,7 +101,7 @@ describe("Posting", function()
   it("posts everything for 24 hours without a profile", function()
     local p = plan({ have = 142, marketValue = 1000, commodity = true, maxStack = 20, profile = false,
       listings = { { unit = 1000, count = 20 } } })
-    assert.same({ action = "post", price = 999, floor = 800, undercut = 1000, duration = 3,
+    assert.same({ action = "post", price = 999, floor = 800, floorBy = "value", undercut = 1000, duration = 3,
       quantity = 142, posts = 1, remainder = 0 }, p, "a commodity is one post of any size, past one bag stack")
     assert.equal("skip", plan({ have = 50, profile = false, listings = {} }).action, "still needs a floor")
   end)
@@ -255,6 +255,32 @@ describe("Posting", function()
         assert.is_false(s:setFloor("k", "i:1", bad), tostring(bad))
       end
       assert.equal(500, s:floor("k", "i:1"), "a typo keeps the floor")
+    end)
+  end)
+
+  describe("floor covers what you paid (#547)", function()
+    it("breaks even after the 5% cut, to the copper", function()
+      assert.equal(17895, Posting.breakEven(17000))
+      assert.is_true(math.floor(17895 * 0.95) >= 17000 and math.floor(17894 * 0.95) < 17000)
+      assert.equal(2, Posting.breakEven(1), "1c needs 2c: the cut takes the other")
+      assert.equal(Posting.breakEven(17000), Posting.breakEven(16999.6), "a fractional cost rounds up")
+      assert.is_nil(Posting.breakEven(nil))
+      assert.is_nil(Posting.breakEven(0))
+    end)
+
+    it("takes the higher of break-even and the market-value floor; an own floor still wins", function()
+      assert.same({ 17895, "paid" }, { Posting.floor(20498, nil, 16399, 17895) })
+      assert.same({ 16399, "rule" }, { Posting.floor(20498, nil, 16399, 12632) })
+      assert.same({ 800, "value" }, { Posting.floor(1000, nil, nil, 500) })
+      assert.same({}, { Posting.floor(nil, nil, nil, 500) }, "no market value: still needs an own floor")
+      assert.same({ 300, "own" }, { Posting.floor(1000, 300, nil, 5000) })
+      assert.same({ 800, "value" }, { Posting.floor(1000, nil, nil, nil) }, "gathered: market value only")
+    end)
+
+    it("keeps a post below break-even in the bags", function()
+      local p = plan({ have = 29, marketValue = 20498, ruleFloor = 16399, costFloor = 17895,
+        listings = { { unit = 16253, count = 50 } } })
+      assert.same({ action = "skip", reason = "below-floor", price = 16252, floor = 17895, floorBy = "paid" }, p)
     end)
   end)
 end)

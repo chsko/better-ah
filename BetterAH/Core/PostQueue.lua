@@ -17,6 +17,8 @@ PostQueue.__index = PostQueue
 -- opts: { settings = Posting.Settings, key = market key, marketValue = function(item) -> copper or nil,
 --         step = price step (1 or 100),
 --         matFloor = function(item) -> a MatFloors.floor result for a disenchant material, or nil,
+--         paid = function(entry) -> what the player paid per unit for the entry's units and where from
+--           ("bought" or "snipe"), or nil (#547),
 --         ownAuctions = function(entry) -> the player's auctions of the entry's item, { unit, quantity }
 --           each, or nil (#132: Post matches the player's own cheapest auction instead of undercutting it),
 --         listed = function(entry) -> units of the entry's item the player has listed right now (active
@@ -27,6 +29,7 @@ function PostQueue.new(opts)
   return setmetatable({
     settings = opts.settings, key = opts.key, marketValue = opts.marketValue or function() return nil end,
     matFloor = opts.matFloor or function() return nil end,
+    paid = opts.paid or function() return nil end,
     ownAuctions = opts.ownAuctions or function() return nil end,
     listed = opts.listed or function() return nil end,
     now = opts.now or function() return 0 end,
@@ -199,12 +202,14 @@ function PostQueue:row(e)
   local own = settings and settings:floor(self.key, e.item)
   row.own = own
   row.matFloor = self.matFloor(e.item)
+  row.paid, row.paidFrom = self.paid(e)
   local profile = settings and settings:profile(e.item)
   local onAuction = self:onAuction(e)
   local waiting = onAuction == false and ns.Posting.limit(profile and profile.limit) ~= nil
   row.plan = ns.Posting.plan({
     have = e.have, listings = found.listings, marketValue = self.marketValue(e.item),
     floor = own, ruleFloor = row.matFloor and row.matFloor.floor, profile = profile,
+    costFloor = ns.Posting.breakEven(row.paid),
     commodity = e.commodity, stacks = stacks(e), maxStack = e.maxStack, posted = onAuction or 0,
     step = self.step, defaultDuration = settings and settings:defaultDuration(), own = self:own(e),
   })
@@ -265,9 +270,12 @@ function PostQueue:swap(e, plan)
     or { item = other, itemID = tonumber(other:match("%d+")), commodity = true }
   local own = self.settings and self.settings:floor(self.key, other)
   local mf = self.matFloor(other)
+  -- What was paid carries over (#547): three lesser cost what one greater did.
+  local paid = self.paid(e)
+  if paid then paid = direction == "split" and paid / ns.EssenceSwap.RATIO or paid * ns.EssenceSwap.RATIO end
   local otherPlan = ns.Posting.plan({
     have = units, listings = found.listings, marketValue = self.marketValue(other), floor = own,
-    ruleFloor = mf and mf.floor, commodity = true, step = self.step,
+    ruleFloor = mf and mf.floor, costFloor = ns.Posting.breakEven(paid), commodity = true, step = self.step,
     defaultDuration = self.settings and self.settings:defaultDuration(), own = self:own(otherEntry),
   })
   return ns.EssenceSwap.compare({ item = e.item, have = e.have, price = plan.price,

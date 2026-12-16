@@ -98,17 +98,39 @@ function Posting.markOwn(listings, own)
   return out
 end
 
--- The item's floor price in copper: its own floor if set, else the rule's floor (disenchant materials,
--- Core/MatFloors.lua), else FLOOR_SHARE of market value rounded up. nil when none is known.
-function Posting.floor(marketValue, ownFloor, ruleFloor)
-  if ownFloor and ownFloor > 0 then return math.floor(ownFloor) end
-  if ruleFloor and ruleFloor > 0 then return math.ceil(ruleFloor) end
-  if marketValue and marketValue > 0 then return math.ceil(marketValue * Posting.FLOOR_SHARE) end
-  return nil
+-- The least unit price that gets paid back after the auction house's 5% cut (#547). The deposit isn't in
+-- it: the auction house returns it with the sale. nil without a cost.
+function Posting.breakEven(paid)
+  paid = tonumber(paid)
+  if not paid or paid <= 0 then return nil end
+  local cut = ns.Outlook and ns.Outlook.AH_CUT or 0.05
+  local price = math.ceil(paid / (1 - cut) - 1e-6)
+  while math.floor(price * (1 - cut)) < paid do price = price + 1 end
+  return price
+end
+
+-- The item's floor price in copper and what set it: its own floor if set ("own"); else the higher of the
+-- break-even on what was paid (costFloor, "paid", #547) and the market-value floor: the rule's floor
+-- (disenchant materials, Core/MatFloors.lua, "rule"), else FLOOR_SHARE of market value rounded up
+-- ("value"). nil when there is no market-value floor: break-even alone would post at no profit when nobody
+-- else sells it, so that still asks for a floor of the player's own.
+function Posting.floor(marketValue, ownFloor, ruleFloor, costFloor)
+  if ownFloor and ownFloor > 0 then return math.floor(ownFloor), "own" end
+  local value, by
+  if ruleFloor and ruleFloor > 0 then
+    value, by = math.ceil(ruleFloor), "rule"
+  elseif marketValue and marketValue > 0 then
+    value, by = math.ceil(marketValue * Posting.FLOOR_SHARE), "value"
+  end
+  if not value then return nil end
+  costFloor = tonumber(costFloor)
+  if costFloor and costFloor > value then return math.ceil(costFloor), "paid" end
+  return value, by
 end
 
 -- args: { have = units in bags, listings = {...}, marketValue = copper or nil, floor = own floor or nil,
 --         ruleFloor = the floor a rule gives when there's no own floor (or nil),
+--         costFloor = the break-even on what was paid (Posting.breakEven), or nil (#547),
 --         profile = { limit, duration } or nil, commodity = true for a commodity,
 --         defaultDuration = the duration for an item whose profile has none (DEFAULT_DURATION if nil),
 --         stacks = the counts of the item's bag stacks in bag order (a non-commodity posts one per click),
@@ -121,6 +143,7 @@ end
 --     "none-left", "limit" (the profile's limit is already listed), "no-floor" (no market value
 --     and no own floor) or "below-floor"
 --   { action = "post", price, floor, undercut, matched, quantity, posts, remainder, duration, limit }
+-- floorBy says what set the floor: "own", "paid", "rule" or "value" (Posting.floor).
 -- price is per unit. Posting makes posts auctions of quantity units each (the last of a non-commodity
 -- run may be smaller) and leaves remainder in the bags. undercut is the competing unit price it went
 -- under (nil when priced at market value or matched). matched is the player's own cheapest unit price
@@ -135,7 +158,7 @@ function Posting.plan(args)
   local listings = Posting.markOwn(args.listings, args.own)
 
   local step = math.max(1, math.floor(tonumber(args.step) or 1))
-  local floor = Posting.floor(args.marketValue, args.floor, args.ruleFloor)
+  local floor, floorBy = Posting.floor(args.marketValue, args.floor, args.ruleFloor, args.costFloor)
   local other = Posting.cheapestOther(listings)
   local mine = Posting.cheapestOwn(listings)
   local matched
@@ -158,7 +181,9 @@ function Posting.plan(args)
     price = floor and math.ceil(floor / step) * step
   end
   if not floor then return { action = "skip", price = price, reason = "no-floor" } end
-  if price < floor then return { action = "skip", price = price, floor = floor, reason = "below-floor" } end
+  if price < floor then
+    return { action = "skip", price = price, floor = floor, floorBy = floorBy, reason = "below-floor" }
+  end
 
   local duration = Posting.duration(profile.duration) or Posting.duration(args.defaultDuration)
     or Posting.DEFAULT_DURATION
@@ -181,8 +206,8 @@ function Posting.plan(args)
     end
   end
   return {
-    action = "post", price = price, floor = floor, undercut = other, matched = matched, duration = duration,
-    limit = limit,
+    action = "post", price = price, floor = floor, floorBy = floorBy, undercut = other, matched = matched,
+    duration = duration, limit = limit,
     quantity = quantity, posts = posts, remainder = have - total,
   }
 end

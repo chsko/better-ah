@@ -362,7 +362,11 @@ impl Collect {
     /// Fills the hours before collection started with Forever AH's price history (#372), a
     /// few hundred items per run, most sold first. Returns whether the stats changed.
     fn backfill(&self, stats: &mut Stats, now: i64, started: std::time::Instant) -> bool {
-        if self.forever_ah_house.is_empty() || stats.finish_backfill_if_done(now) {
+        if self.forever_ah_house.is_empty() {
+            return false;
+        }
+        stats.start_backfill_round();
+        if stats.finish_backfill_if_done(now) {
             return false;
         }
         let Some((from, to)) = bah_core::backfill::span(stats, now) else {

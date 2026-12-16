@@ -1,10 +1,14 @@
-//! Backfilled lowest prices from forever-ah.com (#372).
+//! Backfilled lowest prices from forever-ah.com (#372, refilled for #538).
 //!
 //! Our own collection started late, so the price side of the sell-time score has few weeks.
 //! Forever AH keeps hourly price history of every house (lowest unit price and quantity, no
 //! sales), from `/v1/houses/{key}/items/{id}/history?resolution=hour&from&to`. Its points fill
-//! the hours before [`Stats::collecting_since`]: price and supply only, never sales, and never
-//! an hour we collected ourselves. Rows older than 30 days are pruned like any other.
+//! the hours before [`Stats::collecting_since`]: price and supply only, never sales.
+//!
+//! Round 2 (#538, spec #536): prices now come from forever-ah everywhere, and market value
+//! needs its 10th-percentile price (p10). So the backfill runs once more over the whole 30-day
+//! window: every hour forever-ah has gets its lowest price, p10 and supply, hours we collected
+//! keep their sales. Rows older than 30 days are pruned like any other.
 
 use serde_json::Value;
 
@@ -68,15 +72,19 @@ pub fn format_utc(t: i64) -> String {
     )
 }
 
-/// Hourly rows from a history response (`{"points": [{"ts", "min_unit", "quantity"}, ...]}`):
-/// one per UTC hour, the lowest `min_unit` of the hour and the last point's `quantity`.
+/// The current backfill round: stats from an older round are backfilled again.
+pub const ROUND: u32 = 2;
+
+/// Hourly rows from a history response (`{"points": [{"ts", "min_unit", "p10_unit",
+/// "quantity"}, ...]}`): one per UTC hour, the lowest `min_unit` and `p10_unit` of the hour
+/// (p10 0 when the points have none) and the last point's `quantity`.
 /// Points without a usable time or a positive price are skipped. Sorted by hour.
 pub fn rows_from_history(body: &Value) -> Vec<HourRow> {
     let mut rows: Vec<HourRow> = Vec::new();
     let Some(points) = body.get("points").and_then(Value::as_array) else {
         return rows;
     };
-    let mut parsed: Vec<(i64, u64, u32)> = points
+    let mut parsed: Vec<(i64, u64, u32, u64)> = points
         .iter()
         .filter_map(|p| {
             let t = parse_utc(p.get("ts")?.as_str()?)?;
@@ -85,17 +93,26 @@ pub fn rows_from_history(body: &Value) -> Vec<HourRow> {
                 .get("quantity")
                 .and_then(Value::as_u64)
                 .map_or(0, |q| u32::try_from(q).unwrap_or(u32::MAX));
-            Some((t, price, qty))
+            // No p10: left unknown (0), so market value never mixes in a lowest price.
+            let p10 = p
+                .get("p10_unit")
+                .and_then(Value::as_u64)
+                .map_or(0, |v| v.max(price));
+            Some((t, price, qty, p10))
         })
         .collect();
     parsed.sort_by_key(|p| p.0);
-    for (t, price, qty) in parsed {
+    for (t, price, qty, p10) in parsed {
         let Ok(hour) = u32::try_from(t.div_euclid(3600)) else {
             continue;
         };
         match rows.last_mut() {
             Some(r) if r.hour == hour => {
                 r.min_price = r.min_price.min(price);
+                r.p10 = match (r.p10, p10) {
+                    (0, v) | (v, 0) => v,
+                    (a, b) => a.min(b),
+                };
                 r.supply = qty;
             }
             _ => rows.push(HourRow {
@@ -104,50 +121,77 @@ pub fn rows_from_history(body: &Value) -> Vec<HourRow> {
                 gold: 0,
                 min_price: price,
                 supply: qty,
-                p10: 0,
+                p10,
             }),
         }
     }
     rows
 }
 
-/// The hours `[from, to)` (Unix seconds, whole hours) still worth backfilling at `now`: from the
-/// start of the 30-day window to the hour our collection started. `None` when there are none.
+/// The hours `[from, to)` (Unix seconds, whole hours) to backfill at `now`: the whole 30-day
+/// window up to and including the current hour. `None` before the first export.
 pub fn span(stats: &Stats, now: i64) -> Option<(i64, i64)> {
-    let since = stats.collecting_since?;
-    let to = since.div_euclid(3600) * 3600;
-    let from = (now.div_euclid(3600) - i64::from(WINDOW_HOURS) + 1) * 3600;
-    (from < to).then_some((from, to))
+    stats.collecting_since?;
+    let hour = now.div_euclid(3600);
+    Some((
+        (hour - i64::from(WINDOW_HOURS) + 1) * 3600,
+        (hour + 1) * 3600,
+    ))
 }
 
 impl Stats {
-    /// Adds backfilled `rows` (from [`rows_from_history`]) to `item`: only hours before our
-    /// collection started, inside the 30-day window ending at `now`, and without a row of
-    /// their own. Sales stay 0. Returns how many rows were added.
+    /// Starts a new backfill round when the stats were backfilled in an older one ([`ROUND`]).
+    pub fn start_backfill_round(&mut self) {
+        if self.backfill_round < ROUND {
+            self.backfill_round = ROUND;
+            self.backfill_finished = false;
+            self.backfilled.clear();
+        }
+    }
+
+    /// Adds backfilled `rows` (from [`rows_from_history`]) to `item`, inside the 30-day window
+    /// ending at `now`: a missing hour before our collection started gets a row without sales
+    /// (after it, a missing hour stays missing: PriceHistory.lua would read it as listed without
+    /// sales, where we really didn't look); an hour we have without a p10
+    /// gets forever-ah's lowest price, p10 and supply and keeps its sales. Hours that already
+    /// have a p10 (the market table, #537) are left alone. Returns how many rows were added or
+    /// changed.
     pub fn backfill(&mut self, item: u32, rows: &[HourRow], now: i64) -> usize {
         let Some((from, to)) = span(self, now) else {
             return 0;
         };
         let (from, to) = ((from / 3600) as u32, (to / 3600) as u32);
-        let mut added = 0;
+        let since = self
+            .collecting_since
+            .map_or(0, |t| u32::try_from(t.div_euclid(3600)).unwrap_or(0));
+        let mut changed = 0;
         let list = self.items.entry(item).or_default();
         for r in rows.iter().filter(|r| r.hour >= from && r.hour < to) {
-            if let Err(i) = list.binary_search_by_key(&r.hour, |x| x.hour) {
-                list.insert(
-                    i,
-                    HourRow {
-                        sold: 0,
-                        gold: 0,
-                        ..*r
-                    },
-                );
-                added += 1;
+            match list.binary_search_by_key(&r.hour, |x| x.hour) {
+                Ok(i) if list[i].p10 == 0 => {
+                    let have = &mut list[i];
+                    (have.min_price, have.p10, have.supply) = (r.min_price, r.p10, r.supply);
+                    changed += 1;
+                }
+                Ok(_) => {}
+                Err(i) if r.hour < since => {
+                    list.insert(
+                        i,
+                        HourRow {
+                            sold: 0,
+                            gold: 0,
+                            ..*r
+                        },
+                    );
+                    changed += 1;
+                }
+                Err(_) => {}
             }
         }
         if list.is_empty() {
             self.items.remove(&item);
         }
-        added
+        changed
     }
 
     /// Items still to backfill, most sold first (ties by item ID), or nothing once the
@@ -213,8 +257,8 @@ mod tests {
     fn history_points_become_hourly_rows() {
         let body = json!({ "points": [
             { "ts": "2026-11-14T13:19:03Z", "min_unit": 7597, "quantity": 371 },
-            { "ts": "2026-11-14T12:19:03Z", "min_unit": 8588, "quantity": 259 },
-            { "ts": "2026-11-14T12:49:00Z", "min_unit": 8000, "quantity": 300 },
+            { "ts": "2026-11-14T12:19:03Z", "min_unit": 8588, "p10_unit": 9000, "quantity": 259 },
+            { "ts": "2026-11-14T12:49:00Z", "min_unit": 8000, "p10_unit": 8800, "quantity": 300 },
             { "ts": "2026-11-14T14:19:03Z", "min_unit": 0, "quantity": 1 },
             { "ts": "bad", "min_unit": 5, "quantity": 1 },
         ]});
@@ -229,6 +273,8 @@ mod tests {
             (rows[1].hour, rows[1].min_price, rows[1].supply),
             (h + 1, 7597, 371)
         );
+        // No p10 at all: unknown, not the lowest price.
+        assert_eq!((rows[0].p10, rows[1].p10), (8800, 0));
         assert!(rows.iter().all(|r| r.sold == 0 && r.gold == 0));
         assert!(rows_from_history(&json!({})).is_empty());
     }
@@ -245,34 +291,58 @@ mod tests {
     }
 
     #[test]
-    fn backfill_fills_only_hours_before_collection_inside_the_window() {
+    fn backfill_fills_the_window_and_keeps_our_sales() {
         let now_h: u32 = 500_000;
         let now = i64::from(now_h) * 3600 + 120;
         let since_h = now_h - 100;
         let mut s = Stats::new();
         s.collecting_since = Some(i64::from(since_h) * 3600 + 1200);
-        s.items.insert(7, vec![row(since_h, 2, 50)]);
+        let mut market_hour = row(since_h + 2, 1, 70);
+        market_hour.p10 = 71;
+        s.items.insert(7, vec![row(since_h, 2, 50), market_hour]);
         let oldest = now_h - WINDOW_HOURS + 1;
+        let p10 = |mut r: HourRow| {
+            r.p10 = r.min_price + 1;
+            r
+        };
         let fill = vec![
-            row(oldest - 1, 9, 10), // older than 30 days
-            row(oldest, 9, 11),
-            row(since_h - 1, 9, 12),
-            row(since_h, 9, 13), // ours
-            row(since_h + 1, 9, 14),
+            p10(row(oldest - 1, 0, 10)), // older than 30 days
+            p10(row(oldest, 0, 11)),
+            p10(row(since_h, 0, 13)),     // ours: price replaced, sales kept
+            p10(row(since_h + 2, 0, 14)), // the market table's: left alone
+            p10(row(since_h + 3, 0, 15)), // collected era, no row of ours: stays missing
+            p10(row(now_h, 0, 16)),       // the current hour: the market table's
         ];
         assert_eq!(s.backfill(7, &fill, now), 2);
         let rows = &s.items[&7];
         assert_eq!(
             rows.iter().map(|r| r.hour).collect::<Vec<_>>(),
-            vec![oldest, since_h - 1, since_h]
+            vec![oldest, since_h, since_h + 2]
         );
         assert_eq!((rows[0].sold, rows[0].gold, rows[0].min_price), (0, 0, 11));
-        assert_eq!(rows[2].min_price, 50);
-        // Applying it again adds nothing.
+        assert_eq!(
+            (rows[1].sold, rows[1].gold, rows[1].min_price, rows[1].p10),
+            (2, 100, 13, 14)
+        );
+        assert_eq!((rows[2].min_price, rows[2].p10), (70, 71));
+        // Applying it again changes nothing.
         assert_eq!(s.backfill(7, &fill, now), 0);
         // An item with nothing in the span gets no empty entry.
+        assert_eq!(s.backfill(8, &[row(now_h + 5, 0, 1)], now), 0);
         assert_eq!(s.backfill(8, &[row(since_h + 5, 0, 1)], now), 0);
         assert!(!s.items.contains_key(&8));
+    }
+
+    #[test]
+    fn a_new_round_backfills_everything_again() {
+        let mut s = Stats::new();
+        s.items.insert(1, vec![row(5, 1, 10)]);
+        s.backfill_finished = true;
+        s.start_backfill_round();
+        assert_eq!(s.backfill_todo(), vec![1]);
+        s.mark_backfilled(1);
+        s.start_backfill_round();
+        assert_eq!(s.backfill_todo(), Vec::<u32>::new());
     }
 
     #[test]
@@ -296,13 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_to_backfill_once_collection_covers_the_window() {
-        let now_h: u32 = 500_000;
-        let mut s = Stats::new();
-        s.collecting_since = Some(i64::from(now_h - WINDOW_HOURS - 5) * 3600);
-        assert_eq!(span(&s, i64::from(now_h) * 3600), None);
-        s.items.insert(1, vec![row(now_h - 5, 1, 10)]);
-        assert!(s.finish_backfill_if_done(i64::from(now_h) * 3600));
+    fn nothing_to_backfill_before_the_first_export() {
         let mut fresh = Stats::new();
         assert_eq!(span(&fresh, 0), None);
         assert!(fresh.finish_backfill_if_done(0));

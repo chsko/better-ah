@@ -94,6 +94,9 @@ pub struct Stats {
     /// Every item is backfilled: later runs skip the backfill.
     #[serde(default)]
     pub backfill_finished: bool,
+    /// The backfill round the stats are in ([`crate::backfill::ROUND`], #538).
+    #[serde(default)]
+    pub backfill_round: u32,
     /// `as_of` of the latest forever-ah market table applied (#537).
     #[serde(default)]
     pub last_market: Option<i64>,

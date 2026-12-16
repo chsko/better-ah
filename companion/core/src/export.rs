@@ -315,6 +315,7 @@ mod tests {
                     gold: 0,
                     min_price,
                     supply: 5,
+                    p10: 0,
                 }
             })
             .collect();
@@ -332,6 +333,7 @@ mod tests {
                     gold: 1000 * u64::from(sold),
                     min_price: 1000,
                     supply: 5,
+                    p10: 0,
                 }
             })
             .collect();

@@ -25,6 +25,7 @@ fn fixture() -> (Stats, i64) {
                 // Listed lower than it sold, so the export's price and low differ (#380).
                 min_price: 9000,
                 supply: 40,
+                p10: 0,
             });
         }
     }
@@ -38,6 +39,7 @@ fn fixture() -> (Stats, i64) {
             gold: 5000,
             min_price: 5000,
             supply: 1,
+            p10: 0,
         }],
     );
     // Never sold: neither output.
@@ -49,6 +51,7 @@ fn fixture() -> (Stats, i64) {
             gold: 0,
             min_price: 12,
             supply: 200,
+            p10: 0,
         }],
     );
     s.names.insert(16204, Some("Illusion Dust".into()));
@@ -62,6 +65,7 @@ fn fixture() -> (Stats, i64) {
                 gold: 0,
                 min_price: 25_000 + u64::from(week) * 1000,
                 supply: 1,
+                p10: 0,
             })
             .collect(),
     );

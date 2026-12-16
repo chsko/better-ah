@@ -218,6 +218,7 @@ mod tests {
             gold: u64::from(sold) * min_price,
             min_price,
             supply,
+            p10: 0,
         }
     }
 

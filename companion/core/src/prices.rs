@@ -66,6 +66,22 @@ pub fn prices_json(s: &Snapshot, market: &str) -> Value {
     })
 }
 
+/// `prices.json` from forever-ah's market table (#537): the same shape as [`prices_json`],
+/// with the table's `as_of` as both export times.
+pub fn market_json(table: &crate::market::MarketTable, market: &str) -> Value {
+    let mut items = Map::new();
+    for r in &table.rows {
+        items.insert(r.item.to_string(), json!([r.min, r.quantity]));
+    }
+    json!({
+        "version": VERSION,
+        "market": market,
+        "exportedAt": table.as_of,
+        "commoditiesAt": table.as_of,
+        "items": items,
+    })
+}
+
 /// `names.json`: `{id: name}` for every item with a known name, for the app's item search.
 pub fn names_json(names: &BTreeMap<u32, Option<String>>) -> Value {
     let mut out = Map::new();
@@ -191,5 +207,24 @@ mod tests {
         let s = Snapshot::from_api(5, 5, &json!({}), &json!({}));
         let v = prices_json(&s, "m");
         assert_eq!(v["items"], json!({}));
+    }
+
+    #[test]
+    fn market_table_gives_the_same_prices_json_shape() {
+        let table = crate::market::MarketTable {
+            as_of: 1000,
+            rows: vec![crate::market::MarketRow {
+                item: 2681,
+                at: 990,
+                min: 95,
+                p10: 99,
+                quantity: 40,
+            }],
+        };
+        assert_eq!(
+            market_json(&table, "eu-114"),
+            json!({"version": VERSION, "market": "eu-114", "exportedAt": 1000,
+                   "commoditiesAt": 1000, "items": {"2681": [95, 40]}})
+        );
     }
 }

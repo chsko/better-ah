@@ -18,6 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use bah_core::export::{lua_data, page_files};
 use bah_core::items::{self, ItemInfo};
+use bah_core::market::MarketTable;
 use bah_core::{Applied, Snapshot, Stats};
 use base64::Engine;
 use flate2::read::GzDecoder;
@@ -41,6 +42,12 @@ const BACKFILL_UNTIL: Duration = Duration::from_secs(9 * 60);
 /// Forever AH asks for about one request a second.
 const BACKFILL_PACE: Duration = Duration::from_millis(1100);
 const FOREVER_AH: &str = "https://forever-ah.com";
+/// Reading forever-ah's market table (#537) gives up this long after the run started, so a slow
+/// forever-ah can't push the run past the job's limit; the next run tries again.
+const MARKET_UNTIL: Duration = Duration::from_secs(4 * 60);
+/// The cached market table feeds `prices.json` while it is at most this much older than the
+/// Blizzard export (seconds); after that the export's own prices are used.
+const MARKET_RECENT: i64 = 2 * 3600;
 /// Longest time a run spends crawling the item name list (#453).
 const CATALOG_TIME: Duration = Duration::from_secs(3 * 60);
 /// The crawl also stops this long after the run started, leaving time to save.
@@ -194,10 +201,29 @@ impl Collect {
         }
         let applied = stats.apply(prev.as_ref(), &next);
         println!("applied {applied:?}");
+        // Prices and supply come from forever-ah (#537); the export above only adds sales
+        // (and prices for the hours forever-ah has not covered).
+        let market_path = self.cache.join("market.json.gz");
+        let mut market: Option<MarketTable> = read_gz_json(&market_path).unwrap_or(None);
+        let fresh = self.market_table(stats.last_market, started);
+        let market_changed = fresh.is_some();
+        if let Some(table) = fresh {
+            println!(
+                "forever-ah market as_of={} rows={}",
+                table.as_of,
+                stats.apply_market(&table)
+            );
+            market = Some(table);
+        }
         // Even without a new export, nothing older than 30 days may stay published.
         let expired = stats.prune_at(now);
         let backfilled = self.backfill(&mut stats, now, started);
-        if applied == Applied::Repeated && !expired && !backfilled && !self.publish {
+        if applied == Applied::Repeated
+            && !market_changed
+            && !expired
+            && !backfilled
+            && !self.publish
+        {
             set_output("changed", "false");
             return Ok(());
         }
@@ -223,6 +249,11 @@ impl Collect {
         if applied != Applied::Repeated {
             write_gz_json(&prev_path, &next)?;
         }
+        if market_changed {
+            if let Some(table) = &market {
+                write_gz_json(&market_path, table)?;
+            }
+        }
         fs::copy(&state_path, self.out.join("state.json.gz"))
             .map_err(|e| format!("copy state: {e}"))?;
         let files = page_files(&stats, now, &self.market);
@@ -233,9 +264,19 @@ impl Collect {
             page_bytes += text.len();
             fs::write(self.out.join(path), text).map_err(|e| format!("{path}: {e}"))?;
         }
-        // The desktop app's price alerts (#394): the latest export's lowest listings.
-        let shown = bah_core::prices::current(applied, prev.as_ref(), &next);
-        let prices = bah_core::prices::prices_json(shown, &self.market).to_string();
+        // The desktop app's price alerts (#394): forever-ah's latest lowest listings (#537)
+        // while they are recent, else the latest export's, so alerts never freeze on an old table.
+        let recent = market.as_ref().filter(|t| {
+            !self.forever_ah_house.is_empty() && t.as_of >= next.exported_at - MARKET_RECENT
+        });
+        let prices = match recent {
+            Some(table) => bah_core::prices::market_json(table, &self.market),
+            None => {
+                let shown = bah_core::prices::current(applied, prev.as_ref(), &next);
+                bah_core::prices::prices_json(shown, &self.market)
+            }
+        }
+        .to_string();
         fs::write(self.out.join("prices.json"), &prices)
             .map_err(|e| format!("prices.json: {e}"))?;
         let names = bah_core::prices::names_json(&stats.names).to_string();
@@ -384,6 +425,90 @@ impl Collect {
             stats.backfill_todo().len()
         );
         done > 0 || finished
+    }
+
+    /// forever-ah's whole market table when its snapshot is newer than `after` (#537). `None`
+    /// when it is not, when no house is set, or when any page fails: a partial table is never
+    /// applied, so the next run tries again.
+    fn market_table(&self, after: Option<i64>, started: std::time::Instant) -> Option<MarketTable> {
+        if self.forever_ah_house.is_empty() {
+            return None;
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build();
+        let mut table = MarketTable::default();
+        let mut total = 0;
+        let mut offsets = vec![0];
+        let mut page = 0;
+        let mut tries = 0;
+        let mut last: Option<std::time::Instant> = None;
+        while page < offsets.len() {
+            if started.elapsed() > MARKET_UNTIL {
+                println!(
+                    "forever-ah market: out of time at page {}, next run",
+                    page + 1
+                );
+                return None;
+            }
+            if let Some(t) = last {
+                if let Some(wait) = BACKFILL_PACE.checked_sub(t.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+            }
+            last = Some(std::time::Instant::now());
+            let url = format!(
+                "{FOREVER_AH}/v1/houses/{}/market?limit={}&offset={}",
+                self.forever_ah_house,
+                bah_core::market::PAGE_SIZE,
+                offsets[page]
+            );
+            let got = match agent.get(&url).call() {
+                Ok(resp) => resp
+                    .into_json::<Value>()
+                    .ok()
+                    .and_then(|b| bah_core::market::parse_page(&b)),
+                Err(e) => {
+                    println!("forever-ah market page {}: {}", page + 1, status_only(&e));
+                    None
+                }
+            };
+            let Some(got) = got else {
+                // "server busy" comes back as a body without rows: wait and retry the page a few times.
+                tries += 1;
+                if tries > 5 {
+                    println!("forever-ah market: giving up at page {}", page + 1);
+                    return None;
+                }
+                std::thread::sleep(Duration::from_secs(3));
+                continue;
+            };
+            if page == 0 {
+                if after.is_some_and(|t| got.as_of <= t) {
+                    println!("forever-ah market: no new snapshot");
+                    return None;
+                }
+                table.as_of = got.as_of;
+                total = got.total;
+                offsets = bah_core::market::offsets(total);
+            } else if got.as_of != table.as_of {
+                // A new snapshot landed while paging: the pages don't fit together.
+                println!("forever-ah market: snapshot changed while reading, next run");
+                return None;
+            }
+            table.rows.extend(got.rows);
+            page += 1;
+            tries = 0;
+        }
+        let distinct: std::collections::BTreeSet<u32> = table.rows.iter().map(|r| r.item).collect();
+        if distinct.len() != total as usize {
+            println!(
+                "forever-ah market: {} distinct items of {total} (paging by name shifted)",
+                distinct.len()
+            );
+        }
+        Some(table)
     }
 
     fn lookup_names(&self, api: &Api, stats: &mut Stats, run_started: std::time::Instant) {

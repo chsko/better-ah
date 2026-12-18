@@ -364,7 +364,17 @@ function AuctionAPI:complete(via)
     local info = reader.info
     info.seconds, info.via, info.frames = seconds, via, pending.job and pending.job.frames or 1
     self:finish(reader.listings, info)
-  end)
+  end, { onError = function(message)
+    if self.pending ~= pending then return end
+    AuctionAPI.log("error", "reading the full scan failed: %s", message)
+    self:finish(nil, "Reading the full scan failed: " .. message)
+  end })
+end
+
+-- Writes to the debug log when it is on (Game/DebugHooks.lua loads later, so it is looked up here).
+function AuctionAPI.log(what, fmt, ...)
+  local hooks = ns.DebugHooks
+  if hooks and hooks.add then pcall(hooks.add, what, fmt, ...) end
 end
 
 -- Reads the replicate list a slice at a time: reader:step(limit) reads up to limit listings and
@@ -490,12 +500,15 @@ function AuctionAPI.scanIntoPrices(addon, onDone, opts)
     job = ns.Slices.run(api.env, function() return recorder:step(AuctionAPI.RECORD_SLICE) end, function()
       local items, first = recorder.items, listings[1]
       local name = first and (first.name or api:itemName(first.item))
+      local failed = recorder.failed
+          and string.format(", %d items failed (first: %s)", recorder.failed, recorder.firstError) or ""
+      AuctionAPI.log("scan", "full scan recorded: %d items in %d frames%s", items, job and job.frames or 1, failed)
       addon.lastScanReport = {
         ok = true,
         detail = string.format("%d listings, %d items, %d without full info, %d unreadable, %ds via %s, "
-          .. "read in %d frames, recorded in %d frames; first: %s",
+          .. "read in %d frames, recorded in %d frames%s; first: %s",
           info.listings, items, info.incomplete, info.skipped, info.seconds, info.via or "?",
-          info.frames or 1, job and job.frames or 1,
+          info.frames or 1, job and job.frames or 1, failed,
           first and string.format("%s x%s for %s", tostring(name or first.item), tostring(first.count),
             tostring(first.buyout)) or "none"),
       }
@@ -507,7 +520,13 @@ function AuctionAPI.scanIntoPrices(addon, onDone, opts)
       end
       local timer = api.env.C_Timer
       if timer and timer.After then timer.After(0, done) else done() end
-    end, { later = true })
+    end, { later = true, onError = function(message)
+      -- A slice that throws ends the scan now, as a failure, instead of holding it until READ_LIMIT (#553).
+      AuctionAPI.log("error", "recording the full scan failed: %s", message)
+      addon.lastScanReport = { ok = false, detail = "Recording failed: " .. message }
+      release()
+      onDone(false, "Scan failed. Saving its prices failed: " .. message)
+    end })
     return true
   end, opts)
   -- A refusal comes back here only (not through onDone): the self-test still shows it.

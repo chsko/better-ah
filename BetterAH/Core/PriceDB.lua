@@ -36,6 +36,8 @@ PriceDB.MAX_PRICE = 2 ^ 31 - 1 -- the most copper a character can hold; imports 
 function PriceDB:recordScan(key, time, listings, some)
   local recorder = self:scanRecorder(key, time, listings, { some = some })
   while not recorder:step(math.huge) do end
+  -- Callers that record in one go hear of a failed item, as before the recorder skipped them.
+  if recorder.failed then error(recorder.firstError, 0) end
   return recorder.items
 end
 
@@ -43,7 +45,8 @@ end
 -- for one frame. recorder:step(limit) does about limit listings' worth of work and returns true once
 -- the scan is recorded; recorder.items is then the number of items. Nothing else may change
 -- listings until then. opts.some: as recordScan's; opts.nameOf(item): a name for an item none of
--- whose listings had one (asked once per item).
+-- whose listings had one (asked once per item). An item whose recording throws is skipped, not the
+-- whole scan (#553): recorder.failed counts them and recorder.firstError says what the first one was.
 local Recorder = {}
 Recorder.__index = Recorder
 
@@ -88,13 +91,11 @@ function Recorder:step(limit)
     local entry = seen[item]
     seen[item] = nil
     work = work + #entry.listings
-    if not entry.name and self.nameOf then entry.name = self.nameOf(item) end
-    local value, info = MarketValue().scanValue(entry.listings)
-    recordPoint(self.data, self.day, self.time, item, {
-      name = entry.name, value = value, lowest = info and info.lowest, quantity = entry.quantity,
-      listings = #entry.listings, units = info and info.units, used = info and info.used,
-      dropped = info and info.dropped,
-    }, source)
+    local ok, err = pcall(self.recordItem, self, item, entry, source)
+    if not ok then
+      self.failed = (self.failed or 0) + 1
+      self.firstError = self.firstError or (tostring(item) .. ": " .. tostring(err))
+    end
   end
   self.j = j
   if j < #order then return false end
@@ -104,6 +105,16 @@ function Recorder:step(limit)
     self.items = #order
   end
   return true
+end
+
+function Recorder:recordItem(item, entry, source)
+  if not entry.name and self.nameOf then entry.name = self.nameOf(item) end
+  local value, info = MarketValue().scanValue(entry.listings)
+  recordPoint(self.data, self.day, self.time, item, {
+    name = entry.name, value = value, lowest = info and info.lowest, quantity = entry.quantity,
+    listings = #entry.listings, units = info and info.units, used = info and info.used,
+    dropped = info and info.dropped,
+  }, source)
 end
 
 -- Records what one item's search found right now (the Post view looks up each item it posts), as
@@ -175,7 +186,8 @@ end
 
 local function encodeHistory(history)
   local parts = {}
-  for i, h in ipairs(history) do parts[i] = string.format("%d:%d:%d", h.day, h.value, h.points) end
+  -- %.0f, not %d: WoW's string.format refuses %d past 2^31 with an error that names no file (#553).
+  for i, h in ipairs(history) do parts[i] = string.format("%d:%.0f:%d", h.day, h.value, h.points) end
   return table.concat(parts, ";")
 end
 
@@ -208,6 +220,14 @@ end
 -- how its value was worked out; a search (recordSearch) keeps only how its value was worked out; an
 -- import only notes the day it came in.
 function recordPoint(data, day, time, item, p, source)
+  -- A value above what a character can hold is a troll listing (Forever's 9,999,999g 99s 99c cap), not
+  -- a price: it stays out of the history. One such item stopped a whole full scan's recording (#553).
+  if p.value and p.value > PriceDB.MAX_PRICE then
+    local copy = {}
+    for k, v in pairs(p) do copy[k] = v end
+    copy.value = nil
+    p = copy
+  end
   local e = data.items[item]
   if not e then
     e = {}

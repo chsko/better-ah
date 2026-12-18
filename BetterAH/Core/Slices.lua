@@ -22,7 +22,9 @@ end
 -- env: the game's globals (C_Timer, debugprofilestop). onDone() runs once, right after the last slice.
 -- opts.budget (ms) and opts.perFrame override the defaults; opts.later starts on the next frame, for
 -- work that follows other work in the same frame. Returns a job with :cancel() and
--- frames, the number of frames it has run in.
+-- frames, the number of frames it has run in. An error in work() or onDone ends the job (#553): opts.onError(message)
+-- is called instead of onDone, so whoever waits for it isn't left waiting. Without opts.onError the
+-- error is raised as before.
 function Slices.run(env, work, onDone, opts)
   local job = setmetatable({}, Job)
   local timer = env.C_Timer
@@ -36,9 +38,23 @@ function Slices.run(env, work, onDone, opts)
     local started, count = now and now(), 0
     repeat
       count = count + 1
-      if work() then
+      local ok, finished = pcall(work)
+      if not ok then
+        job.cancelled, job.error = true, finished
+        if opts and opts.onError then return opts.onError(tostring(finished)) end
+        error(finished, 0)
+      end
+      if finished then
         job.done = true
-        if onDone then onDone() end
+        if onDone then
+          -- onDone's own error goes to onError too: whoever waits mustn't be left waiting.
+          local doneOk, err = pcall(onDone)
+          if not doneOk then
+            job.error = err
+            if opts and opts.onError then return opts.onError(tostring(err)) end
+            error(err, 0)
+          end
+        end
         return
       end
       if job.cancelled then return end

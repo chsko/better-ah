@@ -101,4 +101,31 @@ describe("Slices (#549)", function()
     env.nextFrame()
     assert.equal(1, calls)
   end)
+
+  it("ends the job and calls onError when a slice throws (#553)", function()
+    local env, calls, done, failed = clock(), 0, false, nil
+    local job = Slices.run(env, function()
+      calls = calls + 1
+      if calls == 2 then error("broken", 0) end
+      return false
+    end, function() done = true end, { onError = function(message) failed = message end, perFrame = 1 })
+    env.debugprofilestop = nil
+    env.runAll()
+    assert.equal("broken", failed)
+    assert.equal(2, calls)
+    assert.is_false(done)
+    assert.is_true(job.cancelled)
+  end)
+
+  it("raises a slice's error without onError", function()
+    local env = clock()
+    assert.has_error(function() Slices.run(env, function() error("broken", 0) end) end, "broken")
+  end)
+
+  it("sends an error in onDone to onError too (#553)", function()
+    local env, failed = clock(), nil
+    Slices.run(env, function() return true end, function() error("late", 0) end,
+      { onError = function(message) failed = message end })
+    assert.equal("late", failed)
+  end)
 end)

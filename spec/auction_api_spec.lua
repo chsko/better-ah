@@ -248,22 +248,66 @@ describe("AuctionAPI", function()
       assert.is_nil(api.pending)
     end)
 
-    it("frees the scan after READ_LIMIT when an error stopped the work", function()
+    it("ends the scan at once, as a failure, when a recording slice throws (#553)", function()
       local env, api, ns = setup()
       big(env)
-      ns.AuctionAPI.scanIntoPrices(ns, function() end)
-      local step = ns.prices.scanRecorder
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message, api.pending } end)
+      local make = ns.prices.scanRecorder
       ns.prices.scanRecorder = function(...)
-        local r = step(...)
-        r.step = function() error("boom") end
+        local r = make(...)
+        r.step = function() error("invalid order function for sorting", 0) end
         return r
       end
       answer(env)
-      assert.is_false(pcall(env.runTimers), "the recording slice throws")
-      assert.is_not_nil(api.pending, "held")
-      env.runTimers(ns.AuctionAPI.READ_LIMIT)
+      env.runTimers()
+      assert.same({ false, "Scan failed. Saving its prices failed: invalid order function for sorting" }, result)
       assert.is_nil(api.pending)
-      assert.is_true((api:scan(function() end)))
+      assert.equal("fail", check(ns, env, "Full scan").status)
+      assert.is_true((api:scan(function() end)), "the next scan isn't blocked")
+    end)
+
+    it("ends the scan at once when a reading slice throws (#553)", function()
+      local env, api, ns = setup()
+      big(env)
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message } end)
+      local make = api.replicateReader
+      api.replicateReader = function(...)
+        local r = make(...)
+        local step = r.step
+        r.step = function(reader, limit)
+          if reader.i > 0 then error("boom", 0) end
+          return step(reader, limit)
+        end
+        return r
+      end
+      answer(env)
+      env.runTimers()
+      assert.same({ false, "Scan failed. Reading the full scan failed: boom" }, result)
+      assert.is_nil(api.pending)
+    end)
+
+    it("skips an item that fails to record, and says which (#553)", function()
+      local env, _, ns = setup()
+      big(env)
+      local scanValue = ns.MarketValue.scanValue
+      local calls = 0
+      ns.MarketValue.scanValue = function(listings)
+        calls = calls + 1
+        if calls == 5 then error("bad item", 0) end
+        return scanValue(listings)
+      end
+      local result
+      ns.AuctionAPI.scanIntoPrices(ns, function(ok, message) result = { ok, message } end)
+      answer(env)
+      env.runTimers()
+      ns.MarketValue.scanValue = scanValue
+      assert.is_true(result[1])
+      assert.equal("/1/Horde", ns.AuctionAPI.currentMarket(env))
+      assert.is_not_nil(ns.prices:lastScan("/1/Horde"), "the scan still counts")
+      assert.matches("1 items failed (first: i:2005: bad item)", ns.lastScanReport.detail, 1, true)
+      assert.equal(29, #ns.prices:items("/1/Horde"), "the other 29 are recorded")
     end)
 
     it("dates the answer from when it was recorded, so late update events aren't a new answer", function()

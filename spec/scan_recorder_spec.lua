@@ -68,4 +68,56 @@ describe("PriceDB:scanRecorder (#549)", function()
     assert.is_true(db:scanRecorder(KEY, NOW, {}):step(1))
     assert.equal(NOW, db:lastScan(KEY))
   end)
+
+  it("keeps a listing above the most copper a character holds out of the history (#553)", function()
+    local db = newDB()
+    local troll = { { item = "i:284167", name = "Troll", count = 1, buyout = 99999999999 } }
+    db:recordScan(KEY, NOW, troll)
+    local row = db:items(KEY)[1]
+    assert.equal(99999999999, row.lowest, "still seen, at its price")
+    assert.is_nil(db:marketValue(KEY, "i:284167", NOW))
+    assert.equal(NOW, db:lastScan(KEY))
+  end)
+
+  it("records a 9,999,999g listing where string.format refuses %d past 2^31, as in WoW (#553)", function()
+    local db = newDB()
+    -- luacheck: push ignore 122
+    local real = string.format
+    -- WoW's string.format refuses %d past 2^31; this Lua doesn't, so act like WoW here.
+    string.format = function(fmt, ...)
+      for _, v in ipairs({ ... }) do
+        if fmt:find("%%d") and type(v) == "number" and v >= 2 ^ 31 then
+          for spec in fmt:gmatch("%%%.?%d*[df]") do
+            if spec == "%d" then error("bad argument to 'format' (number has no integer representation)", 0) end
+          end
+        end
+      end
+      return real(fmt, ...)
+    end
+    local ok, err = pcall(db.recordScan, db, KEY, NOW,
+      { { item = "i:1", count = 1, buyout = 99999999999 }, { item = "i:2", count = 1, buyout = 5 } })
+    string.format = real
+    -- luacheck: pop
+    assert.is_true(ok, err)
+  end)
+
+  it("skips an item that throws and says which, in slices (#553)", function()
+    local db, ns = newDB()
+    local scanValue = ns.MarketValue.scanValue
+    ns.MarketValue.scanValue = function(l)
+      if l[1].buyout == 999 then error("bad", 0) end
+      return scanValue(l)
+    end
+    local recorder = db:scanRecorder(KEY, NOW, listings())
+    while not recorder:step(2) do end
+    ns.MarketValue.scanValue = scanValue
+    assert.equal(1, recorder.failed)
+    assert.equal("i:2592: bad", recorder.firstError)
+    assert.equal(NOW, db:lastScan(KEY))
+    local db2, ns2 = newDB()
+    ns2.MarketValue.scanValue = function() error("bad", 0) end
+    local ok, err = pcall(db2.recordScan, db2, KEY, NOW, listings())
+    assert.is_false(ok, "recording in one go still raises it")
+    assert.matches("bad", err)
+  end)
 end)

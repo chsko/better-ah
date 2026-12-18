@@ -38,8 +38,8 @@ Engine.POINTER = "your pointer is on the next buy"
 Engine.READY = "the next buy is ready"
 Engine.BUYING = "you're buying"
 Engine.KINDS = { de = "Disenchant", item = "Item snipe", order = "Buy order", vendor = "Vendor flip" }
--- The card's height, and with a quantity box (a stackable vendor flip, #493).
-Engine.CARD_HEIGHT, Engine.CARD_QTY_HEIGHT = 150, 178
+-- One height whether or not the quantity box shows, so the session block below never jumps (#551).
+Engine.CARD_HEIGHT = 178
 Engine.COLORS = { dim = "ff9d9d9d", good = "ff1eff00", bad = "ffff4040", hint = "ffffcc33", kind = "ffffd100",
   warn = "ffff9933" }
 
@@ -728,6 +728,10 @@ function Engine:buildCard()
   status:SetJustifyH("LEFT")
   if status.SetMaxLines then status:SetMaxLines(2) end
   status:SetSpacing(2) -- two lines ("Sniping ..., paused: ...") mustn't touch
+  -- Always two lines tall: "checked just now" wraps where "checked 1s ago" does not, and the stats and log
+  -- below mustn't jump with it (#551).
+  status:SetHeight(26)
+  status:SetJustifyV("TOP")
   self.status = status
   local x, stats = 0, {}
   for i, col in ipairs(Engine.STATS) do
@@ -899,7 +903,6 @@ end
 -- Shows or hides the quantity box: qty = { n, max, label } from the source's card.
 function Engine:showQuantity(qty)
   if not self.qtyRow then return end
-  self.card:SetHeight(qty and Engine.CARD_QTY_HEIGHT or Engine.CARD_HEIGHT)
   self.qtyRow:SetShown(qty ~= nil)
   self.qtyShown = qty and qty.n or nil
   if not qty then return end
